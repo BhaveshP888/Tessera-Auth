@@ -321,7 +321,11 @@ export async function handleContextMenuClick(
     const sessionResult = await engine.checkAuthSession();
     await adapter.flush();
 
-    if (!engine.getAuthToken()) {
+    if (
+      !engine.getAuthToken() ||
+      (!sessionResult.success &&
+        !/network|fetch|offline|abort|timeout/i.test(sessionResult.error ?? ''))
+    ) {
       await savePendingClip({ url: safeUrl, title, notes });
       await setActionBadge('AUTH', BADGE_AUTH_COLOR, tabId);
       if (typeof chrome.action?.openPopup === 'function') {

@@ -1506,6 +1506,7 @@ export class LocalStoreEngine {
 
     let pushedCount = 0;
     let pulledCount = 0;
+    let syncError: string | undefined;
     const transport = this.customTransport || this.relayTransport;
 
     try {
@@ -1551,6 +1552,8 @@ export class LocalStoreEngine {
           pushedCount = deltasToPush.length;
           this.pendingDeltas = [];
           this.persist('pendingDeltas', this.pendingDeltas);
+        } else {
+          syncError = (pushRes as { error?: string }).error ?? 'Failed to push changes';
         }
       }
 
@@ -1560,6 +1563,10 @@ export class LocalStoreEngine {
         sinceCursor: this.syncCursor,
         limit: 200,
       });
+
+      if (!pullRes.success) {
+        syncError = syncError ?? (pullRes as { error?: string }).error ?? 'Failed to pull changes';
+      }
 
       if (pullRes.success && pullRes.deltas.length > 0) {
         const result = this.mutationLog.reconcileRemoteDeltas({
@@ -1588,7 +1595,12 @@ export class LocalStoreEngine {
 
       this.isSyncing = false;
       this.notify();
-      return { success: true, pulledCount, pushedCount };
+      return {
+        success: !syncError,
+        pulledCount,
+        pushedCount,
+        ...(syncError ? { error: syncError } : {}),
+      };
     } catch (err) {
       this.isSyncing = false;
       this.notify();
