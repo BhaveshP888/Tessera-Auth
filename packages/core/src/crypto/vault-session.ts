@@ -18,6 +18,7 @@ export interface IVaultSessionManager {
   isUnlocked(): boolean;
   setup(pin: string, passphrase?: string, masterKey?: Uint8Array): VaultConfig;
   unlock(pin: string, config: VaultConfig): boolean;
+  restoreSessionKey(key: Uint8Array): void;
   lock(): void;
   seal(bookmark: Bookmark): { ciphertext: string; nonce: string };
   unseal(ciphertext: string, nonce: string, entityId: string): Bookmark | null;
@@ -39,6 +40,20 @@ export class VaultSessionManager implements IVaultSessionManager {
 
   public getVaultMasterKey(): Uint8Array | null {
     return this.activeVaultMasterKey;
+  }
+
+  /**
+   * Restores an active vault session directly from a 32-byte Vault Master Key.
+   */
+  public restoreSessionKey(key: Uint8Array): void {
+    if (key.byteLength !== 32) {
+      throw new Error('Vault key must be exactly 32 bytes');
+    }
+    const keyCopy = new Uint8Array(key);
+    if (this.activeVaultMasterKey) {
+      this.activeVaultMasterKey.fill(0);
+    }
+    this.activeVaultMasterKey = keyCopy;
   }
 
   /**

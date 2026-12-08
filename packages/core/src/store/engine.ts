@@ -609,6 +609,20 @@ export class LocalStoreEngine {
     };
   }
 
+  /**
+   * Restores an unlocked Private Vault session in memory from a 32-byte Vault Master Key.
+   */
+  public restoreVaultSessionKey(key: Uint8Array): boolean {
+    if (!this.vaultConfig.isConfigured || key.byteLength !== 32) {
+      return false;
+    }
+
+    this.vaultSession.restoreSessionKey(key);
+    this.unsealVaultBookmarksInMemory();
+    this.notify();
+    return true;
+  }
+
   public lockVault(): void {
     this.clearAutoLockTimer();
 
