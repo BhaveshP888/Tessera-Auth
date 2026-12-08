@@ -125,6 +125,22 @@ export const SidePanelApp: React.FC = () => {
   }, [checkSession, performSync, reloadFromExternalStorage]);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setDrawer(null);
+      setShowAccountMenu(false);
+      setShowNewCollectionForm(false);
+      setNewCollectionName('');
+      setCollectionError(null);
+      setActionError(null);
+      return;
+    }
+
+    if (!isVaultUnlocked && (drawer?.editingBookmark?.isVault || activeSection === 'vault')) {
+      setDrawer(null);
+    }
+  }, [activeSection, drawer, isAuthenticated, isVaultUnlocked]);
+
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
       const target = event.target;
       const isEditable =
@@ -255,12 +271,6 @@ export const SidePanelApp: React.FC = () => {
     }
   }, []);
 
-  const handleCopyUrl = useCallback((rawUrl: string): void => {
-    const safeUrl = validateHttpUrl(rawUrl);
-    if (!safeUrl) return;
-    void navigator.clipboard?.writeText(safeUrl);
-  }, []);
-
   const handleSaveCurrentTab = useCallback((): void => {
     setActionError(null);
     if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
@@ -304,18 +314,66 @@ export const SidePanelApp: React.FC = () => {
     setShowNewCollectionForm(false);
   };
 
+  const handleToggleFavorite = useCallback(
+    async (id: string): Promise<void> => {
+      const res = await toggleFavorite(id);
+      if (!res.success) {
+        setActionError(res.error ?? 'Failed to update favorite status.');
+      } else {
+        setActionError(null);
+      }
+    },
+    [toggleFavorite],
+  );
+
+  const handleTogglePin = useCallback(
+    async (id: string): Promise<void> => {
+      const res = await togglePin(id);
+      if (!res.success) {
+        setActionError(res.error ?? 'Failed to update pin status.');
+      } else {
+        setActionError(null);
+      }
+    },
+    [togglePin],
+  );
+
+  const handleToggleArchive = useCallback(
+    async (id: string): Promise<void> => {
+      const res = await toggleArchive(id);
+      if (!res.success) {
+        setActionError(res.error ?? 'Failed to update archive status.');
+      } else {
+        setActionError(null);
+      }
+    },
+    [toggleArchive],
+  );
+
+  const handleDeleteBookmark = useCallback(
+    async (id: string): Promise<void> => {
+      const res = await deleteBookmark(id);
+      if (!res.success) {
+        setActionError(res.error ?? 'Failed to delete bookmark.');
+      } else {
+        setActionError(null);
+      }
+    },
+    [deleteBookmark],
+  );
+
   if (!isInitialized) {
     return (
-      <main className="sidepanel-shell sidepanel-centered">
+      <main className="tessera-panel-shell tessera-sidepanel-centered">
         <Loader2 className="animate-spin" size={24} aria-hidden="true" />
-        <p className="muted-text">Loading Tessera Library...</p>
+        <p className="tessera-sidepanel-muted">Loading Tessera Library...</p>
       </main>
     );
   }
 
   if (!isAuthenticated) {
     return (
-      <main className="sidepanel-shell">
+      <main className="tessera-panel-shell">
         <AuthPanel />
       </main>
     );
@@ -324,16 +382,19 @@ export const SidePanelApp: React.FC = () => {
   const isVaultLockedView = activeSection === 'vault' && !isVaultUnlocked;
   const hasActiveFilters = Boolean(selectedCollectionId || selectedTag || searchQuery.trim());
   const displayError = actionError ?? syncError ?? storeError;
+  const canRenderDrawer =
+    drawer !== null &&
+    (isVaultUnlocked || (!drawer.editingBookmark?.isVault && activeSection !== 'vault'));
 
   return (
-    <main className="sidepanel-shell">
-      <header className="sidepanel-topbar">
-        <div className="sidepanel-search-wrap">
-          <Search size={15} className="sidepanel-search-icon" aria-hidden="true" />
+    <main className="tessera-panel-shell">
+      <header className="tessera-sidepanel-topbar">
+        <div className="tessera-sidepanel-search-wrap">
+          <Search size={15} className="tessera-sidepanel-search-icon" aria-hidden="true" />
           <input
             ref={searchInputRef}
             type="search"
-            className="sidepanel-search-input"
+            className="tessera-input tessera-sidepanel-search-input"
             placeholder="Search library... (/)"
             aria-label="Search bookmarks"
             value={searchQuery}
@@ -342,7 +403,7 @@ export const SidePanelApp: React.FC = () => {
           {searchQuery && (
             <button
               type="button"
-              className="icon-btn"
+              className="tessera-btn-icon tessera-sidepanel-search-clear"
               aria-label="Clear search"
               onClick={() => setSearchQuery('')}
             >
@@ -351,10 +412,10 @@ export const SidePanelApp: React.FC = () => {
           )}
         </div>
 
-        <div className="sidepanel-topbar-actions">
+        <div className="tessera-sidepanel-topbar-actions">
           <button
             type="button"
-            className="btn-secondary btn-compact"
+            className="tessera-btn tessera-btn-secondary tessera-btn-compact"
             onClick={() => void performSync()}
             disabled={isSyncing}
             aria-label="Sync bookmarks"
@@ -363,7 +424,7 @@ export const SidePanelApp: React.FC = () => {
             <RefreshCw size={14} className={isSyncing ? 'animate-spin' : undefined} />
             <span>Sync</span>
             {pendingDeltasCount > 0 && (
-              <span className="badge-count" aria-label={`${pendingDeltasCount} pending changes`}>
+              <span className="tessera-badge" aria-label={`${pendingDeltasCount} pending changes`}>
                 {pendingDeltasCount}
               </span>
             )}
@@ -371,7 +432,7 @@ export const SidePanelApp: React.FC = () => {
 
           <button
             type="button"
-            className="btn-primary btn-compact"
+            className="tessera-btn tessera-btn-primary tessera-btn-compact"
             onClick={handleSaveCurrentTab}
           >
             <Plus size={14} />
@@ -380,7 +441,7 @@ export const SidePanelApp: React.FC = () => {
 
           <button
             type="button"
-            className="icon-btn"
+            className="tessera-btn-icon"
             aria-label="Account menu"
             aria-expanded={showAccountMenu}
             onClick={() => setShowAccountMenu((prev) => !prev)}
@@ -391,19 +452,19 @@ export const SidePanelApp: React.FC = () => {
       </header>
 
       {showAccountMenu && (
-        <div className="sidepanel-popover">
-          <AccountMenu />
+        <div className="tessera-sidepanel-popover">
+          <AccountMenu onSignedOut={() => setShowAccountMenu(false)} />
         </div>
       )}
 
-      <nav className="sidepanel-tabs" aria-label="Library sections">
+      <nav className="tessera-sidepanel-tabs" aria-label="Library sections">
         {SECTION_TABS.map((tab) => {
           const isActive = activeSection === tab.id;
           return (
             <button
               key={tab.id}
               type="button"
-              className={`sidepanel-tab ${isActive ? 'is-active' : ''}`}
+              className={`tessera-sidepanel-tab ${isActive ? 'is-active' : ''}`}
               aria-current={isActive ? 'page' : undefined}
               onClick={() => setActiveSection(tab.id)}
             >
@@ -424,7 +485,7 @@ export const SidePanelApp: React.FC = () => {
         {activeSection === 'vault' && isVaultUnlocked && (
           <button
             type="button"
-            className="btn-secondary btn-compact sidepanel-lock-btn"
+            className="tessera-btn tessera-btn-secondary tessera-btn-compact tessera-sidepanel-lock-btn"
             onClick={() => void lockVault()}
           >
             <Lock size={12} />
@@ -434,10 +495,10 @@ export const SidePanelApp: React.FC = () => {
       </nav>
 
       {!isVaultLockedView && (
-        <section className="sidepanel-filters" aria-label="Filters">
-          <div className="sidepanel-filter-row">
+        <section className="tessera-sidepanel-filters" aria-label="Filters">
+          <div className="tessera-sidepanel-filter-row">
             <select
-              className="sidepanel-select"
+              className="tessera-select"
               aria-label="Filter by collection"
               value={selectedCollectionId}
               onChange={(e) => setSelectedCollectionId(e.target.value)}
@@ -452,7 +513,7 @@ export const SidePanelApp: React.FC = () => {
 
             <button
               type="button"
-              className="btn-secondary btn-compact"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact"
               onClick={() => {
                 setShowNewCollectionForm((prev) => !prev);
                 setCollectionError(null);
@@ -465,7 +526,7 @@ export const SidePanelApp: React.FC = () => {
             {hasActiveFilters && (
               <button
                 type="button"
-                className="btn-ghost btn-compact"
+                className="tessera-btn tessera-btn-ghost tessera-btn-compact"
                 onClick={() => {
                   setSelectedCollectionId('');
                   setSelectedTag('');
@@ -479,22 +540,25 @@ export const SidePanelApp: React.FC = () => {
           </div>
 
           {showNewCollectionForm && (
-            <form className="sidepanel-inline-form" onSubmit={(e) => void handleCreateCollection(e)}>
+            <form
+              className="tessera-sidepanel-inline-form"
+              onSubmit={(e) => void handleCreateCollection(e)}
+            >
               <input
                 type="text"
-                className="input-field"
+                className="tessera-input"
                 placeholder="New collection name"
                 aria-label="New collection name"
                 value={newCollectionName}
                 onChange={(e) => setNewCollectionName(e.target.value)}
                 autoFocus
               />
-              <button type="submit" className="btn-primary btn-compact">
+              <button type="submit" className="tessera-btn tessera-btn-primary tessera-btn-compact">
                 Add
               </button>
               <button
                 type="button"
-                className="btn-ghost btn-compact"
+                className="tessera-btn tessera-btn-ghost tessera-btn-compact"
                 onClick={() => {
                   setShowNewCollectionForm(false);
                   setNewCollectionName('');
@@ -503,12 +567,17 @@ export const SidePanelApp: React.FC = () => {
               >
                 Cancel
               </button>
-              {collectionError && <p className="error-text">{collectionError}</p>}
+              {collectionError && (
+                <div className="tessera-alert tessera-alert-danger" role="alert">
+                  <AlertCircle size={14} aria-hidden="true" />
+                  <span>{collectionError}</span>
+                </div>
+              )}
             </form>
           )}
 
           {availableTags.length > 0 && (
-            <div className="sidepanel-tag-pills" role="list" aria-label="Filter by tag">
+            <div className="tessera-sidepanel-tag-pills" role="list" aria-label="Filter by tag">
               {availableTags.map((tag) => {
                 const isSelected = selectedTag === tag;
                 return (
@@ -516,7 +585,7 @@ export const SidePanelApp: React.FC = () => {
                     key={tag}
                     type="button"
                     role="listitem"
-                    className={`tag-pill ${isSelected ? 'is-active' : ''}`}
+                    className={`tessera-tag-pill ${isSelected ? 'is-active' : ''}`}
                     onClick={() => setSelectedTag(isSelected ? '' : tag)}
                   >
                     #{tag}
@@ -529,19 +598,24 @@ export const SidePanelApp: React.FC = () => {
       )}
 
       {displayError && (
-        <div className="banner-error" role="alert">
-          <AlertCircle size={15} aria-hidden="true" />
-          <span>{displayError}</span>
+        <div className="tessera-sidepanel-alert-wrap">
+          <div className="tessera-alert tessera-alert-danger" role="alert">
+            <AlertCircle size={15} aria-hidden="true" />
+            <span>{displayError}</span>
+          </div>
         </div>
       )}
 
-      {drawer && (
-        <section className="sidepanel-drawer" aria-label={drawer.mode === 'edit' ? 'Edit bookmark' : 'Save bookmark'}>
-          <div className="sidepanel-drawer-header">
+      {canRenderDrawer && (
+        <section
+          className="tessera-sidepanel-drawer"
+          aria-label={drawer.mode === 'edit' ? 'Edit bookmark' : 'Save bookmark'}
+        >
+          <div className="tessera-sidepanel-drawer-header">
             <h2>{drawer.mode === 'edit' ? 'Edit Bookmark' : 'Save Current Tab'}</h2>
             <button
               type="button"
-              className="icon-btn"
+              className="tessera-btn-icon"
               aria-label="Close drawer"
               onClick={() => setDrawer(null)}
             >
@@ -563,18 +637,18 @@ export const SidePanelApp: React.FC = () => {
         </section>
       )}
 
-      <section className="sidepanel-content" aria-label="Bookmark list">
+      <section className="tessera-sidepanel-content" aria-label="Bookmark list">
         {isVaultLockedView ? (
           <VaultGate />
         ) : isLoading && visibleBookmarks.length === 0 ? (
-          <div className="sidepanel-empty">
+          <div className="tessera-sidepanel-empty">
             <Loader2 className="animate-spin" size={22} aria-hidden="true" />
-            <p className="muted-text">Loading bookmarks...</p>
+            <p className="tessera-sidepanel-muted">Loading bookmarks...</p>
           </div>
         ) : visibleBookmarks.length === 0 ? (
-          <div className="sidepanel-empty">
+          <div className="tessera-sidepanel-empty">
             <BookmarkIcon size={24} aria-hidden="true" />
-            <p className="muted-text">
+            <p className="tessera-sidepanel-muted">
               {hasActiveFilters
                 ? 'No bookmarks match your current filters.'
                 : activeSection === 'vault'
@@ -583,7 +657,7 @@ export const SidePanelApp: React.FC = () => {
             </p>
           </div>
         ) : (
-          <div className="sidepanel-list">
+          <div className="tessera-sidepanel-list">
             {visibleBookmarks.map((bookmark) => (
               <BookmarkCard
                 key={bookmark.id}
@@ -594,17 +668,16 @@ export const SidePanelApp: React.FC = () => {
                     : null
                 }
                 onOpen={handleOpenBookmark}
-                onCopy={handleCopyUrl}
-                onToggleFavorite={(id) => void toggleFavorite(id)}
-                onTogglePin={(id) => void togglePin(id)}
-                onToggleArchive={(id) => void toggleArchive(id)}
+                onToggleFavorite={(id) => void handleToggleFavorite(id)}
+                onTogglePin={(id) => void handleTogglePin(id)}
+                onToggleArchive={(id) => void handleToggleArchive(id)}
                 onEdit={(item) =>
                   setDrawer({
                     mode: 'edit',
                     editingBookmark: item,
                   })
                 }
-                onDelete={(id) => void deleteBookmark(id)}
+                onDelete={(id) => void handleDeleteBookmark(id)}
                 onSelectTag={(tag) => setSelectedTag((prev) => (prev === tag ? '' : tag))}
               />
             ))}
