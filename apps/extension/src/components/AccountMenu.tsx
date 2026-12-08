@@ -140,11 +140,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
     if (isSigningOut || !confirmLogout) return;
     setIsSigningOut(true);
     try {
-      const res = await logout(
-        confirmLogout.hasLocalOnlyVault
-          ? { syncFirst: true, force: true }
-          : { syncFirst: true },
-      );
+      const res = await logout({ syncFirst: true });
       if (res.success) {
         setConfirmLogout(null);
         onSignedOut?.();

@@ -61,7 +61,6 @@ export const VaultGate: React.FC<VaultGateProps> = ({
     setConfirmPin('');
     setRestorePassphrase('');
     setUnlockPin('');
-    setIsWiped(false);
   }, [isSetupMode, vaultConfig.isConfigured]);
 
   useEffect(() => {
@@ -148,7 +147,7 @@ export const VaultGate: React.FC<VaultGateProps> = ({
     }
   };
 
-  if (!isSetupMode && isWiped) {
+  if (isWiped) {
     return (
       <div
         className="animate-fade"
@@ -182,16 +181,27 @@ export const VaultGate: React.FC<VaultGateProps> = ({
         <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
           Maximum failed attempts reached. All local Vault items and cryptographic keys have been permanently wiped.
         </p>
-        {onCancel && (
+        <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
           <button
             type="button"
-            onClick={onCancel}
-            className="tessera-btn tessera-btn-secondary"
-            style={{ marginTop: '4px' }}
+            onClick={() => setIsWiped(false)}
+            className="tessera-btn tessera-btn-primary"
           >
-            Close
+            Set Up New Vault
           </button>
-        )}
+          {onCancel && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsWiped(false);
+                onCancel();
+              }}
+              className="tessera-btn tessera-btn-secondary"
+            >
+              Close
+            </button>
+          )}
+        </div>
       </div>
     );
   }

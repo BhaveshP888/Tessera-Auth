@@ -101,6 +101,10 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
   const notesId = useId();
 
   useEffect(() => {
+    metadataAbortRef.current?.abort();
+    metadataAbortRef.current = null;
+    setIsFetchingMetadata(false);
+
     if (editingBookmark) {
       setUrl(editingBookmark.url);
       setTitle(editingBookmark.title);
@@ -134,6 +138,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
   useEffect(() => {
     return () => {
       metadataAbortRef.current?.abort();
+      metadataAbortRef.current = null;
     };
   }, []);
 
@@ -184,7 +189,8 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
       }
       setMetadataMessage('Metadata autofilled.');
     } finally {
-      if (!controller.signal.aborted) {
+      if (metadataAbortRef.current === controller) {
+        metadataAbortRef.current = null;
         setIsFetchingMetadata(false);
       }
     }
@@ -246,6 +252,9 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
 
   const saveBookmark = async (targetVault: boolean) => {
     if (isSubmitting) return;
+    metadataAbortRef.current?.abort();
+    metadataAbortRef.current = null;
+    setIsFetchingMetadata(false);
     setErrorMessage(null);
 
     if (targetVault && !isVaultUnlocked) {
