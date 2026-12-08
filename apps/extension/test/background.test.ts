@@ -35,6 +35,13 @@ interface MockChromeOptions {
   withSidePanel?: boolean;
 }
 
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
 function createMockStorageArea(initial: Record<string, unknown> = {}) {
   const data = new Map<string, unknown>(Object.entries(initial));
   const accessLevels: string[] = [];
@@ -472,7 +479,7 @@ describe('background MV3 service worker', () => {
 
     await handleRuntimeMessage(
       { type: 'TESSERA_WEB_MUTATION_HINT' },
-      { tab: { id: 1, url: 'https://tesserabm.vercel.app/' } as chrome.tabs.Tab },
+      { id: 'tessera-ext-id', tab: { id: 1, url: 'https://tesserabm.vercel.app/' } as chrome.tabs.Tab },
     );
 
     expect(refreshCalled).toBe(true);

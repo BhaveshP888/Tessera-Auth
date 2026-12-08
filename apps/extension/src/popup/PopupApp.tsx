@@ -368,7 +368,7 @@ export const PopupApp: React.FC = () => {
                   borderRadius: '6px',
                   border: 'none',
                   background: 'var(--accent)',
-                  color: '#ffffff',
+                  color: 'var(--accent-contrast)',
                   fontSize: '12px',
                   fontWeight: 600,
                   cursor: 'pointer',
