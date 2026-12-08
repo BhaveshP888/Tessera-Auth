@@ -29,7 +29,12 @@ export const BridgePostMessageSchema = z
 export type BridgePostMessage = z.infer<typeof BridgePostMessageSchema>;
 
 export const ExtensionRuntimeMessageSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('TESSERA_OPEN_SIDE_PANEL') }).strict(),
+  z
+    .object({
+      type: z.literal('TESSERA_OPEN_SIDE_PANEL'),
+      windowId: z.number().int().positive().optional(),
+    })
+    .strict(),
   z.object({ type: z.literal('TESSERA_MUTATION_PUSHED') }).strict(),
   z.object({ type: z.literal('TESSERA_WEB_MUTATION_HINT') }).strict(),
   z.object({ type: z.literal('TESSERA_VAULT_LOCKED') }).strict(),

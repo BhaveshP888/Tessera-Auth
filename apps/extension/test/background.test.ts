@@ -5,7 +5,7 @@ import {
   sealRecord,
   uint8ArrayToBase64,
 } from '@tessera/core';
-import type { Bookmark } from '@tessera/schemas';
+import type { Bookmark, SyncDelta } from '@tessera/schemas';
 
 import {
   BADGE_RESET_ALARM,
@@ -21,6 +21,7 @@ import {
   openSidePanelPreservingGesture,
   setupInstalledState,
 } from '../src/background.js';
+import { ALLOWED_BRIDGE_ORIGIN_PATTERNS } from '../src/shared/bridge-protocol.js';
 import { EXTENSION_SERVER_URL_KEY } from '../src/shared/storage-adapter.js';
 import {
   PENDING_CLIP_STORAGE_KEY,
@@ -75,6 +76,47 @@ function createMockStorageArea(initial: Record<string, unknown> = {}) {
   };
 }
 
+const CHROME_MATCH_PATTERN_REGEX = /^(https?|file|ftp|\*):\/\/(\*|\*\.[^/*:]+|[^/*:]+)(\/.*)$/;
+
+function matchesChromeUrlPattern(pattern: string, rawUrl: string): boolean {
+  const match = CHROME_MATCH_PATTERN_REGEX.exec(pattern);
+  if (!match) {
+    throw new Error(`Invalid Chrome URL match pattern: ${pattern}`);
+  }
+  const [, patternScheme, patternHost, patternPath] = match;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+
+  const scheme = parsed.protocol.replace(/:$/, '');
+  if (patternScheme === '*') {
+    if (scheme !== 'http' && scheme !== 'https') {
+      return false;
+    }
+  } else if (scheme !== patternScheme) {
+    return false;
+  }
+
+  if (patternHost !== '*') {
+    if (patternHost!.startsWith('*.')) {
+      const baseHost = patternHost!.slice(2);
+      if (parsed.hostname !== baseHost && !parsed.hostname.endsWith(`.${baseHost}`)) {
+        return false;
+      }
+    } else if (parsed.hostname !== patternHost) {
+      return false;
+    }
+  }
+
+  const escapedPath = patternPath!
+    .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*/g, '.*');
+  return new RegExp(`^${escapedPath}$`).test(`${parsed.pathname}${parsed.search}`);
+}
+
 function installMockChrome(options: MockChromeOptions = {}) {
   const local = createMockStorageArea(options.localInitial);
   const session = createMockStorageArea(options.sessionInitial);
@@ -82,6 +124,7 @@ function installMockChrome(options: MockChromeOptions = {}) {
   const contextMenusCreated: Array<Record<string, unknown>> = [];
   const badgeHistory: Array<{ tabId?: number; text?: string; color?: string }> = [];
   const tabMessages: Array<{ tabId: number; message: unknown }> = [];
+  const tabQueryCalls: Array<{ active?: boolean; lastFocusedWindow?: boolean; url?: string[] }> = [];
   const runtimeMessages: unknown[] = [];
   const sidePanelOpens: Array<{ windowId?: number }> = [];
   const createdTabs: Array<{ url?: string }> = [];
@@ -134,18 +177,21 @@ function installMockChrome(options: MockChromeOptions = {}) {
         return found;
       },
       async query(queryInfo: { active?: boolean; lastFocusedWindow?: boolean; url?: string[] }) {
+        tabQueryCalls.push(queryInfo);
         if (queryInfo.active) {
           return tabs.filter((t) => t.active);
         }
         if (Array.isArray(queryInfo.url)) {
-          return tabs.filter((t) =>
-            Boolean(
-              t.url &&
-                (t.url.startsWith('http://localhost') ||
-                  t.url.startsWith('http://127.0.0.1') ||
-                  t.url.startsWith('https://tesserabm.vercel.app') ||
-                  t.url.startsWith('https://tessera-auth.vercel.app')),
-            ),
+          const patterns = queryInfo.url;
+          for (const pattern of patterns) {
+            if (!CHROME_MATCH_PATTERN_REGEX.test(pattern)) {
+              throw new Error(`Invalid Chrome URL match pattern: ${pattern}`);
+            }
+          }
+          return tabs.filter(
+            (t) =>
+              typeof t.url === 'string' &&
+              patterns.some((pattern) => matchesChromeUrlPattern(pattern, t.url!)),
           );
         }
         return tabs;
@@ -187,6 +233,7 @@ function installMockChrome(options: MockChromeOptions = {}) {
     contextMenusCreated,
     badgeHistory,
     tabMessages,
+    tabQueryCalls,
     runtimeMessages,
     sidePanelOpens,
     createdTabs,
@@ -453,15 +500,115 @@ describe('background MV3 service worker', () => {
 
     await handleAlarm({ name: BADGE_RESET_ALARM, scheduledTime: Date.now() });
     expect(env.badgeHistory).toContainEqual({ tabId: 1, text: '' });
+
+    // Periodic sync alarm: checks auth session, pulls remote delta, updates active tab badge, and pings Tessera tabs
+    const masterKey = generateMasterKey();
+    const pulledBookmark: Bookmark = {
+      id: 'b-periodic-1',
+      url: 'https://periodic.example.com/saved',
+      title: 'Periodic Saved',
+      description: '',
+      notes: '',
+      faviconUrl: '',
+      previewImageUrl: '',
+      tags: [],
+      collectionId: null,
+      isVault: false,
+      isArchived: false,
+      isFavorite: false,
+      isPinned: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      deletedAt: null,
+      versionClock: { 'other-device': 1 },
+    };
+    const sealedDelta = sealRecord(deriveRecordKey(masterKey, pulledBookmark.id), pulledBookmark);
+    const remoteDelta: SyncDelta = {
+      id: 'd-periodic-1',
+      entityType: 'bookmark',
+      entityId: pulledBookmark.id,
+      ciphertext: sealedDelta.ciphertext,
+      nonce: sealedDelta.nonce,
+      versionClock: pulledBookmark.versionClock,
+      isDeleted: false,
+      updatedAt: pulledBookmark.updatedAt,
+      deviceId: 'other-device',
+    };
+
+    const envPeriodic = installMockChrome({
+      localInitial: {
+        [EXTENSION_SERVER_URL_KEY]: 'https://tesserabm.vercel.app',
+        [`${STORAGE_PREFIX}masterKey`]: uint8ArrayToBase64(masterKey),
+        [`${STORAGE_PREFIX}authToken`]: 'jwt-periodic',
+        [`${STORAGE_PREFIX}authUser`]: JSON.stringify({
+          id: 'u-1',
+          email: 'user@example.com',
+          totpEnabled: false,
+        }),
+      },
+      tabs: [
+        { id: 1, url: 'https://periodic.example.com/saved', title: 'Saved', active: true, windowId: 5 },
+        { id: 2, url: 'http://localhost:5173/library', title: 'Local Web', active: false, windowId: 5 },
+        { id: 3, url: 'https://localhost.evil.com/library', title: 'Spoof', active: false, windowId: 5 },
+      ],
+    });
+
+    const periodicFetchCalls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input.toString();
+      periodicFetchCalls.push(url);
+      if (url.endsWith('/api/auth/me')) {
+        return new Response(
+          JSON.stringify({ user: { id: 'u-1', email: 'user@example.com', totpEnabled: false } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/sync/pull')) {
+        return new Response(
+          JSON.stringify({ success: true, deltas: [remoteDelta], nextCursor: 2 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    await handleAlarm({ name: PERIODIC_SYNC_ALARM, scheduledTime: Date.now() });
+    expect(periodicFetchCalls).toEqual([
+      'https://tesserabm.vercel.app/api/auth/me',
+      'https://tesserabm.vercel.app/api/sync/pull',
+    ]);
+    expect(envPeriodic.badgeHistory).toContainEqual({ tabId: 1, text: '✓' });
+    expect(envPeriodic.tabQueryCalls).toContainEqual({
+      url: ALLOWED_BRIDGE_ORIGIN_PATTERNS.map((origin) => `${origin}/*`),
+    });
+    expect(envPeriodic.tabMessages).toEqual([{ tabId: 2, message: { type: 'TESSERA_SYNC_HINT' } }]);
   });
 
-  it('handles runtime messages for side panel (native + fallback), vault alarms, and origin-gated sync hints', async () => {
-    const envWithSidePanel = installMockChrome({ withSidePanel: true });
+  it('handles runtime messages for side panel (message.windowId, sender.tab.windowId, query fallback, and tab fallback)', async () => {
+    // 1. message.windowId takes priority synchronously without sender.tab or chrome.tabs.query
+    const envFromMessage = installMockChrome({ withSidePanel: true });
+    await handleRuntimeMessage({ type: 'TESSERA_OPEN_SIDE_PANEL', windowId: 99 });
+    expect(envFromMessage.sidePanelOpens).toEqual([{ windowId: 99 }]);
+    expect(envFromMessage.tabQueryCalls).toEqual([]);
+
+    // 2. sender.tab.windowId works synchronously when message.windowId is omitted
+    const envWithSenderTab = installMockChrome({ withSidePanel: true });
     await openSidePanelPreservingGesture({
       tab: { id: 1, windowId: 42 } as chrome.tabs.Tab,
     });
-    expect(envWithSidePanel.sidePanelOpens).toEqual([{ windowId: 42 }]);
+    expect(envWithSenderTab.sidePanelOpens).toEqual([{ windowId: 42 }]);
+    expect(envWithSenderTab.tabQueryCalls).toEqual([]);
 
+    // 3. chrome.tabs.query fallback when both message.windowId and sender.tab are absent
+    const envQueryFallback = installMockChrome({
+      withSidePanel: true,
+      tabs: [{ id: 1, url: 'https://example.com', active: true, windowId: 17 }],
+    });
+    await openSidePanelPreservingGesture();
+    expect(envQueryFallback.tabQueryCalls).toEqual([{ active: true, lastFocusedWindow: true }]);
+    expect(envQueryFallback.sidePanelOpens).toEqual([{ windowId: 17 }]);
+
+    // 4. Firefox / missing chrome.sidePanel fallback opens sidepanel.html tab
     const envWithoutSidePanel = installMockChrome({ withSidePanel: false });
     await openSidePanelPreservingGesture({
       tab: { id: 1, windowId: 42 } as chrome.tabs.Tab,
@@ -469,7 +616,9 @@ describe('background MV3 service worker', () => {
     expect(envWithoutSidePanel.createdTabs).toEqual([
       { url: 'chrome-extension://tessera-ext-id/sidepanel.html' },
     ]);
+  });
 
+  it('handles vault alarms, mutation broadcasts, TESSERA_SYNC_NOW, and origin-gated web hints', async () => {
     const envAlarms = installMockChrome({
       localInitial: {
         [`${STORAGE_PREFIX}vaultConfig`]: JSON.stringify({
@@ -499,7 +648,7 @@ describe('background MV3 service worker', () => {
       return new Response('{}', { status: 200 });
     }) as typeof fetch;
 
-    const envOrigin = installMockChrome({
+    installMockChrome({
       localInitial: {
         [`${STORAGE_PREFIX}authToken`]: 'jwt-valid',
       },
@@ -509,6 +658,93 @@ describe('background MV3 service worker', () => {
       { id: 'tessera-ext-id', tab: { id: 10, url: 'https://evil.example.com' } as chrome.tabs.Tab },
     );
     expect(syncCalled).toBe(false);
-    void envOrigin;
+
+    // Allowed-origin happy path for TESSERA_WEB_MUTATION_HINT pulls updates and refreshes active tab badge
+    const masterKey = generateMasterKey();
+    const webBookmark: Bookmark = {
+      id: 'b-web-1',
+      url: 'https://example.com/article',
+      title: 'Web Added',
+      description: '',
+      notes: '',
+      faviconUrl: '',
+      previewImageUrl: '',
+      tags: [],
+      collectionId: null,
+      isVault: false,
+      isArchived: false,
+      isFavorite: false,
+      isPinned: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      deletedAt: null,
+      versionClock: { 'web-device': 1 },
+    };
+    const sealedWeb = sealRecord(deriveRecordKey(masterKey, webBookmark.id), webBookmark);
+    const webDelta: SyncDelta = {
+      id: 'd-web-1',
+      entityType: 'bookmark',
+      entityId: webBookmark.id,
+      ciphertext: sealedWeb.ciphertext,
+      nonce: sealedWeb.nonce,
+      versionClock: webBookmark.versionClock,
+      isDeleted: false,
+      updatedAt: webBookmark.updatedAt,
+      deviceId: 'web-device',
+    };
+
+    const envAllowed = installMockChrome({
+      localInitial: {
+        [EXTENSION_SERVER_URL_KEY]: 'https://tesserabm.vercel.app',
+        [`${STORAGE_PREFIX}masterKey`]: uint8ArrayToBase64(masterKey),
+        [`${STORAGE_PREFIX}authToken`]: 'jwt-valid',
+      },
+      tabs: [
+        { id: 1, url: 'https://example.com/article', title: 'Article', active: true, windowId: 7 },
+        { id: 2, url: 'https://tesserabm.vercel.app/library', title: 'Tessera', active: false, windowId: 7 },
+      ],
+    });
+    const fetchUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input.toString();
+      fetchUrls.push(url);
+      if (url.endsWith('/api/auth/me')) {
+        return new Response(
+          JSON.stringify({ user: { id: 'u-1', email: 'user@example.com', totpEnabled: false } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/sync/pull')) {
+        return new Response(
+          JSON.stringify({ success: true, deltas: [webDelta], nextCursor: 5 }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    await handleRuntimeMessage(
+      { type: 'TESSERA_WEB_MUTATION_HINT' },
+      {
+        id: 'tessera-ext-id',
+        tab: { id: 2, url: 'https://tesserabm.vercel.app/library' } as chrome.tabs.Tab,
+      },
+    );
+    expect(fetchUrls).toEqual(['https://tesserabm.vercel.app/api/sync/pull']);
+    expect(envAllowed.badgeHistory).toContainEqual({ tabId: 1, text: '✓' });
+
+    // TESSERA_MUTATION_PUSHED updates active tab badge and broadcasts TESSERA_SYNC_HINT
+    await handleRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+    expect(envAllowed.tabMessages).toEqual([{ tabId: 2, message: { type: 'TESSERA_SYNC_HINT' } }]);
+
+    // TESSERA_SYNC_NOW checks auth session, syncs, updates badge, and broadcasts on pulled changes
+    fetchUrls.length = 0;
+    envAllowed.tabMessages.length = 0;
+    await handleRuntimeMessage({ type: 'TESSERA_SYNC_NOW' });
+    expect(fetchUrls).toEqual([
+      'https://tesserabm.vercel.app/api/auth/me',
+      'https://tesserabm.vercel.app/api/sync/pull',
+    ]);
+    expect(envAllowed.tabMessages).toEqual([{ tabId: 2, message: { type: 'TESSERA_SYNC_HINT' } }]);
   });
 });

@@ -178,6 +178,18 @@ describe('bridge-protocol', () => {
       expect(parseRuntimeMessage({ type, secret: 'nope' })).toBeNull();
     }
 
+    expect(parseRuntimeMessage({ type: 'TESSERA_OPEN_SIDE_PANEL', windowId: 1 })).toEqual({
+      type: 'TESSERA_OPEN_SIDE_PANEL',
+      windowId: 1,
+    });
+    expect(parseRuntimeMessage({ type: 'TESSERA_OPEN_SIDE_PANEL', windowId: 0 })).toBeNull();
+    expect(parseRuntimeMessage({ type: 'TESSERA_OPEN_SIDE_PANEL', windowId: -1 })).toBeNull();
+    expect(parseRuntimeMessage({ type: 'TESSERA_OPEN_SIDE_PANEL', windowId: 1.5 })).toBeNull();
+    expect(parseRuntimeMessage({ type: 'TESSERA_OPEN_SIDE_PANEL', windowId: '1' })).toBeNull();
+    expect(
+      parseRuntimeMessage({ type: 'TESSERA_OPEN_SIDE_PANEL', windowId: 1, secret: 'nope' }),
+    ).toBeNull();
+
     expect(parseRuntimeMessage({ type: 'TESSERA_SYNC_HINT' })).toBeNull();
     expect(parseRuntimeMessage({ type: 'UNKNOWN' })).toBeNull();
     expect(parseRuntimeMessage(null)).toBeNull();

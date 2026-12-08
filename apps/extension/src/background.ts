@@ -203,16 +203,21 @@ function openSidePanelFallback(): Promise<void> {
 
 export function openSidePanelPreservingGesture(
   sender?: chrome.runtime.MessageSender,
+  windowId?: number,
 ): Promise<void> {
   const sidePanelApi = chrome.sidePanel;
   if (!sidePanelApi || typeof sidePanelApi.open !== 'function') {
     return openSidePanelFallback();
   }
 
-  const senderWindowId = sender?.tab?.windowId;
-  if (typeof senderWindowId === 'number') {
+  const targetWindowId =
+    typeof windowId === 'number' && Number.isInteger(windowId) && windowId > 0
+      ? windowId
+      : sender?.tab?.windowId;
+
+  if (typeof targetWindowId === 'number') {
     try {
-      return Promise.resolve(sidePanelApi.open({ windowId: senderWindowId })).catch(() =>
+      return Promise.resolve(sidePanelApi.open({ windowId: targetWindowId })).catch(() =>
         openSidePanelFallback(),
       );
     } catch {
@@ -223,9 +228,9 @@ export function openSidePanelPreservingGesture(
   return (async () => {
     try {
       const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      const windowId = activeTab?.windowId;
-      if (typeof windowId === 'number') {
-        await sidePanelApi.open({ windowId });
+      const resolvedWindowId = activeTab?.windowId;
+      if (typeof resolvedWindowId === 'number') {
+        await sidePanelApi.open({ windowId: resolvedWindowId });
         return;
       }
     } catch {
@@ -436,7 +441,7 @@ export async function handleRuntimeMessage(
 
   switch (message.type) {
     case 'TESSERA_OPEN_SIDE_PANEL': {
-      await openSidePanelPreservingGesture(sender);
+      await openSidePanelPreservingGesture(sender, message.windowId);
       return;
     }
     case 'TESSERA_MUTATION_PUSHED': {
@@ -547,8 +552,8 @@ export function registerBackgroundListeners(): void {
     }
 
     if (message.type === 'TESSERA_OPEN_SIDE_PANEL') {
-      // Invoke sidePanel.open synchronously before any await when sender.tab.windowId is known.
-      const openPromise = openSidePanelPreservingGesture(sender);
+      // Invoke sidePanel.open synchronously before any await when windowId or sender.tab.windowId is known.
+      const openPromise = openSidePanelPreservingGesture(sender, message.windowId);
       void openPromise.then(
         () => sendResponse({ ok: true }),
         () => sendResponse({ ok: false }),
