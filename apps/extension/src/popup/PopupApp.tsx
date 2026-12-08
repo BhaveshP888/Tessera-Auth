@@ -26,6 +26,15 @@ interface ActiveTabInfo {
   windowId: number | undefined;
 }
 
+let inFlightPendingClip: Promise<PendingClipDraft | null> | null = null;
+
+function consumePendingClipOnce(): Promise<PendingClipDraft | null> {
+  if (!inFlightPendingClip) {
+    inFlightPendingClip = consumePendingClip();
+  }
+  return inFlightPendingClip;
+}
+
 export const PopupApp: React.FC = () => {
   const isInitialized = useExtensionStore((s) => s.isInitialized);
   const isAuthenticated = useExtensionStore((s) => s.isAuthenticated);
@@ -40,7 +49,11 @@ export const PopupApp: React.FC = () => {
     title: '',
     windowId: undefined,
   });
+  const [isTabReady, setIsTabReady] = useState<boolean>(
+    () => typeof chrome === 'undefined' || !chrome.tabs?.query,
+  );
   const [pendingClip, setPendingClip] = useState<PendingClipDraft | null>(null);
+  const [isClipReady, setIsClipReady] = useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [showVaultGate, setShowVaultGate] = useState(false);
   const [isEditingDuplicate, setIsEditingDuplicate] = useState(false);
@@ -52,14 +65,18 @@ export const PopupApp: React.FC = () => {
     if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         const tab = tabs[0];
-        if (!tab) return;
-        const validated = tab.url ? validateHttpUrl(tab.url) : null;
-        setActiveTab({
-          url: validated ?? '',
-          title: tab.title ?? '',
-          windowId: tab.windowId,
-        });
+        if (tab) {
+          const validated = tab.url ? validateHttpUrl(tab.url) : null;
+          setActiveTab({
+            url: validated ?? '',
+            title: tab.title ?? '',
+            windowId: tab.windowId,
+          });
+        }
+        setIsTabReady(true);
       });
+    } else {
+      setIsTabReady(true);
     }
 
     const handleStorageChanged = (): void => {
@@ -89,14 +106,19 @@ export const PopupApp: React.FC = () => {
 
   useEffect(() => {
     if (!isAuthenticated) {
+      inFlightPendingClip = null;
       setPendingClip(null);
+      setIsClipReady(false);
       return;
     }
 
     let cancelled = false;
-    void consumePendingClip().then((clip) => {
-      if (!cancelled && clip) {
-        setPendingClip(clip);
+    void consumePendingClipOnce().then((clip) => {
+      if (!cancelled) {
+        if (clip) {
+          setPendingClip(clip);
+        }
+        setIsClipReady(true);
       }
     });
 
@@ -275,11 +297,6 @@ export const PopupApp: React.FC = () => {
           <AuthPanel />
         ) : showAccountMenu ? (
           <AccountMenu onSignedOut={() => setShowAccountMenu(false)} />
-        ) : showVaultGate ? (
-          <VaultGate
-            onUnlocked={() => setShowVaultGate(false)}
-            onCancel={() => setShowVaultGate(false)}
-          />
         ) : savedBookmark ? (
           <div
             style={{
@@ -341,79 +358,94 @@ export const PopupApp: React.FC = () => {
           </div>
         ) : (
           <>
-            {duplicateBookmark && !isEditingDuplicate && (
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '8px',
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-secondary)',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600 }}>
-                  <BookmarkCheck size={15} />
-                  <span>
-                    {duplicateBookmark.isVault ? 'Already in Unlocked Vault' : 'Already in Library'}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setIsEditingDuplicate(true)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      padding: '4px 10px',
-                      borderRadius: '6px',
-                      border: '1px solid var(--border-subtle)',
-                      background: 'var(--bg-primary)',
-                      color: 'var(--text-primary)',
-                      fontSize: '12px',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Pencil size={12} />
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleOpenSidePanel}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      padding: '4px 10px',
-                      borderRadius: '6px',
-                      border: '1px solid var(--border-subtle)',
-                      background: 'var(--bg-primary)',
-                      color: 'var(--text-primary)',
-                      fontSize: '12px',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <PanelRightOpen size={12} />
-                    Open in Side Panel
-                  </button>
-                </div>
-              </div>
+            {showVaultGate && (
+              <VaultGate
+                onUnlocked={() => setShowVaultGate(false)}
+                onCancel={() => setShowVaultGate(false)}
+              />
             )}
 
-            <BookmarkForm
-              initialUrl={initialUrl}
-              initialTitle={initialTitle}
-              initialNotes={initialNotes}
-              editingBookmark={isEditingDuplicate ? duplicateBookmark : null}
-              onSaved={(bookmark) => {
-                setSavedBookmark(bookmark);
-                setIsEditingDuplicate(false);
-              }}
-              onCancel={isEditingDuplicate ? () => setIsEditingDuplicate(false) : undefined}
-              onRequestVaultUnlock={() => setShowVaultGate(true)}
-            />
+            <div style={{ display: showVaultGate ? 'none' : 'flex', flexDirection: 'column', gap: '12px' }}>
+              {duplicateBookmark && !isEditingDuplicate && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-secondary)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 600 }}>
+                    <BookmarkCheck size={15} />
+                    <span>
+                      {duplicateBookmark.isVault ? 'Already in Unlocked Vault' : 'Already in Library'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingDuplicate(true)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border-subtle)',
+                        background: 'var(--bg-primary)',
+                        color: 'var(--text-primary)',
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Pencil size={12} />
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenSidePanel}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border-subtle)',
+                        background: 'var(--bg-primary)',
+                        color: 'var(--text-primary)',
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <PanelRightOpen size={12} />
+                      Open in Side Panel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {isTabReady && isClipReady ? (
+                <BookmarkForm
+                  initialUrl={initialUrl}
+                  initialTitle={initialTitle}
+                  initialNotes={initialNotes}
+                  editingBookmark={isEditingDuplicate ? duplicateBookmark : null}
+                  onSaved={(bookmark) => {
+                    setSavedBookmark(bookmark);
+                    setIsEditingDuplicate(false);
+                  }}
+                  onCancel={isEditingDuplicate ? () => setIsEditingDuplicate(false) : undefined}
+                  onRequestVaultUnlock={() => setShowVaultGate(true)}
+                />
+              ) : (
+                <div style={{ display: 'flex', justifyContent: 'center', padding: '16px', color: 'var(--text-secondary)' }}>
+                  <Loader2 size={18} className="animate-spin" />
+                </div>
+              )}
+            </div>
           </>
         )}
       </section>
