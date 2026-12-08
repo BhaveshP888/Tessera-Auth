@@ -1,9 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
-function PopupApp() {
-  return <main>Tessera</main>;
-}
+import '../styles/theme.css';
+import { PopupApp } from './PopupApp.js';
 
 const rootElement = document.getElementById('root');
 if (rootElement) {
