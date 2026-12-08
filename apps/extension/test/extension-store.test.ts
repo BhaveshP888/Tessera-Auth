@@ -744,4 +744,180 @@ describe('useExtensionStore', () => {
     expect(expiredSession.success).toBe(false);
     expect(useExtensionStore.getState().isAuthenticated).toBe(false);
   });
+
+  it('defers reloadFromExternalStorage while performSync is in flight without clobbering engine', async () => {
+    const localArea = createMockLocalStorage({
+      [EXTENSION_SERVER_URL_KEY]: 'https://tesserabm.vercel.app',
+      tessera_v1_authToken: 'jwt-access-token',
+      tessera_v1_refreshToken: 'jwt-refresh-token',
+      tessera_v1_authUser: JSON.stringify({
+        id: '11111111-1111-4111-8111-111111111111',
+        email: 'user@example.com',
+        totpEnabled: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }),
+    });
+    const sessionArea = createMockSessionStorage();
+
+    let resolvePull!: (res: Response) => void;
+    const pullPromise = new Promise<Response>((resolve) => {
+      resolvePull = resolve;
+    });
+
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/sync/pull')) {
+        return pullPromise;
+      }
+      if (url.endsWith('/api/sync/push')) {
+        return jsonResponse({ accepted: [], conflicts: [], serverCursor: 1 });
+      }
+      return jsonResponse({ success: true });
+    }) as typeof fetch;
+
+    await initExtensionStore({
+      storageArea: localArea,
+      sessionArea,
+      fetchFn: mockFetch,
+    });
+
+    const syncPromise = useExtensionStore.getState().performSync();
+    // Simulate self-triggered chrome.storage.onChanged firing mid-performSync
+    await useExtensionStore.getState().reloadFromExternalStorage();
+
+    resolvePull(jsonResponse({ deltas: [], nextCursor: 1, hasMore: false }));
+    const syncRes = await syncPromise;
+
+    expect(syncRes.success).toBe(true);
+    expect(useExtensionStore.getState().isSyncing).toBe(false);
+    expect(useExtensionStore.getState().syncError).toBeNull();
+  });
+
+  it('refreshes expired access token on 401 inside performSync and retries sync once', async () => {
+    const localArea = createMockLocalStorage({
+      [EXTENSION_SERVER_URL_KEY]: 'https://tesserabm.vercel.app',
+      tessera_v1_authToken: 'jwt-access-token',
+      tessera_v1_refreshToken: 'jwt-refresh-token',
+      tessera_v1_authUser: JSON.stringify({
+        id: '11111111-1111-4111-8111-111111111111',
+        email: 'user@example.com',
+        totpEnabled: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }),
+    });
+    const sessionArea = createMockSessionStorage();
+
+    let pullAttempts = 0;
+    let meAttempts = 0;
+    let refreshCalled = false;
+
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/sync/pull')) {
+        pullAttempts += 1;
+        if (pullAttempts === 1) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
+        }
+        return jsonResponse({ deltas: [], nextCursor: 2, hasMore: false });
+      }
+      if (url.endsWith('/api/auth/refresh')) {
+        refreshCalled = true;
+        return jsonResponse({ accessToken: 'refreshed-token-123' });
+      }
+      if (url.endsWith('/api/auth/me') || url.endsWith('/api/auth/session')) {
+        meAttempts += 1;
+        if (meAttempts === 1) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
+        }
+        return jsonResponse({
+          user: {
+            id: '11111111-1111-4111-8111-111111111111',
+            email: 'user@example.com',
+            totpEnabled: false,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        });
+      }
+      return jsonResponse({ success: true });
+    }) as typeof fetch;
+
+    await initExtensionStore({
+      storageArea: localArea,
+      sessionArea,
+      fetchFn: mockFetch,
+    });
+
+    const syncRes = await useExtensionStore.getState().performSync();
+    expect(refreshCalled).toBe(true);
+    expect(pullAttempts).toBe(2);
+    expect(syncRes.success).toBe(true);
+  });
+
+  it('wipes prior account local cache when a different account logs in after passive session expiration', async () => {
+    const testUser = {
+      id: '11111111-1111-4111-8111-111111111111',
+      email: 'user@example.com',
+      totpEnabled: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const localArea = createMockLocalStorage({
+      [EXTENSION_SERVER_URL_KEY]: 'https://tesserabm.vercel.app',
+      tessera_v1_authToken: 'jwt-access-token',
+      tessera_v1_refreshToken: 'jwt-refresh-token',
+      tessera_v1_authUser: JSON.stringify(testUser),
+      tessera_ext_last_account: testUser.email.toLowerCase(),
+      tessera_v1_bookmarks: JSON.stringify([
+        {
+          id: 'old-account-bm',
+          url: 'https://old-account.example',
+          title: 'Old Account Secret',
+          description: '',
+          notes: '',
+          faviconUrl: '',
+          previewImageUrl: '',
+          tags: [],
+          collectionId: null,
+          isVault: false,
+          isArchived: false,
+          isFavorite: false,
+          isPinned: false,
+          createdAt: '2026-06-01T00:00:00.000Z',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+          deletedAt: null,
+          versionClock: {},
+        },
+      ]),
+    });
+    const sessionArea = createMockSessionStorage();
+
+    const otherUser = { ...testUser, id: 'user-other', email: 'other@example.com' };
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/login')) {
+        return jsonResponse({
+          user: otherUser,
+          accessToken: 'other-token',
+          requires2FA: false,
+        });
+      }
+      if (url.endsWith('/api/sync/pull')) {
+        return jsonResponse({ deltas: [], nextCursor: 0, hasMore: false });
+      }
+      return jsonResponse({ success: true });
+    }) as typeof fetch;
+
+    await initExtensionStore({
+      storageArea: localArea,
+      sessionArea,
+      fetchFn: mockFetch,
+    });
+
+    const loginRes = await useExtensionStore
+      .getState()
+      .login('other@example.com', 'Password123!');
+    expect(loginRes.success).toBe(true);
+    expect(useExtensionStore.getState().bookmarks.some((b) => b.id === 'old-account-bm')).toBe(
+      false,
+    );
+  });
 });

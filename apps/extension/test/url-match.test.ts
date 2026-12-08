@@ -332,6 +332,9 @@ describe('fetchPageMetadata', () => {
       signal: controller.signal,
     });
     expect(result.success).toBe(true);
-    expect(receivedSignal).toBe(controller.signal);
+    expect(receivedSignal).toBeDefined();
+    expect(receivedSignal?.aborted).toBe(false);
+    controller.abort();
+    expect(receivedSignal?.aborted).toBe(true);
   });
 });

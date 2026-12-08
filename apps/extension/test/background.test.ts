@@ -402,6 +402,83 @@ describe('background MV3 service worker', () => {
     expect(env.alarms.get(BADGE_RESET_ALARM)).toBeDefined();
   });
 
+  it('context menu routes 401 session expiry to pending clip + AUTH badge without writing orphaned bookmarks', async () => {
+    const env = installMockChrome();
+    env.local.data.set(`${STORAGE_PREFIX}authToken`, 'expired-token');
+    env.local.data.set(`${STORAGE_PREFIX}refreshToken`, 'expired-refresh-token');
+    env.local.data.set(
+      `${STORAGE_PREFIX}authUser`,
+      JSON.stringify({ id: 'u1', email: 'u1@example.com', totpEnabled: false }),
+    );
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/refresh') || url.endsWith('/api/auth/me') || url.endsWith('/api/auth/session')) {
+        return jsonResponse({ error: 'Unauthorized' }, 401);
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    await handleContextMenuClick(
+      {
+        menuItemId: SAVE_PAGE_MENU_ID,
+        editable: false,
+        pageUrl: 'https://expired.example.com/page',
+      } as chrome.contextMenus.OnClickData,
+      { id: 2, url: 'https://expired.example.com/page', title: 'Expired Page' } as chrome.tabs.Tab,
+    );
+
+    const savedBookmarksRaw = env.local.data.get(`${STORAGE_PREFIX}bookmarks`);
+    const savedBookmarks = savedBookmarksRaw ? (JSON.parse(String(savedBookmarksRaw)) as Bookmark[]) : [];
+    expect(savedBookmarks).toHaveLength(0);
+    expect(env.badgeHistory).toContainEqual({ tabId: 2, text: 'AUTH' });
+  });
+
+  it('TESSERA_WEB_MUTATION_HINT refreshes expired 401 token and retries sync once', async () => {
+    const env = installMockChrome();
+    env.local.data.set(`${STORAGE_PREFIX}authToken`, 'expired-token');
+    env.local.data.set(`${STORAGE_PREFIX}refreshToken`, 'expired-refresh-token');
+    env.local.data.set(
+      `${STORAGE_PREFIX}authUser`,
+      JSON.stringify({ id: 'u1', email: 'u1@example.com', totpEnabled: false }),
+    );
+
+    let pullAttempts = 0;
+    let meAttempts = 0;
+    let refreshCalled = false;
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/sync/pull')) {
+        pullAttempts += 1;
+        if (pullAttempts === 1) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
+        }
+        return jsonResponse({ deltas: [], nextCursor: 1, hasMore: false });
+      }
+      if (url.endsWith('/api/auth/refresh')) {
+        refreshCalled = true;
+        return jsonResponse({ accessToken: 'fresh-token-456' });
+      }
+      if (url.endsWith('/api/auth/me') || url.endsWith('/api/auth/session')) {
+        meAttempts += 1;
+        if (meAttempts === 1) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
+        }
+        return jsonResponse({ user: { id: 'u1', email: 'u1@example.com' } });
+      }
+      return jsonResponse({ success: true });
+    }) as typeof fetch;
+
+    await handleRuntimeMessage(
+      { type: 'TESSERA_WEB_MUTATION_HINT' },
+      { tab: { id: 1, url: 'https://tesserabm.vercel.app/' } as chrome.tabs.Tab },
+    );
+
+    expect(refreshCalled).toBe(true);
+    expect(pullAttempts).toBe(2);
+  });
+
   it('evaluateTabSavedBadge never reveals locked Vault items and matches unlocked Vault items via session key', async () => {
     const vaultKey = generateMasterKey();
     const vaultBookmark: Bookmark = {

@@ -186,6 +186,72 @@ let tempEmail: string | null = null;
 let tempPassword: string | null = null;
 let suppressAutoLockSideEffect = false;
 let reloadInFlight: Promise<void> | null = null;
+let mutationDepth = 0;
+let pendingExternalReload = false;
+
+const LAST_ACCOUNT_STORAGE_KEY = 'tessera_ext_last_account';
+
+async function withLifecycleMutation<T>(fn: () => Promise<T>): Promise<T> {
+  mutationDepth += 1;
+  try {
+    return await fn();
+  } finally {
+    mutationDepth -= 1;
+    if (mutationDepth === 0 && pendingExternalReload) {
+      pendingExternalReload = false;
+      void useExtensionStore.getState().reloadFromExternalStorage();
+    }
+  }
+}
+
+async function getLastAuthenticatedEmail(
+  storageArea?: ChromeStorageAreaLike,
+): Promise<string | null> {
+  const area = storageArea ?? (typeof chrome !== 'undefined' ? chrome.storage?.local : undefined);
+  if (!area) return null;
+  try {
+    const res = await area.get(LAST_ACCOUNT_STORAGE_KEY);
+    const val = res[LAST_ACCOUNT_STORAGE_KEY];
+    return typeof val === 'string' && val.length > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+async function setLastAuthenticatedEmail(
+  email: string,
+  storageArea?: ChromeStorageAreaLike,
+): Promise<void> {
+  const area = storageArea ?? (typeof chrome !== 'undefined' ? chrome.storage?.local : undefined);
+  if (!area) return;
+  try {
+    await area.set({ [LAST_ACCOUNT_STORAGE_KEY]: email.toLowerCase() });
+  } catch {
+    // Ignore storage write failures
+  }
+}
+
+async function clearLastAuthenticatedEmail(
+  storageArea?: ChromeStorageAreaLike,
+): Promise<void> {
+  const area = storageArea ?? (typeof chrome !== 'undefined' ? chrome.storage?.local : undefined);
+  if (!area) return;
+  try {
+    await area.remove(LAST_ACCOUNT_STORAGE_KEY);
+  } catch {
+    // Ignore storage remove failures
+  }
+}
+
+async function resetEngineForAccountSwitch(serverUrl: string): Promise<void> {
+  if (!adapter) return;
+  await clearVaultSessionKey(activeSessionArea);
+  await adapter.clearPrefix();
+  await adapter.flush();
+  const cleanEngine = buildEngine(adapter, serverUrl);
+  await adapter.flush();
+  attachEngine(cleanEngine);
+}
 
 function wipeTempCredentials(): void {
   tempEmail = null;
@@ -335,6 +401,7 @@ export async function initExtensionStore(deps?: InitExtensionStoreDeps): Promise
   adapter = nextAdapter;
 
   const nextEngine = buildEngine(nextAdapter, settings.serverUrl);
+  await nextAdapter.flush();
   const sessionKey = await readVaultSessionKey(activeSessionArea);
   if (sessionKey && nextEngine.getVaultConfig().isConfigured) {
     nextEngine.restoreVaultSessionKey(sessionKey);
@@ -413,79 +480,32 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
   },
 
   register: async (email: string, password: string, otpCode: string, deviceName?: string) => {
-    if (!engine || !adapter) {
-      return { success: false, error: NOT_INITIALIZED_ERROR };
-    }
-    wipeTempCredentials();
-    set({ isLoading: true, error: null });
-
-    try {
-      const result = await engine.registerAccount(
-        email,
-        password,
-        otpCode,
-        deviceName ?? DEFAULT_DEVICE_NAME,
-      );
-      if (!result.success || !result.user) {
-        const message = result.error ?? 'Registration failed.';
-        set({ isLoading: false, error: message });
-        return { success: false, error: message };
+    return withLifecycleMutation(async () => {
+      if (!engine || !adapter) {
+        return { success: false, error: NOT_INITIALIZED_ERROR };
       }
+      wipeTempCredentials();
+      set({ isLoading: true, error: null });
 
-      await flushAndSyncState(engine);
-      set({
-        isLoading: false,
-        error: null,
-        requires2FA: false,
-        challengeToken: null,
-        lastSyncedAt: new Date().toISOString(),
-      });
-      return { success: true, user: result.user };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Registration failed.';
-      set({ isLoading: false, error: message });
-      return { success: false, error: message };
-    }
-  },
+      try {
+        const lastEmail = await getLastAuthenticatedEmail(activeStorageArea);
+        if (lastEmail && lastEmail !== email.trim().toLowerCase()) {
+          await resetEngineForAccountSwitch(get().serverUrl);
+        }
 
-  login: async (email: string, password: string, deviceName?: string) => {
-    if (!engine || !adapter) {
-      return { success: false, error: NOT_INITIALIZED_ERROR };
-    }
-    wipeTempCredentials();
-    set({ isLoading: true, error: null });
+        const result = await engine.registerAccount(
+          email,
+          password,
+          otpCode,
+          deviceName ?? DEFAULT_DEVICE_NAME,
+        );
+        if (!result.success || !result.user) {
+          const message = result.error ?? 'Registration failed.';
+          set({ isLoading: false, error: message });
+          return { success: false, error: message };
+        }
 
-    try {
-      const result = await engine.loginAccount(
-        email,
-        password,
-        deviceName ?? DEFAULT_DEVICE_NAME,
-      );
-
-      if (!result.success) {
-        const message = result.error ?? 'Invalid email or password.';
-        set({ isLoading: false, error: message });
-        return { success: false, error: message };
-      }
-
-      if (result.requires2FA && result.challengeToken) {
-        // Keep credentials strictly in non-persisted closure memory for the active 2FA step only.
-        tempEmail = email;
-        tempPassword = password;
-        set({
-          isLoading: false,
-          requires2FA: true,
-          challengeToken: result.challengeToken,
-          error: null,
-        });
-        return {
-          success: true,
-          requires2FA: true,
-          challengeToken: result.challengeToken,
-        };
-      }
-
-      if (result.user) {
+        await setLastAuthenticatedEmail(result.user.email, activeStorageArea);
         await flushAndSyncState(engine);
         set({
           isLoading: false,
@@ -495,55 +515,126 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
           lastSyncedAt: new Date().toISOString(),
         });
         return { success: true, user: result.user };
-      }
-
-      set({ isLoading: false, error: 'Unexpected login response.' });
-      return { success: false, error: 'Unexpected login response.' };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Login failed.';
-      set({ isLoading: false, error: message });
-      return { success: false, error: message };
-    }
-  },
-
-  verify2FA: async (code: string) => {
-    if (!engine || !adapter) {
-      wipeTempCredentials();
-      return { success: false, error: NOT_INITIALIZED_ERROR };
-    }
-
-    const { challengeToken } = get();
-    if (!challengeToken || !tempEmail || !tempPassword) {
-      wipeTempCredentials();
-      const message = '2FA session expired. Please enter your credentials again.';
-      set({ requires2FA: false, challengeToken: null, error: message });
-      return { success: false, error: message };
-    }
-
-    set({ isLoading: true, error: null });
-    try {
-      const result = await engine.verify2FALogin(challengeToken, code, tempEmail, tempPassword);
-      if (!result.success || !result.user) {
-        const message = result.error ?? 'Invalid authentication code.';
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Registration failed.';
         set({ isLoading: false, error: message });
         return { success: false, error: message };
       }
+    });
+  },
 
+  login: async (email: string, password: string, deviceName?: string) => {
+    return withLifecycleMutation(async () => {
+      if (!engine || !adapter) {
+        return { success: false, error: NOT_INITIALIZED_ERROR };
+      }
       wipeTempCredentials();
-      await flushAndSyncState(engine);
-      set({
-        isLoading: false,
-        error: null,
-        requires2FA: false,
-        challengeToken: null,
-        lastSyncedAt: new Date().toISOString(),
-      });
-      return { success: true, user: result.user };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : '2FA verification failed.';
-      set({ isLoading: false, error: message });
-      return { success: false, error: message };
-    }
+      set({ isLoading: true, error: null });
+
+      try {
+        const lastEmail = await getLastAuthenticatedEmail(activeStorageArea);
+        if (lastEmail && lastEmail !== email.trim().toLowerCase()) {
+          await resetEngineForAccountSwitch(get().serverUrl);
+        }
+
+        const result = await engine.loginAccount(
+          email,
+          password,
+          deviceName ?? DEFAULT_DEVICE_NAME,
+        );
+
+        if (!result.success) {
+          const message = result.error ?? 'Invalid email or password.';
+          set({ isLoading: false, error: message });
+          return { success: false, error: message };
+        }
+
+        if (result.requires2FA && result.challengeToken) {
+          // Keep credentials strictly in non-persisted closure memory for the active 2FA step only.
+          tempEmail = email;
+          tempPassword = password;
+          set({
+            isLoading: false,
+            requires2FA: true,
+            challengeToken: result.challengeToken,
+            error: null,
+          });
+          return {
+            success: true,
+            requires2FA: true,
+            challengeToken: result.challengeToken,
+          };
+        }
+
+        if (result.user) {
+          await setLastAuthenticatedEmail(result.user.email, activeStorageArea);
+          await flushAndSyncState(engine);
+          set({
+            isLoading: false,
+            error: null,
+            requires2FA: false,
+            challengeToken: null,
+            lastSyncedAt: new Date().toISOString(),
+          });
+          return { success: true, user: result.user };
+        }
+
+        set({ isLoading: false, error: 'Unexpected login response.' });
+        return { success: false, error: 'Unexpected login response.' };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Login failed.';
+        set({ isLoading: false, error: message });
+        return { success: false, error: message };
+      }
+    });
+  },
+
+  verify2FA: async (code: string) => {
+    return withLifecycleMutation(async () => {
+      if (!engine || !adapter) {
+        wipeTempCredentials();
+        return { success: false, error: NOT_INITIALIZED_ERROR };
+      }
+
+      const { challengeToken } = get();
+      if (!challengeToken || !tempEmail || !tempPassword) {
+        wipeTempCredentials();
+        const message = '2FA session expired. Please enter your credentials again.';
+        set({ requires2FA: false, challengeToken: null, error: message });
+        return { success: false, error: message };
+      }
+
+      set({ isLoading: true, error: null });
+      try {
+        const lastEmail = await getLastAuthenticatedEmail(activeStorageArea);
+        if (lastEmail && lastEmail !== tempEmail.trim().toLowerCase()) {
+          await resetEngineForAccountSwitch(get().serverUrl);
+        }
+
+        const result = await engine.verify2FALogin(challengeToken, code, tempEmail, tempPassword);
+        if (!result.success || !result.user) {
+          const message = result.error ?? 'Invalid authentication code.';
+          set({ isLoading: false, error: message });
+          return { success: false, error: message };
+        }
+
+        wipeTempCredentials();
+        await setLastAuthenticatedEmail(result.user.email, activeStorageArea);
+        await flushAndSyncState(engine);
+        set({
+          isLoading: false,
+          error: null,
+          requires2FA: false,
+          challengeToken: null,
+          lastSyncedAt: new Date().toISOString(),
+        });
+        return { success: true, user: result.user };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '2FA verification failed.';
+        set({ isLoading: false, error: message });
+        return { success: false, error: message };
+      }
+    });
   },
 
   resetTwoFactorChallenge: () => {
@@ -556,87 +647,103 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
   },
 
   checkSession: async () => {
-    if (!engine || !adapter) {
-      return { success: false, error: NOT_INITIALIZED_ERROR };
-    }
-    if (!engine.getAuthToken()) {
-      set({ isAuthenticated: false, user: null });
-      return { success: false, error: 'No active session' };
-    }
+    return withLifecycleMutation(async () => {
+      if (!engine || !adapter) {
+        return { success: false, error: NOT_INITIALIZED_ERROR };
+      }
+      if (!engine.getAuthToken()) {
+        set({ isAuthenticated: false, user: null });
+        return { success: false, error: 'No active session' };
+      }
 
-    const result = await engine.checkAuthSession();
-    await flushAndSyncState(engine);
-    return result;
+      const result = await engine.checkAuthSession();
+      if (!result.success && !engine.getAuthToken()) {
+        const vaultConfig = engine.getVaultConfig();
+        const hasLocalOnlyVault = Boolean(vaultConfig.isConfigured && !vaultConfig.isSyncEnabled);
+        if (engine.getPendingDeltasCount() === 0 && !hasLocalOnlyVault) {
+          await resetEngineForAccountSwitch(get().serverUrl);
+          emitRuntimeMessage({ type: 'TESSERA_VAULT_LOCKED' });
+        }
+      } else if (result.success && result.user?.email) {
+        await setLastAuthenticatedEmail(result.user.email, activeStorageArea);
+      }
+
+      await flushAndSyncState(engine);
+      return result;
+    });
   },
 
   logout: async (options?: LogoutOptions): Promise<LogoutResult> => {
-    if (!engine || !adapter) {
-      wipeTempCredentials();
-      return { success: false, error: NOT_INITIALIZED_ERROR };
-    }
+    return withLifecycleMutation(async () => {
+      if (!engine || !adapter) {
+        wipeTempCredentials();
+        return { success: false, error: NOT_INITIALIZED_ERROR };
+      }
 
-    const force = options?.force === true;
-    const syncFirst = options?.syncFirst === true;
-    const pendingCount = engine.getPendingDeltasCount();
-    const vaultConfig = engine.getVaultConfig();
-    const hasLocalOnlyVault = Boolean(vaultConfig.isConfigured && !vaultConfig.isSyncEnabled);
+      const force = options?.force === true;
+      const syncFirst = options?.syncFirst === true;
+      const pendingCount = engine.getPendingDeltasCount();
+      const vaultConfig = engine.getVaultConfig();
+      const hasLocalOnlyVault = Boolean(vaultConfig.isConfigured && !vaultConfig.isSyncEnabled);
 
-    if (syncFirst) {
-      const syncResult = await get().performSync(false);
-      if (!syncResult.success && !force) {
+      if (syncFirst) {
+        const syncResult = await get().performSync(false);
+        if (!syncResult.success && !force) {
+          return {
+            success: false,
+            requiresConfirmation: true,
+            pendingCount: engine.getPendingDeltasCount(),
+            hasLocalOnlyVault,
+            error: syncResult.error ?? 'Failed to sync pending changes before sign out.',
+          };
+        }
+      } else if (!force && (pendingCount > 0 || hasLocalOnlyVault)) {
         return {
           success: false,
           requiresConfirmation: true,
-          pendingCount: engine.getPendingDeltasCount(),
+          pendingCount,
           hasLocalOnlyVault,
-          error: syncResult.error ?? 'Failed to sync pending changes before sign out.',
         };
       }
-    } else if (!force && (pendingCount > 0 || hasLocalOnlyVault)) {
-      return {
-        success: false,
-        requiresConfirmation: true,
-        pendingCount,
-        hasLocalOnlyVault,
-      };
-    }
 
-    const wasVaultUnlocked = engine.isVaultUnlocked();
-    const currentServerUrl = get().serverUrl;
+      const currentServerUrl = get().serverUrl;
 
-    wipeTempCredentials();
-    set({ isLoading: true, error: null });
+      wipeTempCredentials();
+      set({ isLoading: true, error: null });
 
-    suppressAutoLockSideEffect = true;
-    try {
-      await engine.logoutAccount();
-    } finally {
-      suppressAutoLockSideEffect = false;
-    }
+      try {
+        suppressAutoLockSideEffect = true;
+        try {
+          await engine.logoutAccount();
+        } finally {
+          suppressAutoLockSideEffect = false;
+        }
 
-    await clearVaultSessionKey(activeSessionArea);
-    if (wasVaultUnlocked) {
-      emitRuntimeMessage({ type: 'TESSERA_VAULT_LOCKED' });
-    }
+        await clearVaultSessionKey(activeSessionArea);
+        await clearLastAuthenticatedEmail(activeStorageArea);
+        emitRuntimeMessage({ type: 'TESSERA_VAULT_LOCKED' });
 
-    await adapter.clearPrefix();
-    await adapter.flush();
+        await adapter.clearPrefix();
+        await adapter.flush();
 
-    const cleanEngine = buildEngine(adapter, currentServerUrl);
-    await adapter.flush();
-    attachEngine(cleanEngine);
+        const cleanEngine = buildEngine(adapter, currentServerUrl);
+        await adapter.flush();
+        attachEngine(cleanEngine);
 
-    set({
-      isLoading: false,
-      syncError: null,
-      lastSyncedAt: null,
-      requires2FA: false,
-      challengeToken: null,
-      error: null,
-      ...getEngineSnapshot(cleanEngine),
+        set({
+          syncError: null,
+          lastSyncedAt: null,
+          requires2FA: false,
+          challengeToken: null,
+          error: null,
+          ...getEngineSnapshot(cleanEngine),
+        });
+
+        return { success: true };
+      } finally {
+        set({ isLoading: false });
+      }
     });
-
-    return { success: true };
   },
 
   addBookmark: async (input: CreateBookmarkInput): Promise<BookmarkMutationResult> => {
@@ -798,44 +905,60 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
   },
 
   performSync: async (forceFullPush = false): Promise<SyncResult> => {
-    if (!engine || !adapter) {
-      return { success: false, pulledCount: 0, pushedCount: 0, error: NOT_INITIALIZED_ERROR };
-    }
-    if (!engine.getAuthToken()) {
-      return { success: false, pulledCount: 0, pushedCount: 0, error: 'Not authenticated.' };
-    }
-    if (engine.getIsSyncing()) {
-      return { success: false, pulledCount: 0, pushedCount: 0, error: 'Sync already in progress.' };
-    }
+    return withLifecycleMutation(async () => {
+      if (!engine || !adapter) {
+        return { success: false, pulledCount: 0, pushedCount: 0, error: NOT_INITIALIZED_ERROR };
+      }
+      if (!engine.getAuthToken()) {
+        return { success: false, pulledCount: 0, pushedCount: 0, error: 'Not authenticated.' };
+      }
+      if (engine.getIsSyncing()) {
+        return { success: false, pulledCount: 0, pushedCount: 0, error: 'Sync already in progress.' };
+      }
 
-    const hadPending = engine.getPendingDeltasCount() > 0;
-    set({ isSyncing: true, syncError: null });
+      const hadPending = engine.getPendingDeltasCount() > 0;
+      set({ isSyncing: true, syncError: null });
 
-    const res = await engine.sync(forceFullPush);
-    await flushAndSyncState(engine);
+      try {
+        let res = await engine.sync(forceFullPush);
+        if (
+          !res.success &&
+          res.error &&
+          /401|unauthorized|expired|session/i.test(res.error)
+        ) {
+          const refreshed = await engine.checkAuthSession();
+          if (refreshed.success && engine.getAuthToken()) {
+            res = await engine.sync(forceFullPush);
+          }
+        }
+        await flushAndSyncState(engine);
 
-    if (!res.success) {
-      const error = res.error ?? 'Sync failed.';
-      set({ syncError: error });
-      return { ...res, error };
-    }
+        if (!res.success) {
+          const error = res.error ?? 'Sync failed.';
+          set({ syncError: error });
+          return { ...res, error };
+        }
 
-    if (hadPending && engine.getPendingDeltasCount() > 0) {
-      const error = 'Failed to push pending changes to server.';
-      set({ syncError: error });
-      return {
-        success: false,
-        pulledCount: res.pulledCount,
-        pushedCount: res.pushedCount,
-        error,
-      };
-    }
+        if (hadPending && engine.getPendingDeltasCount() > 0) {
+          const error = 'Failed to push pending changes to server.';
+          set({ syncError: error });
+          return {
+            success: false,
+            pulledCount: res.pulledCount,
+            pushedCount: res.pushedCount,
+            error,
+          };
+        }
 
-    set({
-      syncError: null,
-      lastSyncedAt: new Date().toISOString(),
+        set({
+          syncError: null,
+          lastSyncedAt: new Date().toISOString(),
+        });
+        return res;
+      } finally {
+        set({ isSyncing: false });
+      }
     });
-    return res;
   },
 
   setupVault: async (pin: string, wipeAfterAttempts = 5, autoLockMinutes = 5) => {
@@ -953,6 +1076,11 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
       return;
     }
 
+    if (mutationDepth > 0) {
+      pendingExternalReload = true;
+      return;
+    }
+
     if (reloadInFlight) {
       await reloadInFlight;
       return;
@@ -964,6 +1092,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
       await currentAdapter.reloadFromStorage();
 
       const nextEngine = buildEngine(currentAdapter, settings.serverUrl);
+      await currentAdapter.flush();
       const sessionKey = await readVaultSessionKey(activeSessionArea);
       if (sessionKey && nextEngine.getVaultConfig().isConfigured) {
         nextEngine.restoreVaultSessionKey(sessionKey);

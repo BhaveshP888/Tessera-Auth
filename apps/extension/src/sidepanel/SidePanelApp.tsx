@@ -98,8 +98,16 @@ export const SidePanelApp: React.FC = () => {
 
     void bootstrap();
 
-    const handleStorageChanged = (): void => {
-      void reloadFromExternalStorage();
+    const handleStorageChanged = (changes: Record<string, chrome.storage.StorageChange>): void => {
+      const hasRelevantKey = Object.keys(changes).some(
+        (key) =>
+          key.startsWith('tessera_v1_') ||
+          key.startsWith('tessera_ext_') ||
+          key === 'tessera_vault_session_key',
+      );
+      if (hasRelevantKey) {
+        void reloadFromExternalStorage();
+      }
     };
 
     const handleRuntimeMessage = (message: unknown): void => {
@@ -434,6 +442,12 @@ export const SidePanelApp: React.FC = () => {
             type="button"
             className="tessera-btn tessera-btn-primary tessera-btn-compact"
             onClick={handleSaveCurrentTab}
+            disabled={activeSection === 'vault' && !isVaultUnlocked}
+            title={
+              activeSection === 'vault' && !isVaultUnlocked
+                ? 'Unlock Vault to save into Vault'
+                : 'Save current tab'
+            }
           >
             <Plus size={14} />
             <span>Save Tab</span>

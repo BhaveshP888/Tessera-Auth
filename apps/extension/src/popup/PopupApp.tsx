@@ -60,7 +60,9 @@ export const PopupApp: React.FC = () => {
   const [savedBookmark, setSavedBookmark] = useState<Bookmark | null>(null);
 
   useEffect(() => {
-    void initExtensionStore();
+    void initExtensionStore().then(() => {
+      void useExtensionStore.getState().checkSession();
+    });
 
     if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
@@ -79,8 +81,16 @@ export const PopupApp: React.FC = () => {
       setIsTabReady(true);
     }
 
-    const handleStorageChanged = (): void => {
-      void reloadFromExternalStorage();
+    const handleStorageChanged = (changes: Record<string, chrome.storage.StorageChange>): void => {
+      const hasRelevantKey = Object.keys(changes).some(
+        (key) =>
+          key.startsWith('tessera_v1_') ||
+          key.startsWith('tessera_ext_') ||
+          key === 'tessera_vault_session_key',
+      );
+      if (hasRelevantKey) {
+        void reloadFromExternalStorage();
+      }
     };
 
     const handleRuntimeMessage = (message: unknown): void => {
@@ -109,18 +119,28 @@ export const PopupApp: React.FC = () => {
       inFlightPendingClip = null;
       setPendingClip(null);
       setIsClipReady(false);
+      setSavedBookmark(null);
+      setShowVaultGate(false);
+      setIsEditingDuplicate(false);
+      setShowAccountMenu(false);
       return;
     }
 
     let cancelled = false;
-    void consumePendingClipOnce().then((clip) => {
-      if (!cancelled) {
-        if (clip) {
+    void consumePendingClipOnce()
+      .then((clip) => {
+        if (!cancelled && clip) {
           setPendingClip(clip);
         }
-        setIsClipReady(true);
-      }
-    });
+      })
+      .catch(() => {
+        // Ignore pending clip read failures
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsClipReady(true);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -177,13 +197,14 @@ export const PopupApp: React.FC = () => {
   if (!isInitialized) {
     return (
       <main
+        className="tessera-popup-shell"
         style={{
           width: '380px',
           minHeight: '240px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          background: 'var(--bg-primary)',
+          background: 'var(--bg)',
           color: 'var(--text-secondary)',
           padding: '24px',
         }}
@@ -195,10 +216,11 @@ export const PopupApp: React.FC = () => {
 
   return (
     <main
+      className="tessera-popup-shell"
       style={{
         width: '380px',
         minHeight: '320px',
-        background: 'var(--bg-primary)',
+        background: 'var(--bg)',
         color: 'var(--text-primary)',
         display: 'flex',
         flexDirection: 'column',
@@ -210,7 +232,7 @@ export const PopupApp: React.FC = () => {
           alignItems: 'center',
           justifyContent: 'space-between',
           padding: '10px 14px',
-          borderBottom: '1px solid var(--border-subtle)',
+          borderBottom: '1px solid var(--border)',
           background: 'var(--bg-secondary)',
           gap: '8px',
         }}
@@ -226,8 +248,8 @@ export const PopupApp: React.FC = () => {
               fontSize: '12px',
               fontWeight: 700,
               letterSpacing: '0.02em',
-              background: 'var(--accent-soft, rgba(59, 130, 246, 0.14))',
-              color: 'var(--accent-primary, #3b82f6)',
+              background: 'var(--surface)',
+              color: 'var(--accent)',
             }}
           >
             Tessera
@@ -259,8 +281,8 @@ export const PopupApp: React.FC = () => {
                 gap: '4px',
                 padding: '4px 8px',
                 borderRadius: '6px',
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-primary)',
+                border: '1px solid var(--border)',
+                background: 'var(--bg)',
                 color: 'var(--text-primary)',
                 fontSize: '12px',
                 cursor: 'pointer',
@@ -280,8 +302,8 @@ export const PopupApp: React.FC = () => {
                 width: '28px',
                 height: '28px',
                 borderRadius: '6px',
-                border: '1px solid var(--border-subtle)',
-                background: showAccountMenu ? 'var(--bg-tertiary)' : 'var(--bg-primary)',
+                border: '1px solid var(--border)',
+                background: showAccountMenu ? 'var(--bg-secondary)' : 'var(--bg)',
                 color: 'var(--text-primary)',
                 cursor: 'pointer',
               }}
@@ -305,11 +327,11 @@ export const PopupApp: React.FC = () => {
               gap: '12px',
               padding: '16px',
               borderRadius: '10px',
-              border: '1px solid var(--border-subtle)',
+              border: '1px solid var(--border)',
               background: 'var(--bg-secondary)',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--status-success, #16a34a)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--success-text)' }}>
               <CheckCircle2 size={18} />
               <strong style={{ fontSize: '14px' }}>
                 {savedBookmark.isVault ? 'Saved to Private Vault' : 'Saved to Library'}
@@ -328,8 +350,8 @@ export const PopupApp: React.FC = () => {
                   gap: '5px',
                   padding: '6px 12px',
                   borderRadius: '6px',
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-primary)',
+                  border: '1px solid var(--border)',
+                  background: 'var(--bg)',
                   color: 'var(--text-primary)',
                   fontSize: '12px',
                   cursor: 'pointer',
@@ -345,7 +367,7 @@ export const PopupApp: React.FC = () => {
                   padding: '6px 14px',
                   borderRadius: '6px',
                   border: 'none',
-                  background: 'var(--accent-primary, #3b82f6)',
+                  background: 'var(--accent)',
                   color: '#ffffff',
                   fontSize: '12px',
                   fontWeight: 600,
@@ -374,7 +396,7 @@ export const PopupApp: React.FC = () => {
                     gap: '8px',
                     padding: '10px 12px',
                     borderRadius: '8px',
-                    border: '1px solid var(--border-subtle)',
+                    border: '1px solid var(--border)',
                     background: 'var(--bg-secondary)',
                   }}
                 >
@@ -394,8 +416,8 @@ export const PopupApp: React.FC = () => {
                         gap: '4px',
                         padding: '4px 10px',
                         borderRadius: '6px',
-                        border: '1px solid var(--border-subtle)',
-                        background: 'var(--bg-primary)',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg)',
                         color: 'var(--text-primary)',
                         fontSize: '12px',
                         cursor: 'pointer',
@@ -413,8 +435,8 @@ export const PopupApp: React.FC = () => {
                         gap: '4px',
                         padding: '4px 10px',
                         borderRadius: '6px',
-                        border: '1px solid var(--border-subtle)',
-                        background: 'var(--bg-primary)',
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg)',
                         color: 'var(--text-primary)',
                         fontSize: '12px',
                         cursor: 'pointer',

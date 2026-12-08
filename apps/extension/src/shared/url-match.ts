@@ -278,7 +278,30 @@ export async function fetchPageMetadata(
     return { success: false, error: 'Invalid target URL' };
   }
 
-  const signal = options?.signal ?? AbortSignal.timeout(METADATA_TIMEOUT_MS);
+  const timeoutSignal = AbortSignal.timeout(METADATA_TIMEOUT_MS);
+  let signal: AbortSignal;
+  let cleanupFallback: (() => void) | undefined;
+
+  if (!options?.signal) {
+    signal = timeoutSignal;
+  } else if (typeof AbortSignal.any === 'function') {
+    signal = AbortSignal.any([options.signal, timeoutSignal]);
+  } else {
+    const combined = new AbortController();
+    const onCallerAbort = () => combined.abort(options.signal?.reason);
+    const onTimeoutAbort = () => combined.abort(timeoutSignal.reason);
+    if (options.signal.aborted) {
+      combined.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', onCallerAbort, { once: true });
+      timeoutSignal.addEventListener('abort', onTimeoutAbort, { once: true });
+      cleanupFallback = () => {
+        options.signal?.removeEventListener('abort', onCallerAbort);
+        timeoutSignal.removeEventListener('abort', onTimeoutAbort);
+      };
+    }
+    signal = combined.signal;
+  }
 
   try {
     const response = await fetchFn(`${safeServerUrl}/api/proxy/metadata`, {
@@ -334,5 +357,7 @@ export async function fetchPageMetadata(
       success: false,
       error: message,
     };
+  } finally {
+    cleanupFallback?.();
   }
 }

@@ -82,13 +82,14 @@ async function setActionBadge(
   if (!chrome.action?.setBadgeText) {
     return;
   }
+  const validTabId = typeof tabId === 'number' && tabId >= 0 ? tabId : undefined;
   const textDetails: chrome.action.BadgeTextDetails =
-    typeof tabId === 'number' ? { tabId, text } : { text };
+    validTabId !== undefined ? { tabId: validTabId, text } : { text };
   await chrome.action.setBadgeText(textDetails);
 
   if (color && chrome.action.setBadgeBackgroundColor) {
     const colorDetails: chrome.action.BadgeColorDetails =
-      typeof tabId === 'number' ? { tabId, color } : { color };
+      validTabId !== undefined ? { tabId: validTabId, color } : { color };
     await chrome.action.setBadgeBackgroundColor(colorDetails);
   }
 }
@@ -296,7 +297,7 @@ export async function handleContextMenuClick(
     return;
   }
 
-  const tabId = typeof tab?.id === 'number' ? tab.id : undefined;
+  const tabId = typeof tab?.id === 'number' && tab.id >= 0 ? tab.id : undefined;
   const selectionText = typeof info.selectionText === 'string' ? info.selectionText.trim() : '';
   const notes = selectionText ? `"${selectionText}"` : '';
   const title = (typeof tab?.title === 'string' ? tab.title.trim() : '') || safeUrl;
@@ -307,7 +308,28 @@ export async function handleContextMenuClick(
       await savePendingClip({ url: safeUrl, title, notes });
       await setActionBadge('AUTH', BADGE_AUTH_COLOR, tabId);
       if (typeof chrome.action?.openPopup === 'function') {
-        await chrome.action.openPopup().catch(() => {});
+        try {
+          await Promise.resolve(chrome.action.openPopup());
+        } catch {
+          // Ignore openPopup failures
+        }
+      }
+      await adapter.flush();
+      return;
+    }
+
+    const sessionResult = await engine.checkAuthSession();
+    await adapter.flush();
+
+    if (!engine.getAuthToken()) {
+      await savePendingClip({ url: safeUrl, title, notes });
+      await setActionBadge('AUTH', BADGE_AUTH_COLOR, tabId);
+      if (typeof chrome.action?.openPopup === 'function') {
+        try {
+          await Promise.resolve(chrome.action.openPopup());
+        } catch {
+          // Ignore openPopup failures
+        }
       }
       await adapter.flush();
       return;
@@ -332,19 +354,6 @@ export async function handleContextMenuClick(
     }
 
     await adapter.flush();
-
-    const sessionResult = await engine.checkAuthSession();
-    await adapter.flush();
-
-    if (!engine.getAuthToken()) {
-      await savePendingClip({ url: safeUrl, title, notes });
-      await setActionBadge('AUTH', BADGE_AUTH_COLOR, tabId);
-      if (typeof chrome.action?.openPopup === 'function') {
-        await chrome.action.openPopup().catch(() => {});
-      }
-      await adapter.flush();
-      return;
-    }
 
     const hadPending = engine.getPendingDeltasCount() > 0;
     const syncResult = await engine.sync();
@@ -459,7 +468,13 @@ export async function handleRuntimeMessage(
       const context = await hydrateBackgroundEngine();
       try {
         if (context.engine.getAuthToken()) {
-          const syncResult = await context.engine.sync();
+          let syncResult = await context.engine.sync();
+          if (!syncResult.success) {
+            const refreshed = await context.engine.checkAuthSession();
+            if (refreshed.success && context.engine.getAuthToken()) {
+              syncResult = await context.engine.sync();
+            }
+          }
           await context.adapter.flush();
           if (syncResult.success) {
             await refreshActiveTabBadge(context);
