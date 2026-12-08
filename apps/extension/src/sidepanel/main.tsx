@@ -1,15 +1,14 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
-function SidepanelApp() {
-  return <main>Tessera Library</main>;
-}
+import '../styles/theme.css';
+import { SidePanelApp } from './SidePanelApp.js';
 
 const rootElement = document.getElementById('root');
 if (rootElement) {
   createRoot(rootElement).render(
     <StrictMode>
-      <SidepanelApp />
+      <SidePanelApp />
     </StrictMode>,
   );
 }
