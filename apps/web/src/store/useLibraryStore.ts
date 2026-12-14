@@ -57,6 +57,56 @@ export const getEngine = (): LocalStoreEngine => {
 
 const engine = getEngine();
 
+const BRIDGE_CHANNEL = 'tessera-bridge' as const;
+
+function notifyExtensionBridge(): void {
+  if (typeof window === 'undefined' || typeof window.postMessage !== 'function') {
+    return;
+  }
+  const origin = window.location.origin;
+  if (!origin || origin === 'null') {
+    return;
+  }
+  window.postMessage(
+    { channel: BRIDGE_CHANNEL, type: 'TESSERA_WEB_MUTATION' },
+    origin,
+  );
+}
+
+function scheduleSyncAndNotifyBridge(): void {
+  setTimeout(() => {
+    if (!engine.getIsSyncing()) {
+      void engine
+        .sync()
+        .then((res) => {
+          if (res.success) {
+            notifyExtensionBridge();
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+
+    const unsubscribe = engine.subscribe(() => {
+      if (!engine.getIsSyncing()) {
+        unsubscribe();
+        if (engine.getPendingDeltasCount() > 0) {
+          void engine
+            .sync()
+            .then((res) => {
+              if (res.success) {
+                notifyExtensionBridge();
+              }
+            })
+            .catch(() => {});
+        } else {
+          notifyExtensionBridge();
+        }
+      }
+    });
+  }, 100);
+}
+
 const initialInstalledExtensions: ExtensionManifest[] = (() => {
   const raw = safeJsonParse<ExtensionManifest[]>(`${STORAGE_PREFIX}extensions`, []);
   const filtered = raw.filter((e) => e.id !== 'pinboard-import');
@@ -332,9 +382,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     const isVault = input.isVault || get().activeSection === 'vault';
     const created = engine.addBookmark({ ...input, isVault });
     get().logAudit('sync_push', 'success', { action: 'create_bookmark', id: created.id });
-    setTimeout(() => {
-      engine.sync();
-    }, 100);
+    scheduleSyncAndNotifyBridge();
     return created;
   },
 
@@ -342,9 +390,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     const updated = engine.updateBookmark(id, input);
     if (updated) {
       get().logAudit('sync_push', 'success', { action: 'update_bookmark', id });
-      setTimeout(() => {
-        engine.sync();
-      }, 100);
+      scheduleSyncAndNotifyBridge();
     }
     return updated;
   },
@@ -374,9 +420,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     const deleted = engine.deleteBookmark(id);
     if (deleted) {
       get().logAudit('sync_push', 'success', { action: 'delete_bookmark', id });
-      setTimeout(() => {
-        engine.sync();
-      }, 100);
+      scheduleSyncAndNotifyBridge();
     }
     return deleted;
   },
@@ -390,11 +434,16 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   },
 
   addCollection: (name, color, description) => {
-    return engine.addCollection(name, color, description);
+    const created = engine.addCollection(name, color, description);
+    scheduleSyncAndNotifyBridge();
+    return created;
   },
 
   deleteCollection: (id) => {
-    engine.deleteCollection(id);
+    const deleted = engine.deleteCollection(id);
+    if (deleted) {
+      scheduleSyncAndNotifyBridge();
+    }
   },
 
   importMasterKey: (b64) => {
@@ -493,71 +542,24 @@ if (typeof window !== 'undefined') {
     engine.sync().catch(() => {});
   }, 10000);
 
-  interface ChromeQueueItem {
-    url: string;
-    title?: string;
-    tags?: string[];
-    notes?: string;
-    collection?: string;
-    isVault?: boolean;
-  }
-
-  interface ChromeStorageBridge {
-    storage?: {
-      local?: {
-        get: (keys: string[]) => Promise<Record<string, unknown>>;
-        set: (items: Record<string, unknown>) => Promise<void>;
-      };
-    };
-  }
-
-  // Drain browser extension quick queue
-  const drainExtensionQueue = () => {
-    const bridge = (window as unknown as { chrome?: ChromeStorageBridge }).chrome;
-    const localStore = bridge?.storage?.local;
-    if (!localStore) return;
-
-    // 1. Sync live collections to extension
-    const colNames = useLibraryStore.getState().collections.map((c) => c.name);
-    localStore.set({ tessera_collections: colNames }).catch(() => {});
-
-    // 2. Drain quick queue
-    localStore
-      .get(['tessera_quick_queue'])
-      .then((result) => {
-        const queue = result?.['tessera_quick_queue'] as ChromeQueueItem[] | undefined;
-        if (Array.isArray(queue) && queue.length > 0) {
-          for (const item of queue) {
-            let collectionId: string | null = null;
-            if (item.collection) {
-              const found = engine
-                .getCollections()
-                .find((c) => c.name.toLowerCase() === item.collection?.toLowerCase());
-              if (found) {
-                collectionId = found.id;
-              } else {
-                const newCol = engine.addCollection(item.collection);
-                collectionId = newCol.id;
-              }
-            }
-
-            engine.addBookmark({
-              url: item.url,
-              title: item.title || item.url,
-              tags: item.tags || [],
-              notes: item.notes || '',
-              collectionId,
-              isVault: Boolean(item.isVault),
-            });
-          }
-          localStore.set({ tessera_quick_queue: [] }).catch(() => {});
-        }
-      })
-      .catch(() => {});
-  };
-
-  drainExtensionQueue();
-  setInterval(drainExtensionQueue, 5000);
+  window.addEventListener('message', (event: MessageEvent<unknown>) => {
+    if (event.source !== window || event.origin !== window.location.origin) {
+      return;
+    }
+    const data = event.data;
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+      return;
+    }
+    const record = data as Record<string, unknown>;
+    if (
+      Object.keys(record).length !== 2 ||
+      record['channel'] !== BRIDGE_CHANNEL ||
+      record['type'] !== 'TESSERA_SYNC_HINT'
+    ) {
+      return;
+    }
+    engine.sync().catch(() => {});
+  });
 }
 
 /**

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { VaultSessionManager } from '../src/crypto/vault-session.js';
 import { generateMasterKey } from '../src/crypto/keys.js';
+import { LocalStoreEngine, MemoryStorageAdapter } from '../src/store/engine.js';
 import type { Bookmark } from '@tessera/schemas';
 
 describe('VaultSessionManager Deep Module', () => {
@@ -106,5 +107,92 @@ describe('VaultSessionManager Deep Module', () => {
     session.lock();
     const dummyUnlocked = session.unlock('0000000', syncedConfig);
     expect(dummyUnlocked).toBe(false);
+  });
+
+  it('restores an active vault session from a 32-byte key and rejects invalid key lengths', () => {
+    const sourceSession = new VaultSessionManager();
+    sourceSession.setup('1234567');
+    const sealed = sourceSession.seal(sampleBookmark);
+    const exportedKey = new Uint8Array(sourceSession.getVaultMasterKey()!);
+
+    const targetSession = new VaultSessionManager();
+    expect(targetSession.isUnlocked()).toBe(false);
+
+    expect(() => targetSession.restoreSessionKey(new Uint8Array(16))).toThrow(
+      'Vault key must be exactly 32 bytes',
+    );
+    expect(() => targetSession.restoreSessionKey(new Uint8Array(64))).toThrow(
+      'Vault key must be exactly 32 bytes',
+    );
+    expect(targetSession.isUnlocked()).toBe(false);
+
+    targetSession.restoreSessionKey(exportedKey);
+    expect(targetSession.isUnlocked()).toBe(true);
+
+    // Mutating caller buffer must not affect the stored session key
+    exportedKey.fill(0);
+
+    const unsealed = targetSession.unseal(sealed.ciphertext, sealed.nonce, sampleBookmark.id);
+    expect(unsealed).not.toBeNull();
+    expect(unsealed?.title).toBe('Secret Infrastructure Config');
+    expect(unsealed?.url).toBe('https://secret.local/infra');
+  });
+
+  it('restores LocalStoreEngine vault session in memory without persisting plaintext to storage', () => {
+    const storage = new MemoryStorageAdapter();
+    const originalUrl = 'https://vault.internal/credentials';
+
+    const engine1 = new LocalStoreEngine({ storage, deviceId: 'vault-restore-source' });
+    const setupRes = engine1.setupVault('1234567');
+    expect(setupRes.success).toBe(true);
+
+    const keyBytes = new Uint8Array(engine1.vaultSession.getVaultMasterKey()!);
+    engine1.addBookmark({
+      url: originalUrl,
+      title: 'Internal Vault Credentials',
+      notes: 'Do not persist plaintext to storage',
+      isVault: true,
+    });
+    engine1.lockVault();
+
+    // Simulate a fresh runtime reading sealed bookmarks from shared storage
+    const engine2 = new LocalStoreEngine({ storage, deviceId: 'vault-restore-target' });
+    expect(engine2.isVaultUnlocked()).toBe(false);
+    expect(engine2.getBookmarks()[0]?.title).toBe('Locked Vault Item');
+    expect(engine2.getBookmarks()[0]?.url).toBe('');
+
+    // Reject invalid key lengths
+    expect(engine2.restoreVaultSessionKey(new Uint8Array(16))).toBe(false);
+    expect(engine2.restoreVaultSessionKey(new Uint8Array(64))).toBe(false);
+    expect(engine2.isVaultUnlocked()).toBe(false);
+
+    // Unconfigured engine returns false even with a 32-byte key
+    const unconfiguredEngine = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      deviceId: 'vault-unconfigured',
+    });
+    expect(unconfiguredEngine.restoreVaultSessionKey(keyBytes)).toBe(false);
+
+    // Restore valid 32-byte key
+    let notified = 0;
+    engine2.subscribe(() => {
+      notified++;
+    });
+    expect(engine2.restoreVaultSessionKey(keyBytes)).toBe(true);
+    expect(engine2.isVaultUnlocked()).toBe(true);
+    expect(notified).toBeGreaterThan(0);
+
+    const restoredBookmark = engine2.getBookmarks()[0];
+    expect(restoredBookmark).toBeDefined();
+    expect(restoredBookmark?.title).not.toBe('Locked Vault Item');
+    expect(restoredBookmark?.title).toBe('Internal Vault Credentials');
+    expect(restoredBookmark?.url).toBe(originalUrl);
+
+    // Storage must still hold only ciphertext and never plaintext or vaultMasterKey
+    const rawBookmarks = storage.getItem('tessera_v1_bookmarks') ?? '';
+    expect(rawBookmarks.includes(originalUrl)).toBe(false);
+    expect(rawBookmarks.includes('Internal Vault Credentials')).toBe(false);
+    expect(rawBookmarks.includes('Do not persist plaintext to storage')).toBe(false);
+    expect(storage.getItem('tessera_v1_vaultMasterKey')).toBeNull();
   });
 });
