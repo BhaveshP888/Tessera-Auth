@@ -260,3 +260,6 @@ kbd {
   }
 }
 
+
+.bookmark-window-item { content-visibility: auto; contain-intrinsic-size: auto 140px; min-width: 0; }
+

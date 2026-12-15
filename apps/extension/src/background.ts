@@ -32,6 +32,8 @@ export const SAVE_SELECTION_MENU_ID = 'tessera-save-selection';
 export const PERIODIC_SYNC_ALARM = 'tessera-periodic-sync';
 export const VAULT_AUTOLOCK_ALARM = 'tessera-vault-autolock';
 export const BADGE_RESET_ALARM = 'tessera-badge-reset';
+export const SAVE_PAGE_COMMAND = 'save-current-page';
+export const OPEN_SIDE_PANEL_COMMAND = 'open-side-panel';
 
 const PERIODIC_SYNC_MINUTES = 5;
 const BADGE_RESET_DELAY_MINUTES = 0.05;
@@ -283,25 +285,12 @@ export async function setupInstalledState(): Promise<void> {
   await ensurePeriodicSyncAlarm();
 }
 
-export async function handleContextMenuClick(
-  info: chrome.contextMenus.OnClickData,
-  tab?: chrome.tabs.Tab,
+export async function saveBookmarkUrl(
+  safeUrl: string,
+  title: string,
+  notes = '',
+  tabId?: number,
 ): Promise<void> {
-  if (info.menuItemId !== SAVE_PAGE_MENU_ID && info.menuItemId !== SAVE_SELECTION_MENU_ID) {
-    return;
-  }
-
-  const rawUrl = tab?.url ?? info.pageUrl ?? '';
-  const safeUrl = validateHttpUrl(rawUrl);
-  if (!safeUrl) {
-    return;
-  }
-
-  const tabId = typeof tab?.id === 'number' && tab.id >= 0 ? tab.id : undefined;
-  const selectionText = typeof info.selectionText === 'string' ? info.selectionText.trim() : '';
-  const notes = selectionText ? `"${selectionText}"` : '';
-  const title = (typeof tab?.title === 'string' ? tab.title.trim() : '') || safeUrl;
-
   const { adapter, engine } = await hydrateBackgroundEngine();
   try {
     if (!engine.getAuthToken()) {
@@ -383,6 +372,133 @@ export async function handleContextMenuClick(
   } finally {
     await adapter.flush();
     engine.destroy();
+  }
+}
+
+export async function handleContextMenuClick(
+  info: chrome.contextMenus.OnClickData,
+  tab?: chrome.tabs.Tab,
+): Promise<void> {
+  if (info.menuItemId !== SAVE_PAGE_MENU_ID && info.menuItemId !== SAVE_SELECTION_MENU_ID) {
+    return;
+  }
+
+  const rawUrl = tab?.url ?? info.pageUrl ?? '';
+  const safeUrl = validateHttpUrl(rawUrl);
+  if (!safeUrl) {
+    return;
+  }
+
+  const tabId = typeof tab?.id === 'number' && tab.id >= 0 ? tab.id : undefined;
+  const selectionText = typeof info.selectionText === 'string' ? info.selectionText.trim() : '';
+  const notes = selectionText ? `"${selectionText}"` : '';
+  const title = (typeof tab?.title === 'string' ? tab.title.trim() : '') || safeUrl;
+
+  await saveBookmarkUrl(safeUrl, title, notes, tabId);
+}
+
+export async function handleCommand(command: string): Promise<void> {
+  if (command === SAVE_PAGE_COMMAND) {
+    if (!chrome.tabs?.query) return;
+    try {
+      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const safeUrl = activeTab?.url ? validateHttpUrl(activeTab.url) : null;
+      if (!activeTab || !safeUrl) return;
+      const tabId =
+        typeof activeTab.id === 'number' && activeTab.id >= 0 ? activeTab.id : undefined;
+      const title =
+        (typeof activeTab.title === 'string' ? activeTab.title.trim() : '') || safeUrl;
+      await saveBookmarkUrl(safeUrl, title, '', tabId);
+    } catch {
+      // Ignore command failures when no active window/tab is available
+    }
+    return;
+  }
+
+  if (command === OPEN_SIDE_PANEL_COMMAND) {
+    await openSidePanelPreservingGesture();
+  }
+}
+
+function normalizeOmniboxUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  const direct = validateHttpUrl(trimmed);
+  if (direct) return direct;
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed)) {
+    return validateHttpUrl(`https://${trimmed}`);
+  }
+  return null;
+}
+
+function escapeOmniboxXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function handleOmniboxInputChanged(
+  text: string,
+  suggest: (suggestions: chrome.omnibox.SuggestResult[]) => void,
+): void {
+  const normalizedUrl = normalizeOmniboxUrl(text);
+  if (normalizedUrl) {
+    suggest([
+      {
+        content: normalizedUrl,
+        description: `Save <match>${escapeOmniboxXml(normalizedUrl)}</match> to Tessera`,
+      },
+    ]);
+    return;
+  }
+
+  const trimmed = text.trim();
+  if (trimmed) {
+    suggest([
+      {
+        content: trimmed,
+        description: `Open Tessera for <match>${escapeOmniboxXml(trimmed)}</match>`,
+      },
+    ]);
+  } else {
+    suggest([]);
+  }
+}
+
+export async function handleOmniboxEntered(text: string): Promise<void> {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+
+  const normalizedUrl = normalizeOmniboxUrl(trimmed);
+  if (normalizedUrl) {
+    let tabId: number | undefined;
+    let title = normalizedUrl;
+    try {
+      if (chrome.tabs?.query) {
+        const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        if (activeTab) {
+          if (typeof activeTab.id === 'number' && activeTab.id >= 0) {
+            tabId = activeTab.id;
+          }
+          const activeUrl = activeTab.url ? validateHttpUrl(activeTab.url) : null;
+          if (activeUrl === normalizedUrl && typeof activeTab.title === 'string' && activeTab.title.trim()) {
+            title = activeTab.title.trim();
+          }
+        }
+      }
+    } catch {
+      // Ignore tab query failures
+    }
+    await saveBookmarkUrl(normalizedUrl, title, '', tabId);
+    return;
+  }
+
+  const settings = await getExtensionSettings();
+  const base = validateHttpUrl(settings.serverUrl) || 'https://tesserabm.vercel.app';
+  if (chrome.tabs?.create) {
+    await chrome.tabs.create({ url: `${base}/?q=${encodeURIComponent(trimmed)}` });
   }
 }
 
@@ -541,6 +657,18 @@ export function registerBackgroundListeners(): void {
 
   chrome.alarms?.onAlarm.addListener((alarm) => {
     void handleAlarm(alarm);
+  });
+
+  chrome.commands?.onCommand?.addListener((command) => {
+    void handleCommand(command);
+  });
+
+  chrome.omnibox?.onInputChanged?.addListener((text, suggest) => {
+    handleOmniboxInputChanged(text, suggest);
+  });
+
+  chrome.omnibox?.onInputEntered?.addListener((text) => {
+    void handleOmniboxEntered(text);
   });
 
   chrome.tabs?.onActivated.addListener((activeInfo) => {

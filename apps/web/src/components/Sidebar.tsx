@@ -10,23 +10,32 @@ import {
   Lock,
   Unlock,
   Radio,
+  ChevronDown,
   ChevronRight,
   Trash2,
   X,
 } from 'lucide-react';
 import type { Collection, Tag } from '@tessera/schemas';
-import { getCollectionColor } from '@tessera/core';
-import { useLibraryStore, useBookmarkCounts } from '../store/useLibraryStore.js';
+import {
+  buildCollectionTree,
+  getCollectionColor,
+  type CollectionTreeNode,
+} from '@tessera/core';
+import {
+  useLibraryStore,
+  useBookmarkCounts,
+  type ViewFilter,
+} from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
 
 export interface SidebarProps {
-  viewFilter?: 'all' | 'favorites' | 'archived' | 'pinned';
-  onSelectView?: (view: 'all' | 'favorites' | 'archived' | 'pinned') => void;
+  viewFilter?: ViewFilter;
+  onSelectView?: (view: ViewFilter) => void;
   collections?: Collection[];
   selectedCollectionId?: string | null;
   onSelectCollection?: (id: string | null) => void;
-  onAddCollection?: (name: string, color?: string) => void;
+  onAddCollection?: (name: string, color?: string, parentId?: string | null) => void;
   onDeleteCollection?: (id: string) => void;
   tags?: Tag[];
   selectedTag?: string | null;
@@ -59,8 +68,11 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const storeSetSelectedTag = useLibraryStore((s) => s.setSelectedTag);
   const storeAddTag = useLibraryStore((s) => s.addTag);
   const storeDeleteTag = useLibraryStore((s) => s.deleteTag);
-  const { allBookmarksCount: storeAllCount, vaultBookmarksCount: storeVaultCount } =
-    useBookmarkCounts();
+  const {
+    allBookmarksCount: storeAllCount,
+    vaultBookmarksCount: storeVaultCount,
+    trashedBookmarksCount: storeTrashCount,
+  } = useBookmarkCounts();
   const storeActiveSection = useLibraryStore((s) => s.activeSection);
   const storeSetActiveSection = useLibraryStore((s) => s.setActiveSection);
   const storeIsVaultConfigured = useLibraryStore((s) => s.vaultConfig.isConfigured);
@@ -114,16 +126,52 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const onLockVault = props.onLockVault || storeLockVault;
   const deviceId = props.deviceId || storeDeviceId;
 
+  const trashedBookmarksCount = storeTrashCount;
   const [isAddingCollection, setIsAddingCollection] = useState(false);
+  const [newColParentId, setNewColParentId] = useState<string | null>(null);
   const [newColName, setNewColName] = useState('');
   const [isAddingTag, setIsAddingTag] = useState(false);
   const [newTagName, setNewTagName] = useState('');
+  const [collapsedCollections, setCollapsedCollections] = useState<Set<string>>(new Set());
+
+  const collectionTree = React.useMemo(
+    () => buildCollectionTree(collections || []),
+    [collections],
+  );
+
+  const flatCollectionNodes = React.useMemo(() => {
+    const flat: CollectionTreeNode[] = [];
+    const visit = (nodes: CollectionTreeNode[]) => {
+      for (const node of nodes) {
+        flat.push(node);
+        visit(node.children);
+      }
+    };
+    visit(collectionTree);
+    return flat;
+  }, [collectionTree]);
+
+  const toggleCollectionCollapsed = (id: string) => {
+    setCollapsedCollections((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const openNewCollectionForm = (parentId: string | null) => {
+    setNewColParentId(parentId);
+    setNewColName('');
+    setIsAddingCollection(true);
+  };
 
   const handleCreateCollection = (e: React.FormEvent) => {
     e.preventDefault();
     if (newColName.trim()) {
-      onAddCollection(newColName.trim());
+      onAddCollection(newColName.trim(), undefined, newColParentId);
       setNewColName('');
+      setNewColParentId(null);
       setIsAddingCollection(false);
     }
   };
@@ -148,6 +196,176 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
     } else if (!isVaultUnlocked) {
       onOpenVaultPinModal();
     }
+  };
+
+  const renderAddCollectionForm = (parentId: string | null) => (
+    <form
+      onSubmit={handleCreateCollection}
+      style={{ padding: parentId ? '2px 4px 6px 20px' : '0 4px 6px 4px' }}
+    >
+      <input
+        type="text"
+        autoFocus
+        value={newColName}
+        onChange={(e) => setNewColName(e.target.value)}
+        placeholder={parentId ? 'Subcollection name...' : 'Collection name...'}
+        style={{
+          width: '100%',
+          padding: '5px 8px',
+          fontSize: '12px',
+          borderRadius: 'var(--radius-sm)',
+          background: 'var(--surface)',
+          border: '1px solid var(--accent)',
+          color: 'var(--text-primary)',
+          outline: 'none',
+        }}
+        onBlur={() => {
+          setIsAddingCollection(false);
+          setNewColParentId(null);
+        }}
+      />
+    </form>
+  );
+
+  const renderCollectionNode = (node: CollectionTreeNode): React.ReactNode => {
+    const col = node.collection;
+    const hasChildren = node.children.length > 0;
+    const isCollapsedNode = collapsedCollections.has(col.id);
+    const isSelected = selectedCollectionId === col.id && activeSection === 'library';
+    const colColor = getCollectionColor(col.name, col.color);
+
+    return (
+      <React.Fragment key={col.id}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            borderRadius: 'var(--radius-sm)',
+            background: isSelected ? 'var(--surface-hover)' : 'transparent',
+            paddingRight: '4px',
+            paddingLeft: `${Math.min(node.depth, 6) * 12}px`,
+            position: 'relative',
+          }}
+        >
+          {hasChildren ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleCollectionCollapsed(col.id);
+              }}
+              title={isCollapsedNode ? 'Expand subcollections' : 'Collapse subcollections'}
+              style={{
+                color: 'var(--text-muted)',
+                padding: '2px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {isCollapsedNode ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+            </button>
+          ) : (
+            <span style={{ width: '15px', flexShrink: 0 }} />
+          )}
+
+          <button
+            onClick={() => {
+              onSelectSection('library');
+              onSelectView('all');
+              onSelectCollection(isSelected ? null : col.id);
+              onSelectTag(null);
+              closeOnMobile();
+            }}
+            title={col.description || col.name}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '7px',
+              padding: '6px 6px',
+              flex: 1,
+              minWidth: 0,
+              color: isSelected ? 'var(--text-primary)' : 'var(--text-secondary)',
+              fontSize: '12.5px',
+              textAlign: 'left',
+            }}
+          >
+            <div
+              style={{
+                width: '7px',
+                height: '7px',
+                borderRadius: '50%',
+                background: colColor,
+                flexShrink: 0,
+              }}
+            />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {col.name}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              openNewCollectionForm(col.id);
+            }}
+            title={`New subcollection in "${col.name}"`}
+            style={{
+              padding: '3px',
+              color: 'var(--text-muted)',
+              borderRadius: 'var(--radius-sm)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
+            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
+          >
+            <Plus size={11} />
+          </button>
+
+          {onDeleteCollection && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                if (
+                  window.confirm(
+                    `Delete collection "${col.name}"? Subcollections move up one level and bookmarks remain in your library.`,
+                  )
+                ) {
+                  onDeleteCollection(col.id);
+                  if (selectedCollectionId === col.id) {
+                    onSelectCollection(null);
+                  }
+                }
+              }}
+              title={`Delete "${col.name}"`}
+              style={{
+                padding: '4px',
+                color: 'var(--text-muted)',
+                borderRadius: 'var(--radius-sm)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--rose)')}
+              onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
+            >
+              <Trash2 size={12} />
+            </button>
+          )}
+        </div>
+
+        {isAddingCollection && newColParentId === col.id && renderAddCollectionForm(col.id)}
+
+        {hasChildren &&
+          !isCollapsedNode &&
+          node.children.map((child) => renderCollectionNode(child))}
+      </React.Fragment>
+    );
   };
 
   // On mobile devices, collapsed means completely hidden (null)
@@ -304,13 +522,44 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
           <Archive size={17} style={{ color: 'var(--text-muted)' }} />
         </button>
 
+        {/* Trash */}
+        <button
+          type="button"
+          onClick={() => {
+            onSelectSection('library');
+            onSelectView('trash');
+            onSelectCollection(null);
+            onSelectTag(null);
+          }}
+          title={`Trash (${trashedBookmarksCount})`}
+          style={{
+            width: '38px',
+            height: '38px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: 'var(--radius-sm)',
+            background:
+              activeSection === 'library' && viewFilter === 'trash'
+                ? 'var(--surface-hover)'
+                : 'transparent',
+            color:
+              activeSection === 'library' && viewFilter === 'trash'
+                ? 'var(--text-primary)'
+                : 'var(--text-secondary)',
+            cursor: 'pointer',
+          }}
+        >
+          <Trash2 size={17} style={{ color: 'var(--text-muted)' }} />
+        </button>
+
         {/* Divider */}
         {collections.length > 0 && (
           <div style={{ width: '24px', height: '1px', background: 'var(--border)', margin: '8px 0' }} />
         )}
 
         {/* Collections (Dots) */}
-        {(collections || []).map((col) => {
+        {flatCollectionNodes.map(({ collection: col }) => {
           const isSelected = selectedCollectionId === col.id && activeSection === 'library';
           const colColor = getCollectionColor(col.name, col.color);
           return (
@@ -319,6 +568,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
               type="button"
               onClick={() => {
                 onSelectSection('library');
+                onSelectView('all');
                 onSelectCollection(isSelected ? null : col.id);
                 onSelectTag(null);
               }}
@@ -597,6 +847,44 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
           <Archive size={15} style={{ color: 'var(--text-muted)' }} />
           <span>Archive</span>
         </button>
+
+        <button
+          onClick={() => {
+            onSelectSection('library');
+            onSelectView('trash');
+            onSelectCollection(null);
+            onSelectTag(null);
+            closeOnMobile();
+          }}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            padding: '7px 10px',
+            borderRadius: 'var(--radius-sm)',
+            background:
+              activeSection === 'library' && viewFilter === 'trash'
+                ? 'var(--surface-hover)'
+                : 'transparent',
+            color:
+              activeSection === 'library' && viewFilter === 'trash'
+                ? 'var(--text-primary)'
+                : 'var(--text-secondary)',
+            fontSize: '13px',
+            fontWeight: 500,
+          }}
+        >
+          <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Trash2 size={15} style={{ color: 'var(--text-muted)' }} />
+            <span>Trash</span>
+          </span>
+          {trashedBookmarksCount > 0 && (
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+              {trashedBookmarksCount}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* Collections Section */}
@@ -622,7 +910,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             Collections
           </span>
           <button
-            onClick={() => setIsAddingCollection(true)}
+            onClick={() => openNewCollectionForm(null)}
             style={{ color: 'var(--text-muted)', padding: '2px' }}
             title="New Collection"
           >
@@ -630,108 +918,10 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
           </button>
         </div>
 
-        {isAddingCollection && (
-          <form onSubmit={handleCreateCollection} style={{ padding: '0 4px 6px 4px' }}>
-            <input
-              type="text"
-              autoFocus
-              value={newColName}
-              onChange={(e) => setNewColName(e.target.value)}
-              placeholder="Collection name..."
-              style={{
-                width: '100%',
-                padding: '5px 8px',
-                fontSize: '12px',
-                borderRadius: 'var(--radius-sm)',
-                background: 'var(--surface)',
-                border: '1px solid var(--accent)',
-                color: 'var(--text-primary)',
-                outline: 'none',
-              }}
-              onBlur={() => setIsAddingCollection(false)}
-            />
-          </form>
-        )}
+        {isAddingCollection && newColParentId === null && renderAddCollectionForm(null)}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
-          {(collections || []).map((col) => {
-            const isSelected = selectedCollectionId === col.id && activeSection === 'library';
-            const colColor = getCollectionColor(col.name, col.color);
-            return (
-              <div
-                key={col.id}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  borderRadius: 'var(--radius-sm)',
-                  background: isSelected ? 'var(--surface-hover)' : 'transparent',
-                  paddingRight: '4px',
-                  position: 'relative',
-                }}
-              >
-                <button
-                  onClick={() => {
-                    onSelectSection('library');
-                    onSelectCollection(isSelected ? null : col.id);
-                    onSelectTag(null);
-                    closeOnMobile();
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '6px 10px',
-                    flex: 1,
-                    minWidth: 0,
-                    color: isSelected ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    fontSize: '12.5px',
-                    textAlign: 'left',
-                  }}
-                >
-                  <div
-                    style={{
-                      width: '7px',
-                      height: '7px',
-                      borderRadius: '50%',
-                      background: colColor,
-                      flexShrink: 0,
-                    }}
-                  />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {col.name}
-                  </span>
-                </button>
-
-                {onDeleteCollection && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (window.confirm(`Delete collection "${col.name}"? Bookmarks will remain in your library.`)) {
-                        onDeleteCollection(col.id);
-                        if (selectedCollectionId === col.id) {
-                          onSelectCollection(null);
-                        }
-                      }
-                    }}
-                    title={`Delete "${col.name}"`}
-                    style={{
-                      padding: '4px',
-                      color: 'var(--text-muted)',
-                      borderRadius: 'var(--radius-sm)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--rose)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+          {collectionTree.map((node) => renderCollectionNode(node))}
         </div>
       </div>
 
@@ -811,6 +1001,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 <button
                   onClick={() => {
                     onSelectSection('library');
+                    onSelectView('all');
                     onSelectTag(isSelected ? null : tag.name);
                     onSelectCollection(null);
                     closeOnMobile();

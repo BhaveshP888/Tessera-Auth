@@ -14,12 +14,20 @@ import {
   LocalStoreEngine,
   fuzzyRankItems,
   base64ToUint8Array,
+  getCollectionDescendantIds,
   type GistConfig,
   type FullBackupPayload,
   type VaultUnlockResult,
 } from '@tessera/core';
+import { STORAGE_PREFIX, createWebEngine } from './engine-runtime.js';
 
-const STORAGE_PREFIX = 'tessera_v1_';
+export type ViewFilter = 'all' | 'favorites' | 'archived' | 'pinned' | 'trash';
+export type SortOption = 'newest' | 'oldest' | 'updated' | 'title_asc' | 'title_desc' | 'domain';
+
+const getAllEngineBookmarks = (target: LocalStoreEngine): Bookmark[] => [
+  ...target.getBookmarks(),
+  ...target.getTrashedBookmarks(),
+];
 
 const safeJsonParse = <T>(key: string, fallback: T): T => {
   try {
@@ -47,10 +55,7 @@ export const getEngine = (): LocalStoreEngine => {
   if (!engineInstance) {
     const serverUrl = getInitialServerUrl();
     const boundFetch = typeof window !== 'undefined' ? window.fetch.bind(window) : undefined;
-    engineInstance = new LocalStoreEngine({
-      syncServerUrl: serverUrl,
-      fetchFn: boundFetch,
-    });
+    engineInstance = createWebEngine(serverUrl, boundFetch);
   }
   return engineInstance;
 };
@@ -114,12 +119,19 @@ const initialInstalledExtensions: ExtensionManifest[] = (() => {
     {
       id: 'html-import',
       name: 'Browser HTML Bookmarks',
-      version: '1.0.0',
+      version: '2.0.0',
       description:
-        'Import and export bookmarks, folders, and tags using the standard Netscape HTML bookmarks format used by Chrome, Firefox, Safari, Edge, and Arc.',
+        'Import and export bookmarks, nested folders, and tags using Netscape HTML (Chrome, Firefox, Safari, Edge, Arc), Raindrop.io CSV, or Pocket HTML/CSV, and export faithful nested HTML.',
       author: 'tessera.community',
       permissions: ['bookmarks.read', 'bookmarks.write', 'tags.write'],
-      ui: { commands: ['import-html-file', 'export-html-file'] },
+      ui: {
+        commands: [
+          'import-html-file',
+          'export-html-file',
+          'import-raindrop-csv',
+          'import-pocket',
+        ],
+      },
     },
     {
       id: 'markdown-export',
@@ -154,8 +166,10 @@ export interface LibraryState {
   searchQuery: string;
   selectedTag: string | null;
   selectedCollectionId: string | null;
-  viewFilter: 'all' | 'favorites' | 'archived' | 'pinned';
+  viewFilter: ViewFilter;
+  sortBy: SortOption;
   activeSection: 'library' | 'vault';
+  trashToast: { ids: string[]; message: string } | null;
 
   // Vault State
   vaultConfig: VaultConfig;
@@ -170,20 +184,40 @@ export interface LibraryState {
   setSearchQuery: (query: string) => void;
   setSelectedTag: (tag: string | null) => void;
   setSelectedCollectionId: (id: string | null) => void;
-  setViewFilter: (filter: 'all' | 'favorites' | 'archived' | 'pinned') => void;
+  setViewFilter: (filter: ViewFilter) => void;
+  setSortBy: (sort: SortOption) => void;
   setActiveSection: (section: 'library' | 'vault') => void;
   setSyncServerUrl: (url: string) => void;
 
   addBookmark: (input: CreateBookmarkInput) => Bookmark;
   updateBookmark: (id: string, input: UpdateBookmarkInput) => Bookmark | null;
   deleteBookmark: (id: string) => boolean;
+  restoreBookmark: (id: string) => Bookmark | null;
+  purgeBookmark: (id: string) => boolean;
+  emptyTrash: () => number;
+  dismissTrashToast: () => void;
+  undoDelete: () => void;
   toggleFavorite: (id: string) => void;
   togglePin: (id: string) => void;
   toggleArchive: (id: string) => void;
 
+  bulkUpdateBookmarks: (ids: string[], input: UpdateBookmarkInput) => void;
+  bulkDeleteBookmarks: (ids: string[]) => void;
+  bulkRestoreBookmarks: (ids: string[]) => void;
+  bulkPurgeBookmarks: (ids: string[]) => void;
+
   addTag: (name: string, color?: string) => void;
   deleteTag: (nameOrId: string) => void;
-  addCollection: (name: string, color?: string, description?: string) => Collection;
+  addCollection: (
+    name: string,
+    color?: string,
+    parentId?: string | null,
+    description?: string,
+  ) => Collection;
+  updateCollection: (
+    id: string,
+    updates: Partial<Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>>,
+  ) => Collection | null;
   deleteCollection: (id: string) => void;
 
   setupVault: (
@@ -225,7 +259,7 @@ export interface LibraryState {
 }
 
 export const useLibraryStore = create<LibraryState>()((set, get) => ({
-  bookmarks: engine.getBookmarks(),
+  bookmarks: getAllEngineBookmarks(engine),
   tags: engine.getTags(),
   collections: engine.getCollections(),
   pendingDeltasCount: engine.getPendingDeltasCount(),
@@ -238,7 +272,9 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   selectedTag: null,
   selectedCollectionId: null,
   viewFilter: 'all',
+  sortBy: safeJsonParse<SortOption>(`${STORAGE_PREFIX}sortBy`, 'newest'),
   activeSection: 'library',
+  trashToast: null,
 
   vaultConfig: engine.getVaultConfig(),
   isVaultUnlocked: engine.isVaultUnlocked(),
@@ -251,6 +287,14 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   setSelectedTag: (selectedTag) => set({ selectedTag }),
   setSelectedCollectionId: (selectedCollectionId) => set({ selectedCollectionId }),
   setViewFilter: (viewFilter) => set({ viewFilter }),
+  setSortBy: (sortBy) => {
+    try {
+      localStorage.setItem(`${STORAGE_PREFIX}sortBy`, JSON.stringify(sortBy));
+    } catch {
+      // ignore storage errors
+    }
+    set({ sortBy });
+  },
 
   setActiveSection: (activeSection) => {
     set({
@@ -420,9 +464,108 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     const deleted = engine.deleteBookmark(id);
     if (deleted) {
       get().logAudit('sync_push', 'success', { action: 'delete_bookmark', id });
+      set({ trashToast: { ids: [id], message: 'Bookmark moved to Trash' } });
       scheduleSyncAndNotifyBridge();
     }
     return deleted;
+  },
+
+  restoreBookmark: (id) => {
+    const restored = engine.restoreBookmark(id);
+    if (restored) {
+      get().logAudit('sync_push', 'success', { action: 'restore_bookmark', id });
+      set({
+        trashToast:
+          get().trashToast?.ids.includes(id)
+            ? null
+            : get().trashToast,
+      });
+      scheduleSyncAndNotifyBridge();
+    }
+    return restored;
+  },
+
+  purgeBookmark: (id) => {
+    const purged = engine.purgeBookmark(id);
+    if (purged) {
+      get().logAudit('sync_push', 'success', { action: 'purge_bookmark', id });
+      scheduleSyncAndNotifyBridge();
+    }
+    return purged;
+  },
+
+  emptyTrash: () => {
+    const count = engine.emptyTrash();
+    if (count > 0) {
+      get().logAudit('sync_push', 'success', { action: 'empty_trash', count });
+      set({ trashToast: null });
+      scheduleSyncAndNotifyBridge();
+    }
+    return count;
+  },
+
+  dismissTrashToast: () => set({ trashToast: null }),
+
+  undoDelete: () => {
+    const toast = get().trashToast;
+    if (!toast || toast.ids.length === 0) return;
+    const restored = engine.bulkRestoreBookmarks(toast.ids);
+    if (restored.length > 0) {
+      get().logAudit('sync_push', 'success', {
+        action: 'restore_bookmark',
+        count: restored.length,
+      });
+      scheduleSyncAndNotifyBridge();
+    }
+    set({ trashToast: null });
+  },
+
+  bulkUpdateBookmarks: (ids, input) => {
+    if (ids.length === 0) return;
+    const updated = engine.bulkUpdateBookmarks(ids, input);
+    if (updated.length > 0) {
+      get().logAudit('sync_push', 'success', {
+        action: 'bulk_update_bookmarks',
+        count: updated.length,
+      });
+      scheduleSyncAndNotifyBridge();
+    }
+  },
+
+  bulkDeleteBookmarks: (ids) => {
+    if (ids.length === 0) return;
+    const count = engine.bulkDeleteBookmarks(ids);
+    if (count > 0) {
+      get().logAudit('sync_push', 'success', { action: 'bulk_delete_bookmarks', count });
+      set({
+        trashToast: {
+          ids: [...ids],
+          message: `${count} bookmark${count === 1 ? '' : 's'} moved to Trash`,
+        },
+      });
+      scheduleSyncAndNotifyBridge();
+    }
+  },
+
+  bulkRestoreBookmarks: (ids) => {
+    if (ids.length === 0) return;
+    const restored = engine.bulkRestoreBookmarks(ids);
+    if (restored.length > 0) {
+      get().logAudit('sync_push', 'success', {
+        action: 'bulk_restore_bookmarks',
+        count: restored.length,
+      });
+      scheduleSyncAndNotifyBridge();
+    }
+  },
+
+  bulkPurgeBookmarks: (ids) => {
+    if (ids.length === 0) return;
+    const count = engine.bulkPurgeBookmarks(ids);
+    if (count > 0) {
+      get().logAudit('sync_push', 'success', { action: 'bulk_purge_bookmarks', count });
+      scheduleSyncAndNotifyBridge();
+    }
   },
 
   addTag: (name, color) => {
@@ -433,10 +576,20 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     engine.deleteTag(nameOrId);
   },
 
-  addCollection: (name, color, description) => {
-    const created = engine.addCollection(name, color, description);
+  addCollection: (name, color, parentId = null, description) => {
+    const created = engine.addCollection(name, color, parentId, description);
+    get().logAudit('sync_push', 'success', { action: 'create_collection', id: created.id });
     scheduleSyncAndNotifyBridge();
     return created;
+  },
+
+  updateCollection: (id, updates) => {
+    const updated = engine.updateCollection(id, updates);
+    if (updated) {
+      get().logAudit('sync_push', 'success', { action: 'update_collection', id });
+      scheduleSyncAndNotifyBridge();
+    }
+    return updated;
   },
 
   deleteCollection: (id) => {
@@ -517,7 +670,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
 engine.subscribe(() => {
   const isUnlocked = engine.isVaultUnlocked();
   useLibraryStore.setState((state) => ({
-    bookmarks: engine.getBookmarks(),
+    bookmarks: getAllEngineBookmarks(engine),
     tags: engine.getTags(),
     collections: engine.getCollections(),
     pendingDeltasCount: engine.getPendingDeltasCount(),
@@ -565,10 +718,20 @@ if (typeof window !== 'undefined') {
 /**
  * Hook to select and compute filtered bookmarks based on search and active filters
  */
+const getBookmarkDomain = (url: string): string => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+  } catch {
+    return '';
+  }
+};
+
 export const useFilteredBookmarks = (): Bookmark[] => {
   const bookmarks = useLibraryStore((s) => s.bookmarks);
   const activeSection = useLibraryStore((s) => s.activeSection);
   const viewFilter = useLibraryStore((s) => s.viewFilter);
+  const sortBy = useLibraryStore((s) => s.sortBy);
+  const collections = useLibraryStore((s) => s.collections);
   const selectedCollectionId = useLibraryStore((s) => s.selectedCollectionId);
   const selectedTag = useLibraryStore((s) => s.selectedTag);
   const searchQuery = useLibraryStore((s) => s.searchQuery);
@@ -580,32 +743,75 @@ export const useFilteredBookmarks = (): Bookmark[] => {
       return [];
     }
 
+    const isTrashView = viewFilter === 'trash';
+
     const target = bookmarks.filter((b) => {
-      if (b.deletedAt) return false;
+      if (isTrashView) {
+        if (!b.deletedAt) return false;
+      } else if (b.deletedAt) {
+        return false;
+      }
       return isViewingVault ? b.isVault === true : !b.isVault;
     });
 
+    const collectionScope = selectedCollectionId
+      ? new Set([selectedCollectionId, ...getCollectionDescendantIds(collections, selectedCollectionId)])
+      : null;
+
     const filtered = target.filter((b) => {
+      if (isTrashView) {
+        if (searchQuery.trim()) {
+          // handled below by fuzzy ranking
+        }
+        return true;
+      }
       if (viewFilter === 'favorites' && !b.isFavorite) return false;
       if (viewFilter === 'archived' && !b.isArchived) return false;
       if (viewFilter === 'pinned' && !b.isPinned) return false;
       if (viewFilter === 'all' && b.isArchived) return false;
 
-      if (selectedCollectionId && b.collectionId !== selectedCollectionId) return false;
+      if (collectionScope && (!b.collectionId || !collectionScope.has(b.collectionId))) {
+        return false;
+      }
       if (selectedTag && !(b.tags || []).includes(selectedTag)) return false;
 
       return true;
     });
 
     filtered.sort((a, b) => {
-      if (viewFilter === 'all' || viewFilter === 'favorites') {
+      if (!isTrashView && (viewFilter === 'all' || viewFilter === 'favorites')) {
         const pinA = a.isPinned ? 1 : 0;
         const pinB = b.isPinned ? 1 : 0;
         if (pinA !== pinB) return pinB - pinA;
       }
-      const timeA = new Date(a.createdAt || 0).getTime();
-      const timeB = new Date(b.createdAt || 0).getTime();
-      return timeB - timeA;
+
+      switch (sortBy) {
+        case 'oldest': {
+          const aTime = new Date(isTrashView ? a.deletedAt || a.createdAt : a.createdAt || 0).getTime();
+          const bTime = new Date(isTrashView ? b.deletedAt || b.createdAt : b.createdAt || 0).getTime();
+          return aTime - bTime;
+        }
+        case 'updated': {
+          const aTime = new Date(a.updatedAt || a.createdAt || 0).getTime();
+          const bTime = new Date(b.updatedAt || b.createdAt || 0).getTime();
+          return bTime - aTime;
+        }
+        case 'title_asc':
+          return (a.title || '').localeCompare(b.title || '');
+        case 'title_desc':
+          return (b.title || '').localeCompare(a.title || '');
+        case 'domain':
+          return (
+            getBookmarkDomain(a.url).localeCompare(getBookmarkDomain(b.url)) ||
+            (a.title || '').localeCompare(b.title || '')
+          );
+        case 'newest':
+        default: {
+          const aTime = new Date(isTrashView ? a.deletedAt || a.createdAt : a.createdAt || 0).getTime();
+          const bTime = new Date(isTrashView ? b.deletedAt || b.createdAt : b.createdAt || 0).getTime();
+          return bTime - aTime;
+        }
+      }
     });
 
     if (!searchQuery.trim()) {
@@ -623,6 +829,8 @@ export const useFilteredBookmarks = (): Bookmark[] => {
     bookmarks,
     activeSection,
     viewFilter,
+    sortBy,
+    collections,
     selectedCollectionId,
     selectedTag,
     searchQuery,
@@ -639,6 +847,7 @@ export const useBookmarkCounts = () => {
     return {
       allBookmarksCount: bookmarks.filter((b) => !b.deletedAt && !b.isArchived && !b.isVault).length,
       vaultBookmarksCount: bookmarks.filter((b) => !b.deletedAt && b.isVault).length,
+      trashedBookmarksCount: bookmarks.filter((b) => Boolean(b.deletedAt) && !b.isVault).length,
     };
   }, [bookmarks]);
 };

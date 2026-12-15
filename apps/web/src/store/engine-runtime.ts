@@ -1,0 +1,51 @@
+import {
+  LocalStoreEngine,
+  openIndexedDbStorageAdapter,
+  type IStorageAdapter,
+} from '@tessera/core';
+
+export const STORAGE_PREFIX = 'tessera_v1_';
+
+let preparedAdapter: IStorageAdapter | null = null;
+
+/**
+ * Prepares large-scale browser storage before the Zustand stores (and their
+ * synchronous LocalStoreEngine singleton) are evaluated.
+ *
+ * Uses IndexedDB when available, migrating existing `tessera_v1_*` keys out of
+ * localStorage on first boot. Falls back to localStorage transparently when
+ * IndexedDB is unavailable (private mode, SSR, tests).
+ */
+export async function prepareWebStorage(): Promise<void> {
+  if (preparedAdapter || typeof window === 'undefined' || typeof indexedDB === 'undefined') {
+    return;
+  }
+  try {
+    const adapter = await openIndexedDbStorageAdapter({
+      prefix: STORAGE_PREFIX,
+      legacyStorage: typeof localStorage !== 'undefined' ? localStorage : null,
+    });
+    if (adapter) {
+      preparedAdapter = adapter;
+      const flush = () => {
+        void adapter.flush();
+      };
+      window.addEventListener('pagehide', flush);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+          flush();
+        }
+      });
+    }
+  } catch {
+    preparedAdapter = null;
+  }
+}
+
+export function createWebEngine(syncServerUrl: string, fetchFn?: typeof fetch): LocalStoreEngine {
+  return new LocalStoreEngine({
+    ...(preparedAdapter ? { storage: preparedAdapter } : {}),
+    syncServerUrl,
+    fetchFn,
+  });
+}

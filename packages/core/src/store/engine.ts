@@ -83,6 +83,70 @@ export function getCollectionColor(collectionNameOrId: string, customColor?: str
   return COLLECTION_PALETTE[idx]!;
 }
 
+export interface CollectionTreeNode {
+  collection: Collection;
+  depth: number;
+  children: CollectionTreeNode[];
+}
+
+/**
+ * Returns all descendant collection ids (excluding the root itself).
+ * Guards against cycles in corrupted/imported data.
+ */
+export function getCollectionDescendantIds(collections: Collection[], rootId: string): string[] {
+  const descendants: string[] = [];
+  const visited = new Set<string>([rootId]);
+  const queue: string[] = [rootId];
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const col of collections) {
+      if (col.parentId === current && !visited.has(col.id)) {
+        visited.add(col.id);
+        descendants.push(col.id);
+        queue.push(col.id);
+      }
+    }
+  }
+
+  return descendants;
+}
+
+/**
+ * Builds an ordered forest from a flat list of collections (parentId links).
+ * Orphans are surfaced at the root so no collection ever becomes invisible.
+ */
+export function buildCollectionTree(collections: Collection[]): CollectionTreeNode[] {
+  const sorted = [...collections].sort(
+    (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name),
+  );
+  const ids = new Set(sorted.map((c) => c.id));
+  const childrenByParent = new Map<string | null, Collection[]>();
+
+  for (const col of sorted) {
+    const parentId = col.parentId && ids.has(col.parentId) ? col.parentId : null;
+    const list = childrenByParent.get(parentId) || [];
+    list.push(col);
+    childrenByParent.set(parentId, list);
+  }
+
+  const build = (parentId: string | null, depth: number, visited: Set<string>): CollectionTreeNode[] => {
+    const nodes: CollectionTreeNode[] = [];
+    for (const collection of childrenByParent.get(parentId) || []) {
+      if (visited.has(collection.id)) continue;
+      visited.add(collection.id);
+      nodes.push({
+        collection,
+        depth,
+        children: build(collection.id, depth + 1, visited),
+      });
+    }
+    return nodes;
+  };
+
+  return build(null, 0, new Set());
+}
+
 export interface IStorageAdapter {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -738,7 +802,11 @@ export class LocalStoreEngine {
   }
 
   public getBookmarks(): Bookmark[] {
-    return [...this.bookmarks];
+    return this.bookmarks.filter((b) => !b.deletedAt);
+  }
+
+  public getTrashedBookmarks(): Bookmark[] {
+    return this.bookmarks.filter((b) => Boolean(b.deletedAt));
   }
 
   public getBookmark(id: string): Bookmark | null {
@@ -1209,6 +1277,13 @@ export class LocalStoreEngine {
       hostname = normalizedUrl;
     }
 
+    const now = new Date().toISOString();
+    const rawCreatedAt = (input as { createdAt?: unknown }).createdAt;
+    const createdAt =
+      typeof rawCreatedAt === 'string' && !Number.isNaN(new Date(rawCreatedAt).getTime())
+        ? new Date(rawCreatedAt).toISOString()
+        : now;
+
     const bookmark: Bookmark = {
       id,
       url: normalizedUrl,
@@ -1223,8 +1298,8 @@ export class LocalStoreEngine {
       isArchived: input.isArchived || false,
       isFavorite: input.isFavorite || false,
       isPinned: input.isPinned || false,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt,
+      updatedAt: now,
       deletedAt: null,
       versionClock: {},
     };
@@ -1328,19 +1403,31 @@ export class LocalStoreEngine {
     if (existingIndex < 0) return false;
 
     const b = this.bookmarks[existingIndex]!;
+    if (b.deletedAt) return false;
+
     const key =
       b.isVault && this.vaultSession.isUnlocked()
         ? this.vaultSession.getVaultMasterKey()!
         : this.masterKey;
 
-    const { delta } = this.mutationLog.recordBookmarkMutation({
+    const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
       bookmark: b,
       key,
       deviceId: this.deviceId,
       isDeleted: true,
     });
 
-    this.bookmarks = this.bookmarks.filter((item) => item.id !== id);
+    // Soft-delete: retain the record with deletedAt for Trash / Undo while
+    // still emitting a tombstone delta so other devices drop it.
+    const bookmarkWithEnvelope = b.isVault
+      ? { ...updatedBookmark, ciphertext: delta.ciphertext, nonce: delta.nonce }
+      : updatedBookmark;
+
+    this.bookmarks = [
+      ...this.bookmarks.slice(0, existingIndex),
+      bookmarkWithEnvelope,
+      ...this.bookmarks.slice(existingIndex + 1),
+    ];
     this.pendingDeltas.push(delta);
 
     this.persistBookmarks();
@@ -1353,6 +1440,129 @@ export class LocalStoreEngine {
     this.triggerGistAutoBackup();
 
     return true;
+  }
+
+  public restoreBookmark(id: string): Bookmark | null {
+    const existingIndex = this.bookmarks.findIndex((b) => b.id === id);
+    if (existingIndex < 0) return null;
+
+    const existing = this.bookmarks[existingIndex]!;
+    if (!existing.deletedAt) return existing;
+
+    const restored: Bookmark = {
+      ...existing,
+      deletedAt: null,
+    };
+
+    const key =
+      restored.isVault && this.vaultSession.isUnlocked()
+        ? this.vaultSession.getVaultMasterKey()!
+        : this.masterKey;
+
+    // Remove the old tombstone first so the revival delta is accepted locally
+    // and by peers (LWW compares updatedAt with the recorded tombstone time).
+    this.mutationLog.clearTombstone(id);
+
+    const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
+      bookmark: restored,
+      key,
+      deviceId: this.deviceId,
+      isDeleted: false,
+    });
+
+    const bookmarkWithEnvelope = restored.isVault
+      ? { ...updatedBookmark, ciphertext: delta.ciphertext, nonce: delta.nonce }
+      : updatedBookmark;
+
+    this.bookmarks = [
+      ...this.bookmarks.slice(0, existingIndex),
+      bookmarkWithEnvelope,
+      ...this.bookmarks.slice(existingIndex + 1),
+    ];
+    this.pendingDeltas.push(delta);
+
+    this.persistBookmarks();
+    this.persist('pendingDeltas', this.pendingDeltas);
+    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    if (restored.isVault && this.vaultSession.isUnlocked()) {
+      this.armAutoLockTimer();
+    }
+    this.notify();
+    this.triggerGistAutoBackup();
+
+    return bookmarkWithEnvelope;
+  }
+
+  public purgeBookmark(id: string): boolean {
+    const existingIndex = this.bookmarks.findIndex((b) => b.id === id);
+    if (existingIndex < 0) return false;
+
+    const b = this.bookmarks[existingIndex]!;
+    if (!b.deletedAt) {
+      // Permanent delete of an active bookmark first tombstones it.
+      if (!this.deleteBookmark(id)) return false;
+    }
+
+    this.mutationLog.recordTombstone(id, new Date().toISOString());
+    this.bookmarks = this.bookmarks.filter((item) => item.id !== id);
+
+    this.persistBookmarks();
+    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.notify();
+    this.triggerGistAutoBackup();
+
+    return true;
+  }
+
+  public emptyTrash(): number {
+    const trashed = this.bookmarks.filter((b) => Boolean(b.deletedAt));
+    if (trashed.length === 0) return 0;
+
+    for (const b of trashed) {
+      this.mutationLog.recordTombstone(b.id, new Date().toISOString());
+    }
+    this.bookmarks = this.bookmarks.filter((b) => !b.deletedAt);
+
+    this.persistBookmarks();
+    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.notify();
+    this.triggerGistAutoBackup();
+
+    return trashed.length;
+  }
+
+  public bulkUpdateBookmarks(ids: string[], input: UpdateBookmarkInput): Bookmark[] {
+    const updated: Bookmark[] = [];
+    for (const id of ids) {
+      const result = this.updateBookmark(id, input);
+      if (result) updated.push(result);
+    }
+    return updated;
+  }
+
+  public bulkDeleteBookmarks(ids: string[]): number {
+    let count = 0;
+    for (const id of ids) {
+      if (this.deleteBookmark(id)) count++;
+    }
+    return count;
+  }
+
+  public bulkRestoreBookmarks(ids: string[]): Bookmark[] {
+    const restored: Bookmark[] = [];
+    for (const id of ids) {
+      const result = this.restoreBookmark(id);
+      if (result) restored.push(result);
+    }
+    return restored;
+  }
+
+  public bulkPurgeBookmarks(ids: string[]): number {
+    let count = 0;
+    for (const id of ids) {
+      if (this.purgeBookmark(id)) count++;
+    }
+    return count;
   }
 
   public addTag(name: string, color = '#0891b2'): Tag {
@@ -1395,19 +1605,39 @@ export class LocalStoreEngine {
     return true;
   }
 
-  public addCollection(name: string, color?: string, parentId: string | null = null): Collection {
+  public addCollection(
+    name: string,
+    color?: string,
+    parentId: string | null = null,
+    description?: string,
+  ): Collection {
     const trimmed = name.trim();
-    const existing = this.collections.find((c) => c.name.toLowerCase() === trimmed.toLowerCase());
+    const normalizedParentId = parentId || null;
+    const existing = this.collections.find(
+      (c) =>
+        c.name.toLowerCase() === trimmed.toLowerCase() &&
+        (c.parentId || null) === normalizedParentId,
+    );
     if (existing) return existing;
 
+    // Never accept a dangling parentId; fall back to root.
+    const resolvedParentId =
+      normalizedParentId && this.collections.some((c) => c.id === normalizedParentId)
+        ? normalizedParentId
+        : null;
+
     const assignedColor = getCollectionColor(trimmed, color);
+    const siblingCount = this.collections.filter(
+      (c) => (c.parentId || null) === resolvedParentId,
+    ).length;
 
     const newCol: Collection = {
       id: `c-${crypto.randomUUID().slice(0, 8)}`,
       name: trimmed,
+      ...(description ? { description } : {}),
       color: assignedColor,
-      parentId,
-      sortOrder: this.collections.length,
+      parentId: resolvedParentId,
+      sortOrder: siblingCount,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -1433,11 +1663,86 @@ export class LocalStoreEngine {
     return newCol;
   }
 
+  public updateCollection(
+    id: string,
+    updates: Partial<Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>>,
+  ): Collection | null {
+    const existingIndex = this.collections.findIndex((c) => c.id === id);
+    if (existingIndex < 0) return null;
+
+    const existing = this.collections[existingIndex]!;
+    const nextParentId =
+      updates.parentId !== undefined ? updates.parentId || null : existing.parentId || null;
+
+    if (nextParentId !== null) {
+      if (nextParentId === id) return null;
+      if (!this.collections.some((c) => c.id === nextParentId)) return null;
+      if (getCollectionDescendantIds(this.collections, id).includes(nextParentId)) return null;
+    }
+
+    const trimmedName = updates.name !== undefined ? updates.name.trim() : existing.name;
+    if (!trimmedName) return null;
+
+    const updated: Collection = {
+      ...existing,
+      ...updates,
+      name: trimmedName,
+      parentId: nextParentId,
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.collections = [
+      ...this.collections.slice(0, existingIndex),
+      updated,
+      ...this.collections.slice(existingIndex + 1),
+    ];
+
+    const delta = this.mutationLog.recordCollectionMutation({
+      collection: updated,
+      masterKey: this.masterKey,
+      deviceId: this.deviceId,
+    });
+    this.pendingDeltas.push(delta);
+
+    this.persist('collections', this.collections);
+    this.persist('pendingDeltas', this.pendingDeltas);
+    this.notify();
+    this.triggerGistAutoBackup();
+
+    setTimeout(() => {
+      this.sync().catch(() => {});
+    }, 50);
+
+    return updated;
+  }
+
   public deleteCollection(id: string): boolean {
     const col = this.collections.find((c) => c.id === id);
     if (!col) return false;
 
-    this.collections = this.collections.filter((c) => c.id !== id);
+    const childCollections = this.collections.filter((c) => c.parentId === id);
+    this.collections = this.collections.filter((c) => c.id !== id).map((c) => {
+      if (c.parentId === id) {
+        return {
+          ...c,
+          parentId: col.parentId || null,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      return c;
+    });
+
+    // Persist reparented child collections with sync deltas.
+    for (const child of this.collections.filter((c) =>
+      childCollections.some((ch) => ch.id === c.id),
+    )) {
+      const childDelta = this.mutationLog.recordCollectionMutation({
+        collection: child,
+        masterKey: this.masterKey,
+        deviceId: this.deviceId,
+      });
+      this.pendingDeltas.push(childDelta);
+    }
 
     this.bookmarks = this.bookmarks.map((b) => {
       if (b.collectionId === id) {

@@ -71,12 +71,20 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
   const safeUrl = validateHttpUrl(bookmark.url);
   const domain = getHostnameFromValidUrl(safeUrl);
 
-  const explicitFavicon = bookmark.faviconUrl ? validateHttpUrl(bookmark.faviconUrl) : null;
-  const fallbackFavicon =
-    !bookmark.isVault && safeUrl && domain !== 'Invalid URL'
-      ? validateHttpUrl(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`)
+  const rawFavicon = bookmark.faviconUrl?.trim() || '';
+  const explicitFavicon =
+    rawFavicon && !/^https?:\/\/(www\.)?google\.[^/]+\/s2\/favicons/i.test(rawFavicon)
+      ? validateHttpUrl(rawFavicon)
       : null;
-  const safeFavicon = explicitFavicon ?? fallbackFavicon;
+  const originFavicon = (() => {
+    if (bookmark.isVault || !safeUrl || domain === 'Invalid URL') return null;
+    try {
+      return validateHttpUrl(new URL('/favicon.ico', safeUrl).toString());
+    } catch {
+      return null;
+    }
+  })();
+  const safeFavicon = explicitFavicon ?? originFavicon;
 
   const handleOpenLink = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!safeUrl) {

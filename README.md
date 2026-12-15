@@ -30,7 +30,10 @@ Tessera is an offline-capable, local-first bookmark manager engineered for speed
 - **Isolated Private Vault:** Extra-sensitive bookmarks stay sealed behind a dedicated 7-digit numeric PIN, encrypted at rest with an isolated Vault Master Key, auto-lock timers, and automatic local wipe protection after configured failed attempts.
 - **Deterministic Instant Search (Zero AI):** As-you-type search combining SQLite FTS5 prefix querying with Sørensen–Dice character trigram fuzzy matching. No embeddings, no vector databases, and zero external API calls.
 - **Conflict-Free Multi-Device Sync:** Vector clocks and field-level Last-Write-Wins (LWW) delta reconciliation with persistent tombstones to prevent resurrection of deleted entities across devices.
-- **Universal Browser HTML Importer & Exporter:** Single-click import and export supporting standard Netscape Bookmark HTML files from Chrome, Firefox, Safari, Edge, Brave, and Arc, preserving nested folder hierarchies and tags.
+- **Nested Collections, Trash & Bulk Actions:** Unlimited-folder collection trees with cycle-safe reparenting, soft-delete Trash with one-click Undo/restore/purge, multi-select bulk actions, and persistent sorting (newest, oldest, updated, title, domain).
+- **Universal Importer & Faithful Exporter:** Import Chrome/Firefox/Safari/Edge/Arc Netscape HTML, Raindrop.io CSV, and Pocket HTML/CSV exports with nested folder reconstruction, tag migration, duplicate skipping, and date preservation. Export back to faithful nested Netscape HTML.
+- **Installable PWA + Share Target:** Web app manifest, offline app-shell service worker, app shortcuts, and Web Share Target support so links shared from mobile or desktop open straight into the Add Bookmark flow.
+- **Scale-Ready Storage & Rendering:** IndexedDB-backed storage adapter with automatic migration from legacy localStorage, plus windowed/windowing-friendly bookmark rendering and lazy app-shell code splitting.
 - **Privacy-Hardened Metadata Proxy:** Automatically strips tracking parameters (`utm_*`, `fbclid`, `gclid`, etc.) and enforces strict SSRF / DNS rebinding defenses (blocking private subnets, cloud metadata IPs, and recursive redirect hops).
 - **Sandboxed Capability-Gated Extensions:** Extensible architecture where plugins communicate over typed RPC with granular permission boundaries (`bookmarks.read`, `bookmarks.write`, `tags.write`).
 - **Encrypted GitHub Gist Backups:** Client-side zero-knowledge backups directly to private GitHub Gists, encrypted with your Master Key before transmission.
@@ -85,7 +88,7 @@ Tessera is an offline-capable, local-first bookmark manager engineered for speed
 │   └── extension/      # Manifest V3 browser extension (Firefox & Chrome popup, background workers)
 ├── server/             # Fastify zero-knowledge relay, WebAuthn Passkeys, and Privacy Proxy
 ├── extensions/
-│   ├── html-import     # Netscape HTML browser bookmarks importer & exporter
+│   ├── html-import     # Netscape HTML, Raindrop CSV, and Pocket importer & nested exporter
 │   └── markdown-export # Reference extension for structured Markdown export
 ├── api/                # Pre-bundled Vercel serverless function entrypoints
 ├── docker-compose.yml  # Single-container production deployment definition
@@ -125,6 +128,10 @@ bun run dev
 ## Browser Extension
 
 Tessera includes a Manifest V3 browser extension for quick-saving bookmarks, right-click context menu capture, and instant synchronization with your library.
+
+- **Keyboard shortcuts:** `Ctrl/Command+Shift+Y` opens the quick-save popup, `Alt+Shift+T` saves the current page silently, and `Alt+Shift+P` opens the side panel.
+- **Omnibox:** type `tessera <url>` in the address bar to save a bookmark directly, or `tessera <text>` to open Tessera search.
+- **Store listing kit:** see [`apps/extension/STORE_LISTING.md`](apps/extension/STORE_LISTING.md) for listing copy, permission justifications, privacy disclosures, and packaging steps.
 
 ### Build Extension Bundles
 

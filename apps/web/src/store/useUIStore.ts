@@ -12,11 +12,18 @@ export type ModalType =
   | 'auth'
   | '2fa-settings';
 
+export interface ShareDraft {
+  url: string;
+  title: string;
+  text: string;
+}
+
 export interface UIState {
   isSidebarOpen: boolean;
   viewLayout: 'grid' | 'list';
   activeModal: ModalType | null;
   editingBookmark: Bookmark | null;
+  shareDraft: ShareDraft | null;
 
   // Actions
   toggleSidebar: () => void;
@@ -25,6 +32,7 @@ export interface UIState {
   openModal: (modal: ModalType) => void;
   openAddBookmarkModal: (bookmark?: Bookmark | null) => void;
   closeModal: () => void;
+  setShareDraft: (draft: ShareDraft | null) => void;
 }
 
 export const useUIStore = create<UIState>()((set) => ({
@@ -32,6 +40,7 @@ export const useUIStore = create<UIState>()((set) => ({
   viewLayout: 'grid',
   activeModal: null,
   editingBookmark: null,
+  shareDraft: null,
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
   setSidebarOpen: (isSidebarOpen) => set({ isSidebarOpen }),
@@ -40,4 +49,5 @@ export const useUIStore = create<UIState>()((set) => ({
   openAddBookmarkModal: (bookmark = null) =>
     set({ activeModal: 'add', editingBookmark: bookmark }),
   closeModal: () => set({ activeModal: null, editingBookmark: null }),
+  setShareDraft: (shareDraft) => set({ shareDraft }),
 }));

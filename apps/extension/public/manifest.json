@@ -1,8 +1,36 @@
 {
   "manifest_version": 3,
   "name": "Tessera — Privacy-First Bookmark Manager",
+  "short_name": "Tessera",
   "version": "2.0.0",
   "description": "Quick-save bookmarks, notes, and tags into your local-first, E2E encrypted Tessera library with zero AI.",
+  "homepage_url": "https://tesserabm.vercel.app",
+  "minimum_chrome_version": "116",
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      }
+    },
+    "save-current-page": {
+      "suggested_key": {
+        "default": "Alt+Shift+T",
+        "mac": "Alt+Shift+T"
+      },
+      "description": "Save the current page to Tessera without opening the popup"
+    },
+    "open-side-panel": {
+      "suggested_key": {
+        "default": "Alt+Shift+P",
+        "mac": "Alt+Shift+P"
+      },
+      "description": "Open the Tessera side panel"
+    }
+  },
+  "omnibox": {
+    "keyword": "tessera"
+  },
   "permissions": [
     "tabs",
     "storage",

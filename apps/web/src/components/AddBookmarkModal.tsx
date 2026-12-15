@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { X, Globe, Sparkles, Pin, Star, Lock, CheckCircle, AlertCircle, Loader2, Pencil } from 'lucide-react';
 import type { Bookmark, Collection, Tag } from '@tessera/schemas';
+import { buildCollectionTree, type CollectionTreeNode } from '@tessera/core';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
@@ -46,6 +47,8 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const storeIsOpen = useUIStore((s) => s.activeModal === 'add');
   const storeCloseModal = useUIStore((s) => s.closeModal);
   const storeBookmarkToEdit = useUIStore((s) => s.editingBookmark);
+  const shareDraft = useUIStore((s) => s.shareDraft);
+  const setShareDraft = useUIStore((s) => s.setShareDraft);
 
   const storeAddBookmark = useLibraryStore((s) => s.addBookmark);
   const storeUpdateBookmark = useLibraryStore((s) => s.updateBookmark);
@@ -56,7 +59,11 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const storeActiveSection = useLibraryStore((s) => s.activeSection);
 
   const isOpen = props.isOpen !== undefined ? props.isOpen : storeIsOpen;
-  const onClose = props.onClose || storeCloseModal;
+  const rawOnClose = props.onClose || storeCloseModal;
+  const onClose = () => {
+    setShareDraft(null);
+    rawOnClose();
+  };
   const bookmarkToEdit =
     props.bookmarkToEdit !== undefined ? props.bookmarkToEdit : storeBookmarkToEdit;
   const onAdd = props.onAdd || storeAddBookmark;
@@ -91,13 +98,34 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
         setTitle(bookmarkToEdit.title || '');
         setDescription(bookmarkToEdit.description || '');
         setNotes(bookmarkToEdit.notes || '');
-        setFaviconUrl(bookmarkToEdit.faviconUrl || '');
+        const storedFavicon = bookmarkToEdit.faviconUrl || '';
+        if (/^https?:\/\/(www\.)?google\.[^/]+\/s2\/favicons/i.test(storedFavicon)) {
+          try {
+            setFaviconUrl(new URL('/favicon.ico', bookmarkToEdit.url).toString());
+          } catch {
+            setFaviconUrl('');
+          }
+        } else {
+          setFaviconUrl(storedFavicon);
+        }
         setPreviewImageUrl(bookmarkToEdit.previewImageUrl || '');
         setSelectedTags(bookmarkToEdit.tags || []);
         setCollectionId(bookmarkToEdit.collectionId || null);
         setIsVault(Boolean(bookmarkToEdit.isVault));
         setIsFavorite(Boolean(bookmarkToEdit.isFavorite));
         setIsPinned(Boolean(bookmarkToEdit.isPinned));
+      } else if (shareDraft && (shareDraft.url || shareDraft.title || shareDraft.text)) {
+        setUrl(shareDraft.url || '');
+        setTitle(shareDraft.title || '');
+        setDescription(shareDraft.text || '');
+        setNotes('');
+        setFaviconUrl('');
+        setPreviewImageUrl('');
+        setSelectedTags([]);
+        setCollectionId(null);
+        setIsVault(defaultIsVault);
+        setIsFavorite(false);
+        setIsPinned(false);
       } else {
         setUrl('');
         setTitle('');
@@ -113,7 +141,19 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       }
       setAutofillStatus(null);
     }
-  }, [isOpen, bookmarkToEdit, defaultIsVault]);
+  }, [isOpen, bookmarkToEdit, defaultIsVault, shareDraft]);
+
+  const collectionOptions = useMemo(() => {
+    const flat: Array<{ collection: Collection; depth: number }> = [];
+    const visit = (nodes: CollectionTreeNode[]) => {
+      for (const node of nodes) {
+        flat.push({ collection: node.collection, depth: node.depth });
+        visit(node.children);
+      }
+    };
+    visit(buildCollectionTree(collections || []));
+    return flat;
+  }, [collections]);
 
   if (!isOpen) return null;
 
@@ -180,7 +220,11 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
         setTitle(domainName);
       }
       if (!faviconUrl) {
-        setFaviconUrl(`https://www.google.com/s2/favicons?domain=${host}&sz=64`);
+        try {
+          setFaviconUrl(new URL('/favicon.ico', normalizedUrl).toString());
+        } catch {
+          // Ignore invalid URL
+        }
       }
       setAutofillStatus('Extracted domain details');
       setTimeout(() => setAutofillStatus(null), 2000);
@@ -198,8 +242,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       let safeFavicon = faviconUrl;
       if (!safeFavicon) {
         try {
-          const parsed = new URL(finalUrl);
-          safeFavicon = `https://www.google.com/s2/favicons?domain=${parsed.hostname}&sz=64`;
+          safeFavicon = new URL('/favicon.ico', finalUrl).toString();
         } catch {
           safeFavicon = '';
         }
@@ -498,9 +541,9 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                 }}
               >
                 <option value="">No Collection</option>
-                {(collections || []).map((c) => (
+                {collectionOptions.map(({ collection: c, depth }) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${c.name}`}
                   </option>
                 ))}
               </select>
