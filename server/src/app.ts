@@ -14,7 +14,6 @@ import {
   verifyAuthentication,
   verifyRegistration,
 } from './auth/passkeys.js';
-import { urlMetadataResolver } from './proxy/reader.js';
 import { extensionRegistry } from './registry/extensions.js';
 import { relayStore } from './relay/store.js';
 import { TesseraDatabase } from './db/sqlite.js';
@@ -236,37 +235,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
 
     const devices = await db.listDevicesForUser(principal.userId);
     return { devices };
-  });
-
-  // Privacy Reader Proxy: Metadata & OG scraper (supports GET & POST)
-  const handleMetadataProxy = async (
-    rawTargetUrl: string | undefined,
-    reply: {
-      status: (code: number) => { send: (payload: unknown) => unknown };
-      header: (key: string, val: string) => unknown;
-    }
-  ) => {
-    if (!rawTargetUrl || !rawTargetUrl.trim()) {
-      return reply.status(400).send({ error: 'Parameter "url" is required' });
-    }
-
-    const { data, error } = await urlMetadataResolver.resolve(rawTargetUrl);
-    if (error || !data) {
-      return reply.status(400).send({ error: error || 'Failed to fetch metadata' });
-    }
-
-    reply.header('Cache-Control', 'public, max-age=86400, stale-while-revalidate=3600');
-    return { data, metadata: data };
-  };
-
-  app.get('/api/proxy/metadata', async (request, reply) => {
-    const query = request.query as { url?: string };
-    return handleMetadataProxy(query.url, reply);
-  });
-
-  app.post('/api/proxy/metadata', async (request, reply) => {
-    const body = (request.body || {}) as { url?: string };
-    return handleMetadataProxy(body.url, reply);
   });
 
   // Extension Registry

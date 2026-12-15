@@ -55,8 +55,10 @@ Features:
   uploaded only as opaque encrypted ciphertext when the user signs in to sync.
 - **Data sale / sharing:** None.
 - **Remote code:** None. All executable code is bundled in the extension package.
-- **Third-party requests:** None for favicons or fonts; the UI does not call
-  Google Fonts or Google S2 favicons.
+- **Third-party requests:** None to third-party favicon or font services; the UI
+  does not call Google Fonts or Google S2 favicons. Favicons point only at the
+  bookmarked site's own origin (`/favicon.ico`), and metadata autofill is derived
+  locally from the URL without a server-side metadata proxy.
 
 ## Packaging Checklist
 

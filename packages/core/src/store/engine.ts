@@ -45,6 +45,55 @@ export const DEFAULT_VAULT_CONFIG: VaultConfig = {
   autoLockTimeoutMinutes: 5,
 };
 
+/**
+ * Returns the first-party favicon location for a bookmarked page.
+ * Never points at a third-party favicon service.
+ */
+export function getOriginFaviconUrl(pageUrl: string): string {
+  try {
+    const parsed = new URL(pageUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return new URL('/favicon.ico', parsed.origin).toString();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Detects favicon URLs that would leak bookmark domains to a third-party
+ * favicon service (for example, Google's S2 favicon endpoint).
+ */
+export function isThirdPartyFaviconUrl(rawUrl: string | undefined | null): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const isGoogleHost = /(^|\.)google\.[a-z.]+$/.test(host);
+    return isGoogleHost && parsed.pathname.startsWith('/s2/favicons');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Replaces third-party favicon service URLs with the bookmark's own origin
+ * favicon. Empty input stays empty so callers can decide whether to fall back.
+ */
+export function sanitizeFaviconUrl(
+  rawUrl: string | undefined | null,
+  pageUrl: string,
+): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (isThirdPartyFaviconUrl(trimmed)) {
+    return getOriginFaviconUrl(pageUrl);
+  }
+  return trimmed;
+}
+
 export const COLLECTION_PALETTE = [
   '#38bdf8', // Sky Blue
   '#f59e0b', // Amber
@@ -364,6 +413,7 @@ export class LocalStoreEngine {
             }
             return {
               ...b,
+              faviconUrl: sanitizeFaviconUrl(b?.faviconUrl, b?.url || ''),
               versionClock:
                 b?.versionClock && typeof b.versionClock === 'object' ? b.versionClock : {},
             };
@@ -1270,12 +1320,8 @@ export class LocalStoreEngine {
       normalizedUrl = `https://${normalizedUrl}`;
     }
 
-    let hostname = '';
-    try {
-      hostname = new URL(normalizedUrl).hostname;
-    } catch {
-      hostname = normalizedUrl;
-    }
+    const defaultFavicon = isVaultItem ? '' : getOriginFaviconUrl(normalizedUrl);
+    const storedFavicon = sanitizeFaviconUrl(input.faviconUrl, normalizedUrl);
 
     const now = new Date().toISOString();
     const rawCreatedAt = (input as { createdAt?: unknown }).createdAt;
@@ -1290,7 +1336,7 @@ export class LocalStoreEngine {
       title: input.title || normalizedUrl,
       description: input.description || '',
       notes: input.notes || '',
-      faviconUrl: input.faviconUrl || `https://www.google.com/s2/favicons?domain=${hostname}&sz=32`,
+      faviconUrl: storedFavicon || defaultFavicon,
       previewImageUrl: input.previewImageUrl || '',
       tags: input.tags || [],
       collectionId: input.collectionId || null,
@@ -1360,9 +1406,16 @@ export class LocalStoreEngine {
       }
     }
 
+    const nextUrl = input.url !== undefined ? input.url : existing.url;
+    const nextFavicon = sanitizeFaviconUrl(
+      input.faviconUrl !== undefined ? input.faviconUrl : existing.faviconUrl,
+      nextUrl,
+    );
+
     const updated: Bookmark = {
       ...existing,
       ...input,
+      faviconUrl: nextFavicon,
     };
 
     const key =

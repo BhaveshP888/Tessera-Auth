@@ -16,7 +16,7 @@
 
 ---
 
-Tessera is an offline-capable, local-first bookmark manager engineered for speed, privacy, and absolute user sovereignty. It combines cryptographic Zero-Knowledge sync, an isolated private vault, hardware-accelerated search, and an extensible sandboxed plugin system—with zero remote AI inference or tracking.
+Tessera is an offline-capable, local-first bookmark manager engineered for speed, privacy, and absolute user sovereignty. It combines cryptographic Zero-Knowledge sync, an isolated private vault, deterministic local search, and an extensible sandboxed plugin system—with zero remote AI inference or tracking.
 
 > [!IMPORTANT]
 > **Zero-Knowledge Guarantee:** 256-bit master encryption keys are generated entirely inside your browser or device. Plaintext URLs, titles, notes, and tags never leave your machine unencrypted. Relay servers and cloud databases only ever store and route opaque authenticated ciphertext envelopes (`XChaCha20-Poly1305`).
@@ -28,13 +28,13 @@ Tessera is an offline-capable, local-first bookmark manager engineered for speed
 - **Local-First & Offline Resilience:** Operates with sub-millisecond local state via memory and storage adapters. Syncs seamlessly in the background when connectivity returns.
 - **Hardware-Accelerated Zero-Knowledge Crypto:** Derives client authentication and encryption keys via `PBKDF2-SHA256` (600,000 rounds) and `HKDF-SHA256` using the native browser Web Cryptography API (`crypto.subtle`) for instant sub-100ms unlocks.
 - **Isolated Private Vault:** Extra-sensitive bookmarks stay sealed behind a dedicated 7-digit numeric PIN, encrypted at rest with an isolated Vault Master Key, auto-lock timers, and automatic local wipe protection after configured failed attempts.
-- **Deterministic Instant Search (Zero AI):** As-you-type search combining SQLite FTS5 prefix querying with Sørensen–Dice character trigram fuzzy matching. No embeddings, no vector databases, and zero external API calls.
+- **Deterministic Instant Search (Zero AI):** As-you-type in-memory fuzzy ranking with prefix, substring, subsequence, and Sørensen–Dice character trigram matching across bookmark titles, URLs, descriptions, notes, and tags. No embeddings, no vector databases, and zero external API calls.
 - **Conflict-Free Multi-Device Sync:** Vector clocks and field-level Last-Write-Wins (LWW) delta reconciliation with persistent tombstones to prevent resurrection of deleted entities across devices.
 - **Nested Collections, Trash & Bulk Actions:** Unlimited-folder collection trees with cycle-safe reparenting, soft-delete Trash with one-click Undo/restore/purge, multi-select bulk actions, and persistent sorting (newest, oldest, updated, title, domain).
 - **Universal Importer & Faithful Exporter:** Import Chrome/Firefox/Safari/Edge/Arc Netscape HTML, Raindrop.io CSV, and Pocket HTML/CSV exports with nested folder reconstruction, tag migration, duplicate skipping, and date preservation. Export back to faithful nested Netscape HTML.
 - **Installable PWA + Share Target:** Web app manifest, offline app-shell service worker, app shortcuts, and Web Share Target support so links shared from mobile or desktop open straight into the Add Bookmark flow.
 - **Scale-Ready Storage & Rendering:** IndexedDB-backed storage adapter with automatic migration from legacy localStorage, plus windowed/windowing-friendly bookmark rendering and lazy app-shell code splitting.
-- **Privacy-Hardened Metadata Proxy:** Automatically strips tracking parameters (`utm_*`, `fbclid`, `gclid`, etc.) and enforces strict SSRF / DNS rebinding defenses (blocking private subnets, cloud metadata IPs, and recursive redirect hops).
+- **Local-Only Bookmark Enrichment:** Autofill derives a fallback title and the bookmarked site's own `/favicon.ico` on-device from the URL—no server-side metadata proxy, page scraping, third-party favicon services, or remote font CDNs.
 - **Sandboxed Capability-Gated Extensions:** Extensible architecture where plugins communicate over typed RPC with granular permission boundaries (`bookmarks.read`, `bookmarks.write`, `tags.write`).
 - **Encrypted GitHub Gist Backups:** Client-side zero-knowledge backups directly to private GitHub Gists, encrypted with your Master Key before transmission.
 
@@ -86,7 +86,7 @@ Tessera is an offline-capable, local-first bookmark manager engineered for speed
 ├── apps/
 │   ├── web/            # React 19 + Vite SPA with code-split modal architecture
 │   └── extension/      # Manifest V3 browser extension (Firefox & Chrome popup, background workers)
-├── server/             # Fastify zero-knowledge relay, WebAuthn Passkeys, and Privacy Proxy
+├── server/             # Fastify zero-knowledge relay and WebAuthn Passkeys
 ├── extensions/
 │   ├── html-import     # Netscape HTML, Raindrop CSV, and Pocket importer & nested exporter
 │   └── markdown-export # Reference extension for structured Markdown export
@@ -121,7 +121,7 @@ bun run dev
 ```
 
 - **Web Application:** `http://localhost:3000`
-- **Sync Relay & Privacy Proxy:** `http://localhost:8787`
+- **Sync Relay:** `http://localhost:8787`
 
 ---
 
@@ -203,7 +203,7 @@ Access your self-hosted instance at `http://localhost:8787`.
 
 ## Testing
 
-Run the full automated test suite across cryptography primitives, vault session memory safety, vector clock causality, search trigram indexing, server relay, SSRF defense, and extension capabilities:
+Run the full automated test suite across cryptography primitives, vault session memory safety, vector clock causality, fuzzy trigram search, server relay, privacy safeguards, and extension capabilities:
 
 ```bash
 # Run unit and integration tests

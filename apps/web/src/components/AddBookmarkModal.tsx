@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, Globe, Sparkles, Pin, Star, Lock, CheckCircle, AlertCircle, Loader2, Pencil } from 'lucide-react';
+import { X, Globe, Sparkles, Pin, Star, Lock, CheckCircle, Pencil } from 'lucide-react';
 import type { Bookmark, Collection, Tag } from '@tessera/schemas';
-import { buildCollectionTree, type CollectionTreeNode } from '@tessera/core';
+import {
+  buildCollectionTree,
+  getOriginFaviconUrl,
+  sanitizeFaviconUrl,
+  type CollectionTreeNode,
+} from '@tessera/core';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
@@ -38,7 +43,6 @@ export interface AddBookmarkModalProps {
   bookmarkToEdit?: Bookmark | null;
   collections?: Collection[];
   tags?: Tag[];
-  serverUrl?: string;
   isVaultUnlocked?: boolean;
   defaultIsVault?: boolean;
 }
@@ -54,7 +58,6 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const storeUpdateBookmark = useLibraryStore((s) => s.updateBookmark);
   const storeCollections = useLibraryStore((s) => s.collections);
   const storeTags = useLibraryStore((s) => s.tags);
-  const storeServerUrl = useLibraryStore((s) => s.syncServerUrl);
   const storeIsVaultUnlocked = useLibraryStore((s) => s.isVaultUnlocked);
   const storeActiveSection = useLibraryStore((s) => s.activeSection);
 
@@ -70,7 +73,6 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const onUpdate = props.onUpdate || storeUpdateBookmark;
   const collections = props.collections || storeCollections;
   const tags = props.tags || storeTags;
-  const serverUrl = props.serverUrl || storeServerUrl;
   const isVaultUnlocked =
     props.isVaultUnlocked !== undefined ? props.isVaultUnlocked : storeIsVaultUnlocked;
   const defaultIsVault =
@@ -88,7 +90,6 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const [isVault, setIsVault] = useState(defaultIsVault);
   const [isFavorite, setIsFavorite] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
-  const [isFetchingMetadata, setIsFetchingMetadata] = useState(false);
   const [autofillStatus, setAutofillStatus] = useState<string | null>(null);
 
   useEffect(() => {
@@ -98,16 +99,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
         setTitle(bookmarkToEdit.title || '');
         setDescription(bookmarkToEdit.description || '');
         setNotes(bookmarkToEdit.notes || '');
-        const storedFavicon = bookmarkToEdit.faviconUrl || '';
-        if (/^https?:\/\/(www\.)?google\.[^/]+\/s2\/favicons/i.test(storedFavicon)) {
-          try {
-            setFaviconUrl(new URL('/favicon.ico', bookmarkToEdit.url).toString());
-          } catch {
-            setFaviconUrl('');
-          }
-        } else {
-          setFaviconUrl(storedFavicon);
-        }
+        setFaviconUrl(sanitizeFaviconUrl(bookmarkToEdit.faviconUrl, bookmarkToEdit.url));
         setPreviewImageUrl(bookmarkToEdit.previewImageUrl || '');
         setSelectedTags(bookmarkToEdit.tags || []);
         setCollectionId(bookmarkToEdit.collectionId || null);
@@ -166,68 +158,32 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     return u;
   };
 
-  const handleFetchMetadata = async (targetUrl?: string) => {
-    const rawToFetch = targetUrl || url;
-    if (!rawToFetch.trim()) return;
+  const handleAutofillFromUrl = (targetUrl?: string) => {
+    const rawToFill = targetUrl || url;
+    if (!rawToFill.trim()) return;
 
-    const normalized = normalizeUrlString(rawToFetch);
+    const normalized = normalizeUrlString(rawToFill);
     setUrl(normalized);
 
     try {
-      setIsFetchingMetadata(true);
-      setAutofillStatus('Fetching page metadata...');
-
-      // Derive base API URL (handles relative or absolute endpoint)
-      const apiUrl = serverUrl.endsWith('/') ? `${serverUrl}api/proxy/metadata` : `${serverUrl}/api/proxy/metadata`;
-
-      const res = await fetch(apiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: normalized }),
-      });
-
-      if (res.ok) {
-        const result = await res.json();
-        const meta = result.data || result;
-        if (meta && typeof meta === 'object') {
-          if (meta.title) setTitle(meta.title);
-          if (meta.description) setDescription(meta.description);
-          if (meta.faviconUrl) setFaviconUrl(meta.faviconUrl);
-          if (meta.previewImageUrl) setPreviewImageUrl(meta.previewImageUrl);
-          setAutofillStatus('Metadata autofilled successfully!');
-          setTimeout(() => setAutofillStatus(null), 2500);
-          return;
-        }
+      const parsed = new URL(normalized);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        setAutofillStatus(null);
+        return;
       }
-
-      // Local fallback derivation
-      fallbackMetadata(normalized);
-    } catch {
-      fallbackMetadata(normalized);
-    } finally {
-      setIsFetchingMetadata(false);
-    }
-  };
-
-  const fallbackMetadata = (normalizedUrl: string) => {
-    try {
-      const parsed = new URL(normalizedUrl);
       const host = parsed.hostname.replace(/^www\./, '');
-      if (!title) {
-        // Capitalize domain name for friendly fallback title
+      if (!title.trim()) {
         const hostParts = host.split('.');
-        const domainName = hostParts[0] ? hostParts[0].charAt(0).toUpperCase() + hostParts[0].slice(1) : host;
+        const domainName = hostParts[0]
+          ? hostParts[0].charAt(0).toUpperCase() + hostParts[0].slice(1)
+          : host;
         setTitle(domainName);
       }
-      if (!faviconUrl) {
-        try {
-          setFaviconUrl(new URL('/favicon.ico', normalizedUrl).toString());
-        } catch {
-          // Ignore invalid URL
-        }
+      if (!faviconUrl.trim()) {
+        setFaviconUrl(getOriginFaviconUrl(normalized));
       }
-      setAutofillStatus('Extracted domain details');
-      setTimeout(() => setAutofillStatus(null), 2000);
+      setAutofillStatus('Filled locally from URL — no page content fetched');
+      setTimeout(() => setAutofillStatus(null), 2500);
     } catch {
       setAutofillStatus(null);
     }
@@ -239,14 +195,8 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       const finalUrl = normalizeUrlString(url);
       if (!finalUrl || !title.trim()) return;
 
-      let safeFavicon = faviconUrl;
-      if (!safeFavicon) {
-        try {
-          safeFavicon = new URL('/favicon.ico', finalUrl).toString();
-        } catch {
-          safeFavicon = '';
-        }
-      }
+      const sanitizedFavicon = sanitizeFaviconUrl(faviconUrl, finalUrl);
+      const safeFavicon = sanitizedFavicon || getOriginFaviconUrl(finalUrl);
 
       // Collect any uncommitted tags in newTagInput
       const finalTags = [...selectedTags];
@@ -399,7 +349,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 onBlur={() => {
-                  if (url && !title) handleFetchMetadata();
+                  if (url && !title) handleAutofillFromUrl();
                 }}
                 placeholder="github.com/facebook/react or https://..."
                 style={{
@@ -414,29 +364,25 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
               />
               <button
                 type="button"
-                onClick={() => handleFetchMetadata()}
-                disabled={isFetchingMetadata || !url.trim()}
-                title="Autofill title & description"
+                onClick={() => handleAutofillFromUrl()}
+                disabled={!url.trim()}
+                title="Derive title and favicon locally from the URL (no network request)"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   gap: '5px',
                   padding: '8px 12px',
                   borderRadius: 'var(--radius-sm)',
-                  background: isFetchingMetadata ? 'var(--surface-active)' : 'var(--surface)',
+                  background: 'var(--surface)',
                   border: '1px solid var(--border)',
                   fontSize: '12px',
                   fontWeight: 500,
-                  color: isFetchingMetadata ? 'var(--accent)' : 'var(--text-secondary)',
-                  cursor: isFetchingMetadata || !url.trim() ? 'not-allowed' : 'pointer',
+                  color: 'var(--text-secondary)',
+                  cursor: !url.trim() ? 'not-allowed' : 'pointer',
                 }}
               >
-                {isFetchingMetadata ? (
-                  <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} />
-                ) : (
-                  <Sparkles size={13} style={{ color: 'var(--accent)' }} />
-                )}
-                <span>{isFetchingMetadata ? 'Fetching...' : 'Autofill'}</span>
+                <Sparkles size={13} style={{ color: 'var(--accent)' }} />
+                <span>Autofill from URL</span>
               </button>
             </div>
           </div>
@@ -447,9 +393,9 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
               Title *
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              {faviconUrl && (
+              {faviconUrl && sanitizeFaviconUrl(faviconUrl, url) && (
                 <img
-                  src={faviconUrl}
+                  src={sanitizeFaviconUrl(faviconUrl, url)}
                   alt=""
                   style={{ width: '16px', height: '16px', borderRadius: '3px', flexShrink: 0 }}
                   onError={() => setFaviconUrl('')}

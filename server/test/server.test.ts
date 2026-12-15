@@ -6,7 +6,7 @@ import { buildServer } from '../src/app.js';
 import { signAccessToken } from '../src/auth/jwt.js';
 import { TesseraDatabase } from '../src/db/sqlite.js';
 
-describe('Server Relay & Proxy', () => {
+describe('Server Relay', () => {
   it('returns health check status', async () => {
     const app = await buildServer();
     const res = await app.inject({
@@ -104,41 +104,22 @@ describe('Server Relay & Proxy', () => {
     expect(body.extensions.map((e: any) => e.id)).toContain('html-import');
   });
 
-  it('extracts metadata and handles tracking params and ssrf blocking', async () => {
+  it('does not expose a server-side metadata proxy endpoint', async () => {
     const app = await buildServer();
 
-    // SSRF block tests (standard, decimal IP, hex IP, cloud metadata, IPv6)
-    const blockedUrls = [
-      'http://127.0.0.1:8080/admin',
-      'http://localhost:3000',
-      'http://2130706433/secret',
-      'http://0x7f000001/status',
-      'http://169.254.169.254/latest/meta-data/',
-      'http://[::1]:8080/metrics',
-      'http://10.0.0.1/router',
-      'http://192.168.1.1/config',
-    ];
+    const getRes = await app.inject({
+      method: 'GET',
+      url: '/api/proxy/metadata?url=https://example.com',
+    });
+    expect(getRes.statusCode).toBe(404);
 
-    for (const blockedUrl of blockedUrls) {
-      const ssrfRes = await app.inject({
-        method: 'POST',
-        url: '/api/proxy/metadata',
-        payload: { url: blockedUrl },
-      });
-      expect(ssrfRes.statusCode).toBe(400);
-    }
-
-    // Clean tracking & public URL metadata extraction
-    const validRes = await app.inject({
+    const postRes = await app.inject({
       method: 'POST',
       url: '/api/proxy/metadata',
-      payload: { url: 'https://github.com/torvalds/linux?utm_source=twitter' },
+      payload: { url: 'https://example.com' },
     });
-    expect(validRes.statusCode).toBe(200);
-    const body = JSON.parse(validRes.body);
-    expect(body.data).toBeDefined();
-    expect(body.data.url).toBe('https://github.com/torvalds/linux');
-  }, 15_000);
+    expect(postRes.statusCode).toBe(404);
+  });
 
   it('serves static JavaScript assets with application/javascript MIME type and not text/html fallback', async () => {
     const assetsDir = path.resolve(process.cwd(), 'apps/web/dist/assets');

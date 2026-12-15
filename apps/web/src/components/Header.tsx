@@ -149,7 +149,7 @@ export const Header: React.FC<HeaderProps> = (props) => {
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search bookmarks (FTS5 + Trigram)..."
+            placeholder="Search bookmarks..."
             style={{
               flex: 1,
               padding: '6px 10px',
@@ -272,7 +272,7 @@ export const Header: React.FC<HeaderProps> = (props) => {
           type="text"
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="Search bookmarks (FTS5 + Trigram)..."
+          placeholder="Search bookmarks..."
           style={{
             width: '100%',
             padding: '8px 64px 8px 34px',

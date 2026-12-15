@@ -670,7 +670,7 @@ describe('useExtensionStore', () => {
       faviconUrl: 'javascript:alert(1)',
     });
     expect(bmRes.success).toBe(true);
-    expect(bmRes.bookmark?.faviconUrl).toBe('https://www.google.com/s2/favicons?domain=example.org&sz=32');
+    expect(bmRes.bookmark?.faviconUrl).toBe('https://example.org/favicon.ico');
 
     const favRes = await useExtensionStore.getState().toggleFavorite(bmRes.bookmark!.id);
     expect(favRes.success).toBe(true);

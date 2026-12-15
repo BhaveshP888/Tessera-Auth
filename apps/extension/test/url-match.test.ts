@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import type { Bookmark } from '@tessera/schemas';
 import {
-  fetchPageMetadata,
+  deriveLocalPageMetadata,
   findDuplicateBookmark,
   normalizeComparableUrl,
   validateHttpUrl,
@@ -166,175 +166,31 @@ describe('findDuplicateBookmark', () => {
   });
 });
 
-describe('fetchPageMetadata', () => {
-  it('fetches and validates server metadata using AbortSignal.timeout and sanitizes image/favicon URLs', async () => {
-    let capturedUrl = '';
-    let capturedInit: RequestInit | undefined;
 
-    const mockFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      capturedUrl = typeof input === 'string' ? input : input.toString();
-      capturedInit = init;
-      return new Response(
-        JSON.stringify({
-          data: {
-            url: 'https://example.com/article',
-            title: 'Example Title',
-            description: 'Example Description',
-            faviconUrl: 'https://example.com/favicon.ico',
-            previewImageUrl: 'javascript:alert(1)',
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-    }) as typeof fetch;
-
-    const result = await fetchPageMetadata('http://localhost:8787/', 'example.com/article', mockFetch);
-
-    expect(capturedUrl).toBe('http://localhost:8787/api/proxy/metadata');
-    expect(capturedInit?.method).toBe('POST');
-    expect(capturedInit?.signal).toBeInstanceOf(AbortSignal);
+describe('deriveLocalPageMetadata', () => {
+  it('derives title and origin favicon locally without network or third-party services', () => {
+    const result = deriveLocalPageMetadata('example.com/article');
     expect(result).toEqual({
       success: true,
       metadata: {
         url: 'https://example.com/article',
-        title: 'Example Title',
-        description: 'Example Description',
+        title: 'Example',
+        description: '',
         faviconUrl: 'https://example.com/favicon.ico',
         previewImageUrl: '',
       } satisfies PageMetadata,
     });
   });
 
-  it('also supports { data: { url, title, description, favicon, image } } payload keys', async () => {
-    const mockFetch: typeof fetch = (async () =>
-      new Response(
-        JSON.stringify({
-          data: {
-            url: 'https://example.com/post',
-            title: 'Post',
-            description: 'Desc',
-            favicon: 'https://example.com/icon.png',
-            image: 'https://example.com/og.png',
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      )) as typeof fetch;
-
-    const result = await fetchPageMetadata('https://tesserabm.vercel.app', 'https://example.com/post', mockFetch);
-    expect(result).toEqual({
-      success: true,
-      metadata: {
-        url: 'https://example.com/post',
-        title: 'Post',
-        description: 'Desc',
-        faviconUrl: 'https://example.com/icon.png',
-        previewImageUrl: 'https://example.com/og.png',
-      },
-    });
-  });
-
-  it('fails gracefully on invalid target/server schemes without calling fetch', async () => {
-    let called = false;
-    const mockFetch: typeof fetch = (async () => {
-      called = true;
-      return new Response('{}', { status: 200 });
-    }) as typeof fetch;
-
-    const badTarget = await fetchPageMetadata('https://tesserabm.vercel.app', 'javascript:alert(1)', mockFetch);
-    expect(badTarget.success).toBe(false);
-    expect(badTarget.error).toBeTruthy();
-
-    const badServer = await fetchPageMetadata('ftp://bad-server.example', 'https://example.com', mockFetch);
-    expect(badServer.success).toBe(false);
-    expect(badServer.error).toBeTruthy();
-
-    expect(called).toBe(false);
-  });
-
-  it('fails gracefully on non-2xx responses, invalid Zod schema, unsafe returned URL scheme, and network errors', async () => {
-    const non2xxFetch: typeof fetch = (async () =>
-      new Response(JSON.stringify({ error: 'Blocked SSRF URL' }), { status: 400 })) as typeof fetch;
-    const non2xxRes = await fetchPageMetadata('https://tesserabm.vercel.app', 'https://example.com', non2xxFetch);
-    expect(non2xxRes.success).toBe(false);
-    expect(non2xxRes.error).toContain('Blocked SSRF URL');
-
-    const badSchemaFetch: typeof fetch = (async () =>
-      new Response(JSON.stringify({ data: { title: 123 } }), { status: 200 })) as typeof fetch;
-    const badSchemaRes = await fetchPageMetadata(
-      'https://tesserabm.vercel.app',
-      'https://example.com',
-      badSchemaFetch,
-    );
-    expect(badSchemaRes.success).toBe(false);
-    expect(badSchemaRes.error).toBeTruthy();
-
-    const unsafeUrlFetch: typeof fetch = (async () =>
-      new Response(
-        JSON.stringify({
-          data: {
-            url: 'javascript:alert(1)',
-            title: 'Evil',
-            description: '',
-            favicon: '',
-            image: '',
-          },
-        }),
-        { status: 200 },
-      )) as typeof fetch;
-    const unsafeUrlRes = await fetchPageMetadata(
-      'https://tesserabm.vercel.app',
-      'https://example.com',
-      unsafeUrlFetch,
-    );
-    expect(unsafeUrlRes.success).toBe(false);
-    expect(unsafeUrlRes.error).toBeTruthy();
-
-    const networkErrorFetch: typeof fetch = (async () => {
-      throw new Error('Request timed out');
-    }) as typeof fetch;
-    const networkErrRes = await fetchPageMetadata(
-      'https://tesserabm.vercel.app',
-      'https://example.com',
-      networkErrorFetch,
-    );
-    expect(networkErrRes.success).toBe(false);
-    expect(networkErrRes.error).toContain('Request timed out');
-
-    const invalidJsonFetch: typeof fetch = (async () =>
-      new Response('not-json', { status: 200 })) as typeof fetch;
-    const invalidJsonRes = await fetchPageMetadata(
-      'https://tesserabm.vercel.app',
-      'https://example.com',
-      invalidJsonFetch,
-    );
-    expect(invalidJsonRes.success).toBe(false);
-    expect(invalidJsonRes.error).toBeTruthy();
-  });
-
-  it('uses caller-provided AbortSignal when specified', async () => {
-    const controller = new AbortController();
-    let receivedSignal: AbortSignal | null | undefined;
-    const mockFetch: typeof fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-      receivedSignal = init?.signal;
-      return new Response(
-        JSON.stringify({
-          data: {
-            url: 'https://example.com',
-            title: 'Example',
-            description: '',
-          },
-        }),
-        { status: 200 },
-      );
-    }) as typeof fetch;
-
-    const result = await fetchPageMetadata('https://tesserabm.vercel.app', 'https://example.com', mockFetch, {
-      signal: controller.signal,
-    });
+  it('strips www from the fallback title and rejects unsafe schemes', () => {
+    const result = deriveLocalPageMetadata('https://www.docs.example.org/guide');
     expect(result.success).toBe(true);
-    expect(receivedSignal).toBeDefined();
-    expect(receivedSignal?.aborted).toBe(false);
-    controller.abort();
-    expect(receivedSignal?.aborted).toBe(true);
+    expect(result.metadata?.title).toBe('Docs');
+    expect(result.metadata?.faviconUrl).toBe('https://www.docs.example.org/favicon.ico');
+    expect(result.metadata?.faviconUrl).not.toContain('google.com');
+
+    const invalid = deriveLocalPageMetadata('javascript:alert(1)');
+    expect(invalid.success).toBe(false);
+    expect(invalid.error).toBe('Invalid target URL');
   });
 });

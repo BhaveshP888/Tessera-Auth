@@ -12,7 +12,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import type { Bookmark, Collection } from '@tessera/schemas';
-import { getCollectionColor } from '@tessera/core';
+import { getCollectionColor, sanitizeFaviconUrl } from '@tessera/core';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
@@ -118,10 +118,8 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   };
 
   const domain = getHostname(bookmark.url);
-  const storedFavicon = bookmark.faviconUrl?.trim() || '';
-  const favicon = /^https?:\/\/(www\.)?google\.[^/]+\/s2\/favicons/i.test(storedFavicon)
-    ? getFallbackFavicon(bookmark.url)
-    : storedFavicon || getFallbackFavicon(bookmark.url);
+  const storedFavicon = sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url);
+  const favicon = storedFavicon || getFallbackFavicon(bookmark.url);
 
   // Compact Row Layout
   if (isCompact) {

@@ -4,13 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Tessera — Privacy-First Bookmark Manager Architecture</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fira+Code:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
   :root {
-    --font-body: 'DM Sans', system-ui, sans-serif;
-    --font-mono: 'Fira Code', 'SF Mono', Consolas, monospace;
+    --font-body: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Consolas, monospace;
 
     /* Light blueprint palette */
     --bg: #eef2f7;
@@ -366,8 +363,9 @@
       <div class="principle__num">P01</div>
       <div class="principle__title">No AI, ever</div>
       <div class="principle__desc">
-        Deterministic by design. Search is SQLite FTS5 + trigram fuzzy; tagging and folders are
-        user-driven. No embeddings, no vector store, no model inference on device or server.
+        Deterministic by design. Search is in-memory fuzzy matching with trigram similarity; tagging
+        and folders are user-driven. No embeddings, no vector store, no model inference on device or
+        server.
       </div>
     </div>
     <div class="principle principle--privacy reveal-scale" style="--i:1">
@@ -375,7 +373,7 @@
       <div class="principle__title">Strict privacy</div>
       <div class="principle__desc">
         Local-first storage, E2E-encrypted sync, zero-knowledge relay. No analytics, no third-party
-        CDNs in the app shell, strict CSP, and a self-hosted reader proxy that strips identifiers.
+        font or favicon CDNs, and no server-side URL or metadata proxy.
       </div>
     </div>
     <div class="principle principle--ext reveal-scale" style="--i:2">
@@ -433,7 +431,7 @@
           </div>
           <div class="card">
             <div class="card__title">Search engine</div>
-            <div class="card__desc">FTS5 full-text index + trigram for fuzzy title/URL matching. Rebuilds on schema change.</div>
+            <div class="card__desc">In-memory fuzzy ranking + Sørensen–Dice trigram matching over title, URL, description, notes, and tags.</div>
           </div>
           <div class="card">
             <div class="card__title">Sync engine</div>
@@ -464,8 +462,8 @@
             <div class="card__desc">Stores opaque encrypted blobs + sync cursors. Never sees plaintext. Append-only changelog per device.</div>
           </div>
           <div class="card">
-            <div class="card__title">Reader proxy</div>
-            <div class="card__desc">Opt-in server-side metadata fetcher. Strips cookies, referrer, rotates egress IP. Returns OG/Twitter cards only.</div>
+            <div class="card__title">No metadata proxy</div>
+            <div class="card__desc">The server never fetches bookmark URLs or page metadata. Enrichment stays local to the client.</div>
           </div>
           <div class="card">
             <div class="card__title">Extension registry</div>
@@ -526,8 +524,8 @@ sessionKey = <span class="c-fn">X25519</span>.<span class="c-fn">derive</span>(p
         <div class="callout">
           <strong>Threat model.</strong> A compromised server sees only ciphertext, device public
           keys, and sync cursors. Linking bookmarks across devices is impossible without the master
-          key. The reader proxy is the only component that ever fetches a remote URL &mdash; and it
-          is opt-in, stateless, and strips identifying headers.
+          key. The server never fetches bookmark URLs or page metadata; no server-side reader or
+          metadata proxy exists.
         </div>
       </div>
 
@@ -537,10 +535,10 @@ sessionKey = <span class="c-fn">X25519</span>.<span class="c-fn">derive</span>(p
           <li><code>Local-first</code> &mdash; app is fully functional offline; sync is additive.</li>
           <li><code>E2E encryption</code> &mdash; every record encrypted on device before any network call.</li>
           <li><code>No telemetry</code> &mdash; zero analytics SDKs, no crash reporters that phone home.</li>
-          <li><code>Strict CSP</code> &mdash; <code>script-src 'self'</code> + hashes; no <code>unsafe-inline</code>, no remote scripts.</li>
-          <li><code>No third-party CDNs</code> &mdash; fonts and assets are bundled or self-hosted.</li>
+          <li><code>No third-party CDNs</code> &mdash; fonts and assets are bundled or system-provided; no remote font requests.</li>
+          <li><code>First-party favicons</code> &mdash; bookmark cards use the bookmarked site's own <code>/favicon.ico</code>, never a third-party favicon service.</li>
           <li><code>Passkey auth</code> &mdash; WebAuthn only; no password column exists in the schema.</li>
-          <li><code>Reader proxy</code> &mdash; opt-in, rotates egress IP, discards cookies and referer.</li>
+          <li><code>Local-only enrichment</code> &mdash; metadata autofill derives from the URL on-device; no server-side URL fetching.</li>
           <li><code>Audit log</code> &mdash; every sync, device add/remove, and extension install is logged locally, inspectable by the user.</li>
           <li><code>Export & wipe</code> &mdash; full plaintext export and one-click server-side data destruction.</li>
         </ul>
@@ -583,7 +581,7 @@ sessionKey = <span class="c-fn">X25519</span>.<span class="c-fn">derive</span>(p
           <li><code>UI panel</code> &mdash; rendered in a sandboxed <code>iframe</code> with <code>allow-scripts</code> only; no <code>same-origin</code>, no access to the app DOM.</li>
           <li><code>Logic</code> &mdash; runs in a <code>Web Worker</code>; receives typed RPC over <code>postMessage</code>.</li>
           <li><code>Capability checks</code> &mdash; every API call is gated by the manifest's declared permissions; undeclared access throws at the boundary.</li>
-          <li><code>Network</code> &mdash; <code>network.fetch</code> permission routes through the reader proxy, never the user's session.</li>
+          <li><code>Network</code> &mdash; extension network access requires explicit capability checks; the host does not proxy bookmark URLs to a metadata service.</li>
           <li><code>Storage</code> &mdash; extensions get a namespaced KV store; they cannot read the core bookmark DB.</li>
           <li><code>Signing</code> &mdash; manifests are signed by an author key; the registry verifies signatures on install.</li>
           <li><code>Revocation</code> &mdash; one-click disable per extension; an extension crash never takes down the host.</li>
@@ -646,12 +644,12 @@ sessionKey = <span class="c-fn">X25519</span>.<span class="c-fn">derive</span>(p
         <div class="pstep pstep--teal">
           <div class="pstep__num">02</div>
           <div class="pstep__name">Enrich</div>
-          <div class="pstep__detail">Metadata fetched client-side, or via opt-in reader proxy. No remote tracking.</div>
+          <div class="pstep__detail">Metadata autofilled locally from the URL. No page fetch, no reader proxy, no remote tracking.</div>
         </div>
         <div class="pstep pstep--blueprint">
           <div class="pstep__num">03</div>
           <div class="pstep__name">Index</div>
-          <div class="pstep__detail">FTS5 + trigram index updated locally. Full-text search ready instantly.</div>
+          <div class="pstep__detail">In-memory fuzzy + trigram matching ready instantly over the local library.</div>
         </div>
         <div class="parrow">&rarr;</div>
         <div class="pstep pstep--rose">
@@ -696,7 +694,7 @@ sessionKey = <span class="c-fn">X25519</span>.<span class="c-fn">derive</span>(p
 │   │   ├── <span class="hl">db/</span>         <span class="ann">drizzle schema + migrations</span>
 │   │   ├── <span class="hl">crypto/</span>     <span class="ann">key derivation, sealing</span>
 │   │   ├── <span class="hl">sync/</span>       <span class="ann">vector clocks, LWW, tombstones</span>
-│   │   └── <span class="hl">search/</span>     <span class="ann">FTS5 + trigram engine</span>
+│   │   └── <span class="hl">search/</span>     <span class="ann">trigram + fuzzy search engine</span>
 │   ├── <span class="dir">sdk/</span>           <span class="ann">extension SDK + types</span>
 │   └── <span class="dir">schemas/</span>       <span class="ann">zod schemas, shared API types</span>
 ├── <span class="dir">apps/</span>
@@ -844,7 +842,7 @@ sessionKey = <span class="c-fn">X25519</span>.<span class="c-fn">derive</span>(p
     <div class="decisions">
       <div class="decision">
         <div class="decision__q">Q &middot; Search without AI?</div>
-        <div class="decision__a"><strong>SQLite FTS5 + trigram</strong> for title, URL, notes, and tags.</div>
+        <div class="decision__a"><strong>In-memory fuzzy ranking + Sørensen–Dice trigrams</strong> for title, URL, description, notes, and tags.</div>
         <div class="decision__why">No embeddings means no model, no vector store, no inference cost, and no opaque ranking. Search is exact, fast, and inspectable &mdash; matches the "no AI" principle directly.</div>
       </div>
       <div class="decision">
@@ -869,8 +867,8 @@ sessionKey = <span class="c-fn">X25519</span>.<span class="c-fn">derive</span>(p
       </div>
       <div class="decision">
         <div class="decision__q">Q &middot; Link previews & privacy?</div>
-        <div class="decision__a"><strong>Client-side fetch first; opt-in stateless reader proxy as fallback.</strong></div>
-        <div class="decision__why">Fetching a URL leaks your reading list to that site. Client-side fetch uses the user's session; the proxy is the privacy-preserving fallback that strips cookies, referer, and rotates egress IPs.</div>
+        <div class="decision__a"><strong>No remote link-preview fetching; metadata autofill stays local.</strong></div>
+        <div class="decision__why">Fetching a URL leaks your reading list to that site, and proxying it through the relay would leak it to the server. Tessera derives fallback title and favicon from the bookmark URL on-device and never scrapes pages remotely.</div>
       </div>
     </div>
   </section>

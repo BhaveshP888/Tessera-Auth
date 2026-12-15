@@ -14,9 +14,10 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import { getOriginFaviconUrl, sanitizeFaviconUrl } from '@tessera/core';
 import type { Bookmark, CreateBookmarkInput } from '@tessera/schemas';
 
-import { fetchPageMetadata, validateHttpUrl } from '../shared/url-match.js';
+import { deriveLocalPageMetadata, validateHttpUrl } from '../shared/url-match.js';
 import { useExtensionStore } from '../shared/useExtensionStore.js';
 
 export interface BookmarkFormProps {
@@ -58,7 +59,6 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
 }) => {
   const collections = useExtensionStore((s) => s.collections);
   const libraryTags = useExtensionStore((s) => s.tags);
-  const serverUrl = useExtensionStore((s) => s.serverUrl);
   const isVaultUnlocked = useExtensionStore((s) => s.isVaultUnlocked);
   const addBookmark = useExtensionStore((s) => s.addBookmark);
   const updateBookmark = useExtensionStore((s) => s.updateBookmark);
@@ -85,12 +85,9 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
   const [newCollectionName, setNewCollectionName] = useState('');
   const [isSavingCollection, setIsSavingCollection] = useState(false);
 
-  const [isFetchingMetadata, setIsFetchingMetadata] = useState(false);
   const [metadataMessage, setMetadataMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  const metadataAbortRef = useRef<AbortController | null>(null);
 
   const urlId = useId();
   const titleId = useId();
@@ -101,17 +98,13 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
   const notesId = useId();
 
   useEffect(() => {
-    metadataAbortRef.current?.abort();
-    metadataAbortRef.current = null;
-    setIsFetchingMetadata(false);
-
     if (editingBookmark) {
       setUrl(editingBookmark.url);
       setTitle(editingBookmark.title);
       setDescription(editingBookmark.description);
       setIsDescriptionOpen(Boolean(editingBookmark.description));
       setNotes(editingBookmark.notes);
-      setFaviconUrl(editingBookmark.faviconUrl);
+      setFaviconUrl(sanitizeFaviconUrl(editingBookmark.faviconUrl, editingBookmark.url));
       setPreviewImageUrl(editingBookmark.previewImageUrl);
       setCollectionId(editingBookmark.collectionId);
       setSelectedTags(editingBookmark.tags);
@@ -135,65 +128,27 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
     setMetadataMessage(null);
   }, [editingBookmark, initialUrl, initialTitle, initialNotes]);
 
-  useEffect(() => {
-    return () => {
-      metadataAbortRef.current?.abort();
-      metadataAbortRef.current = null;
-    };
-  }, []);
+  const sanitizedFavicon = sanitizeFaviconUrl(faviconUrl, url);
+  const safeFaviconPreview = sanitizedFavicon ? validateHttpUrl(sanitizedFavicon) : null;
 
-  const safeFaviconPreview = faviconUrl ? validateHttpUrl(faviconUrl) : null;
-
-  const handleAutoFetchMetadata = async () => {
+  const handleAutofillFromUrl = () => {
     setErrorMessage(null);
     setMetadataMessage(null);
 
-    const safeTarget = validateHttpUrl(url);
-    if (!safeTarget) {
-      setErrorMessage('Enter a valid http:// or https:// URL before fetching metadata.');
+    const res = deriveLocalPageMetadata(url);
+    if (!res.success || !res.metadata) {
+      setErrorMessage(res.error ?? 'Enter a valid http:// or https:// URL before autofilling.');
       return;
     }
 
-    metadataAbortRef.current?.abort();
-    const controller = new AbortController();
-    metadataAbortRef.current = controller;
-
-    setUrl(safeTarget);
-    setIsFetchingMetadata(true);
-    try {
-      const res = await fetchPageMetadata(serverUrl, safeTarget, undefined, {
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) {
-        return;
-      }
-
-      if (!res.success || !res.metadata) {
-        setErrorMessage(res.error ?? 'Could not fetch page metadata.');
-        return;
-      }
-
-      setUrl(res.metadata.url);
-      if (res.metadata.title) {
-        setTitle(res.metadata.title);
-      }
-      if (res.metadata.description) {
-        setDescription(res.metadata.description);
-        setIsDescriptionOpen(true);
-      }
-      if (res.metadata.faviconUrl) {
-        setFaviconUrl(res.metadata.faviconUrl);
-      }
-      if (res.metadata.previewImageUrl) {
-        setPreviewImageUrl(res.metadata.previewImageUrl);
-      }
-      setMetadataMessage('Metadata autofilled.');
-    } finally {
-      if (metadataAbortRef.current === controller) {
-        metadataAbortRef.current = null;
-        setIsFetchingMetadata(false);
-      }
+    setUrl(res.metadata.url);
+    if (!title.trim() && res.metadata.title) {
+      setTitle(res.metadata.title);
     }
+    if (!faviconUrl.trim() && res.metadata.faviconUrl) {
+      setFaviconUrl(res.metadata.faviconUrl);
+    }
+    setMetadataMessage('Filled locally from URL.');
   };
 
   const handleCreateCollection = async () => {
@@ -252,9 +207,6 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
 
   const saveBookmark = async (targetVault: boolean) => {
     if (isSubmitting) return;
-    metadataAbortRef.current?.abort();
-    metadataAbortRef.current = null;
-    setIsFetchingMetadata(false);
     setErrorMessage(null);
 
     if (targetVault && !isVaultUnlocked) {
@@ -279,7 +231,10 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
     }
 
     const finalTags = tagInput.trim() ? parseTagTokens(tagInput, selectedTags) : selectedTags;
-    const safeFavicon = faviconUrl.trim() ? (validateHttpUrl(faviconUrl) ?? '') : '';
+    const sanitizedFaviconValue = sanitizeFaviconUrl(faviconUrl, safeUrl);
+    const safeFavicon = sanitizedFaviconValue
+      ? (validateHttpUrl(sanitizedFaviconValue) ?? getOriginFaviconUrl(safeUrl))
+      : getOriginFaviconUrl(safeUrl);
     const safePreview = previewImageUrl.trim() ? (validateHttpUrl(previewImageUrl) ?? '') : '';
 
     const payload: CreateBookmarkInput = {
@@ -342,7 +297,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
         </div>
       )}
 
-      {/* URL + Auto-Fetch Metadata */}
+      {/* URL + local autofill */}
       <div>
         <div
           style={{
@@ -383,18 +338,14 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
           />
           <button
             type="button"
-            onClick={handleAutoFetchMetadata}
-            disabled={isFetchingMetadata || isSubmitting || !url.trim()}
+            onClick={handleAutofillFromUrl}
+            disabled={isSubmitting || !url.trim()}
             className="tessera-btn tessera-btn-secondary"
             style={{ padding: '7px 9px', fontSize: '11.5px', flexShrink: 0 }}
-            title="Auto-Fetch Metadata"
+            title="Derive title and favicon locally from the URL (no network request)"
           >
-            {isFetchingMetadata ? (
-              <Loader2 size={12} className="animate-spin" />
-            ) : (
-              <Sparkles size={12} />
-            )}
-            <span>{isFetchingMetadata ? 'Fetching...' : 'Auto-Fetch Metadata'}</span>
+            <Sparkles size={12} />
+            <span>Autofill from URL</span>
           </button>
         </div>
       </div>

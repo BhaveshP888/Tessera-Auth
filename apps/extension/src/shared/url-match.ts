@@ -1,5 +1,3 @@
-import { z } from 'zod';
-
 import type { Bookmark } from '@tessera/schemas';
 
 export interface PageMetadata {
@@ -10,17 +8,11 @@ export interface PageMetadata {
   previewImageUrl: string;
 }
 
-export interface FetchPageMetadataResult {
+export interface DeriveLocalPageMetadataResult {
   success: boolean;
   metadata?: PageMetadata;
   error?: string;
 }
-
-export interface FetchPageMetadataOptions {
-  signal?: AbortSignal;
-}
-
-const METADATA_TIMEOUT_MS = 10_000;
 
 const TRACKING_QUERY_PARAMS = new Set([
   'fbclid',
@@ -41,24 +33,6 @@ const CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/;
 const RELATIVE_PREFIX_REGEX = /^(?:\/|\.\/|\.\.\/|\?|#)/;
 const BARE_DOMAIN_REGEX = /^[^.\s@]+(\.[^.\s@]+)+$/;
 const PORT_REGEX = /^\d{1,5}$/;
-
-const RawMetadataDataSchema = z.object({
-  url: z.string().min(1),
-  title: z.string(),
-  description: z.string().optional().default(''),
-  faviconUrl: z.string().optional(),
-  previewImageUrl: z.string().optional(),
-  favicon: z.string().optional(),
-  image: z.string().optional(),
-});
-
-const MetadataProxyResponseSchema = z.object({
-  data: RawMetadataDataSchema,
-});
-
-const ErrorPayloadSchema = z.object({
-  error: z.string().min(1),
-});
 
 function formatValidatedHttpUrl(parsed: URL): string {
   if (parsed.pathname === '/' && !parsed.search && !parsed.hash) {
@@ -246,118 +220,29 @@ export function findDuplicateBookmark(
   return null;
 }
 
-async function extractErrorMessage(response: Response): Promise<string> {
-  try {
-    const raw: unknown = await response.json();
-    const parsed = ErrorPayloadSchema.safeParse(raw);
-    if (parsed.success) {
-      return parsed.data.error;
-    }
-  } catch {
-    // Ignore non-JSON error bodies and fall back to status code.
-  }
-  return `Metadata request failed with status ${response.status}`;
-}
-
 /**
- * Fetches and validates page metadata via the Tessera server's `/api/proxy/metadata` endpoint.
+ * Derives safe bookmark metadata locally from the target URL without any
+ * network request, server-side proxy, or third-party favicon service.
  */
-export async function fetchPageMetadata(
-  serverUrl: string,
-  targetUrl: string,
-  fetchFn: typeof fetch = fetch,
-  options?: FetchPageMetadataOptions,
-): Promise<FetchPageMetadataResult> {
-  const safeServerUrl = validateServerUrl(serverUrl);
-  if (!safeServerUrl) {
-    return { success: false, error: 'Invalid server URL' };
-  }
-
+export function deriveLocalPageMetadata(targetUrl: string): DeriveLocalPageMetadataResult {
   const safeTargetUrl = validateHttpUrl(targetUrl);
   if (!safeTargetUrl) {
     return { success: false, error: 'Invalid target URL' };
   }
 
-  const timeoutSignal = AbortSignal.timeout(METADATA_TIMEOUT_MS);
-  let signal: AbortSignal;
-  let cleanupFallback: (() => void) | undefined;
+  const parsed = new URL(safeTargetUrl);
+  const host = parsed.hostname.replace(/^www\./, '');
+  const label = host.split('.')[0] || host;
+  const title = label ? label.charAt(0).toUpperCase() + label.slice(1) : host;
 
-  if (!options?.signal) {
-    signal = timeoutSignal;
-  } else if (typeof AbortSignal.any === 'function') {
-    signal = AbortSignal.any([options.signal, timeoutSignal]);
-  } else {
-    const combined = new AbortController();
-    const onCallerAbort = () => combined.abort(options.signal?.reason);
-    const onTimeoutAbort = () => combined.abort(timeoutSignal.reason);
-    if (options.signal.aborted) {
-      combined.abort(options.signal.reason);
-    } else {
-      options.signal.addEventListener('abort', onCallerAbort, { once: true });
-      timeoutSignal.addEventListener('abort', onTimeoutAbort, { once: true });
-      cleanupFallback = () => {
-        options.signal?.removeEventListener('abort', onCallerAbort);
-        timeoutSignal.removeEventListener('abort', onTimeoutAbort);
-      };
-    }
-    signal = combined.signal;
-  }
-
-  try {
-    const response = await fetchFn(`${safeServerUrl}/api/proxy/metadata`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ url: safeTargetUrl }),
-      signal,
-    });
-
-    if (!response.ok) {
-      return {
-        success: false,
-        error: await extractErrorMessage(response),
-      };
-    }
-
-    const json: unknown = await response.json();
-    const parsed = MetadataProxyResponseSchema.safeParse(json);
-    if (!parsed.success) {
-      return {
-        success: false,
-        error: 'Invalid metadata response schema',
-      };
-    }
-
-    const item = parsed.data.data;
-    const safeMetadataUrl = validateHttpUrl(item.url);
-    if (!safeMetadataUrl) {
-      return {
-        success: false,
-        error: 'Invalid metadata URL scheme',
-      };
-    }
-
-    const rawFavicon = item.faviconUrl ?? item.favicon ?? '';
-    const rawPreview = item.previewImageUrl ?? item.image ?? '';
-
-    return {
-      success: true,
-      metadata: {
-        url: safeMetadataUrl,
-        title: item.title,
-        description: item.description,
-        faviconUrl: rawFavicon ? (validateHttpUrl(rawFavicon) ?? '') : '',
-        previewImageUrl: rawPreview ? (validateHttpUrl(rawPreview) ?? '') : '',
-      },
-    };
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to fetch metadata';
-    return {
-      success: false,
-      error: message,
-    };
-  } finally {
-    cleanupFallback?.();
-  }
+  return {
+    success: true,
+    metadata: {
+      url: safeTargetUrl,
+      title,
+      description: '',
+      faviconUrl: `${parsed.origin}/favicon.ico`,
+      previewImageUrl: '',
+    },
+  };
 }

@@ -11,7 +11,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
-import { getCollectionColor } from '@tessera/core';
+import { getCollectionColor, getOriginFaviconUrl, sanitizeFaviconUrl } from '@tessera/core';
 import type { Bookmark, Collection } from '@tessera/schemas';
 
 import { validateHttpUrl } from '../shared/url-match.js';
@@ -71,19 +71,12 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
   const safeUrl = validateHttpUrl(bookmark.url);
   const domain = getHostnameFromValidUrl(safeUrl);
 
-  const rawFavicon = bookmark.faviconUrl?.trim() || '';
-  const explicitFavicon =
-    rawFavicon && !/^https?:\/\/(www\.)?google\.[^/]+\/s2\/favicons/i.test(rawFavicon)
-      ? validateHttpUrl(rawFavicon)
+  const rawFavicon = sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url);
+  const explicitFavicon = rawFavicon ? validateHttpUrl(rawFavicon) : null;
+  const originFavicon =
+    !bookmark.isVault && safeUrl && domain !== 'Invalid URL'
+      ? validateHttpUrl(getOriginFaviconUrl(safeUrl))
       : null;
-  const originFavicon = (() => {
-    if (bookmark.isVault || !safeUrl || domain === 'Invalid URL') return null;
-    try {
-      return validateHttpUrl(new URL('/favicon.ico', safeUrl).toString());
-    } catch {
-      return null;
-    }
-  })();
   const safeFavicon = explicitFavicon ?? originFavicon;
 
   const handleOpenLink = (e: React.MouseEvent<HTMLAnchorElement>) => {
