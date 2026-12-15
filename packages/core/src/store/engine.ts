@@ -1,7 +1,10 @@
+import { PasskeyUnlockConfigSchema } from '@tessera/schemas';
 import type {
   Bookmark,
   Collection,
   CreateBookmarkInput,
+  LinkHealth,
+  PasskeyUnlockConfig,
   SyncDelta,
   Tag,
   UpdateBookmarkInput,
@@ -18,8 +21,29 @@ import {
   deriveAuthAndEncryptionKeysAsync,
   wrapMasterKey,
   unwrapMasterKey,
+  createVaultRecoveryKit,
+  decryptVaultRecoveryKit,
+  serializeVaultRecoveryKit,
+  unwrapPasskeyVaultKey,
 } from '../crypto/index.js';
 import { VaultSessionManager } from '../crypto/vault-session.js';
+import {
+  captureReaderContent,
+  type CapturePageOptions,
+} from '../reader/content.js';
+import {
+  addHighlightToList,
+  updateHighlightInList,
+  removeHighlightFromList,
+  type AddHighlightInput,
+  type UpdateHighlightInput,
+} from '../reader/highlights.js';
+import {
+  applyLinkHealthResult,
+  captureArchiveForUrl,
+  checkLinkHealth,
+} from '../archive/archive.js';
+import { mergeDuplicateBookmarkRecords } from '../archive/duplicates.js';
 import {
   pullEncryptedGistBackup,
   pushEncryptedGistBackup,
@@ -33,6 +57,32 @@ export type { GistConfig, VaultConfig, User };
 export type VaultUnlockResult =
   | { success: true }
   | { success: false; error: string; remainingAttempts: number; wiped: boolean };
+
+export interface HighlightMutationResult {
+  success: boolean;
+  bookmark?: Bookmark;
+  error?: string;
+}
+
+export interface ReaderCaptureResult {
+  success: boolean;
+  bookmark?: Bookmark;
+  error?: string;
+}
+
+export interface LinkHealthMutationResult {
+  success: boolean;
+  bookmark?: Bookmark;
+  linkHealth?: LinkHealth;
+  error?: string;
+}
+
+export interface DuplicateMergeResult {
+  success: boolean;
+  bookmark?: Bookmark;
+  mergedIds?: string[];
+  error?: string;
+}
 
 export const DEFAULT_VAULT_CONFIG: VaultConfig = {
   isConfigured: false,
@@ -737,6 +787,174 @@ export class LocalStoreEngine {
     return true;
   }
 
+  /**
+   * Exports a passphrase-encrypted Vault Recovery Kit while the Vault is unlocked.
+   * The kit contains only ciphertext and KDF metadata, never plaintext secrets.
+   */
+  public exportRecoveryKit(passphrase: string): {
+    success: boolean;
+    kit?: string;
+    error?: string;
+  } {
+    if (!this.vaultConfig.isConfigured) {
+      return { success: false, error: 'Private Vault is not configured.' };
+    }
+    if (!this.vaultSession.isUnlocked()) {
+      return {
+        success: false,
+        error: 'Unlock Private Vault before creating a recovery kit.',
+      };
+    }
+    const vaultKey = this.vaultSession.getVaultMasterKey();
+    if (!vaultKey) {
+      return { success: false, error: 'Vault key is not available.' };
+    }
+    const result = createVaultRecoveryKit(vaultKey, passphrase);
+    if (!result.success) {
+      return { success: false, error: result.error };
+    }
+    return { success: true, kit: serializeVaultRecoveryKit(result.kit) };
+  }
+
+  /**
+   * Restores Vault access from a Recovery Kit and re-wraps the recovered key
+   * under a new 7-digit PIN. Preserves sealed vault bookmarks and sync settings.
+   */
+  public restoreVaultFromRecoveryKit(
+    kit: string,
+    passphrase: string,
+    newPin: string,
+    wipeAfterAttempts?: number,
+    autoLockMinutes?: number,
+  ): { success: boolean; error?: string } {
+    if (!this.vaultConfig.isConfigured) {
+      return {
+        success: false,
+        error: 'Private Vault is not configured on this device.',
+      };
+    }
+    const decrypted = decryptVaultRecoveryKit(kit, passphrase);
+    if (!decrypted.success) {
+      return { success: false, error: decrypted.error };
+    }
+    try {
+      const baseConfig: VaultConfig = {
+        ...this.vaultConfig,
+        wipeAfterAttempts:
+          wipeAfterAttempts !== undefined
+            ? wipeAfterAttempts
+            : this.vaultConfig.wipeAfterAttempts,
+        autoLockTimeoutMinutes:
+          autoLockMinutes !== undefined
+            ? autoLockMinutes
+            : this.vaultConfig.autoLockTimeoutMinutes,
+      };
+      const config = this.vaultSession.rewrapWithPin(
+        decrypted.vaultMasterKey,
+        newPin,
+        baseConfig,
+      );
+      this.vaultConfig = { ...config, failedAttempts: 0 };
+      this.persist('vaultConfig', this.vaultConfig);
+      this.unsealVaultBookmarksInMemory();
+      this.armAutoLockTimer();
+      this.notify();
+      return { success: true };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to restore vault from recovery kit.',
+      };
+    } finally {
+      decrypted.vaultMasterKey.fill(0);
+    }
+  }
+
+  /**
+   * Stores a pre-wrapped passkey envelope created from a WebAuthn PRF output.
+   */
+  public enablePasskeyUnlock(
+    passkeyConfig: PasskeyUnlockConfig,
+  ): { success: boolean; error?: string } {
+    if (!this.vaultConfig.isConfigured) {
+      return { success: false, error: 'Private Vault is not configured.' };
+    }
+    if (!this.vaultSession.isUnlocked()) {
+      return {
+        success: false,
+        error: 'Unlock Private Vault before enabling passkey unlock.',
+      };
+    }
+    try {
+      const validated = PasskeyUnlockConfigSchema.parse(passkeyConfig);
+      this.vaultConfig = { ...this.vaultConfig, passkeyUnlock: validated };
+      this.persist('vaultConfig', this.vaultConfig);
+      this.notify();
+      return { success: true };
+    } catch {
+      return { success: false, error: 'Invalid passkey configuration.' };
+    }
+  }
+
+  public disablePasskeyUnlock(): void {
+    const { passkeyUnlock: _removed, ...rest } = this.vaultConfig;
+    this.vaultConfig = rest;
+    this.persist('vaultConfig', this.vaultConfig);
+    this.notify();
+  }
+
+  /**
+   * Unlocks the Vault using a WebAuthn PRF output from the enrolled passkey.
+   * Failed passkey attempts do not increment the PIN wipe counter.
+   */
+  public unlockVaultWithPasskey(
+    prfOutput: Uint8Array,
+    externalConfig?: VaultConfig,
+  ): VaultUnlockResult {
+    const activeConfig = externalConfig ?? this.vaultConfig;
+    if (!activeConfig.isConfigured) {
+      return {
+        success: false,
+        error: 'Private Vault is not configured.',
+        remainingAttempts: 0,
+        wiped: false,
+      };
+    }
+    const envelope = activeConfig.passkeyUnlock;
+    if (!envelope) {
+      return {
+        success: false,
+        error: 'Passkey unlock is not configured.',
+        remainingAttempts: 0,
+        wiped: false,
+      };
+    }
+
+    const unwrapped = unwrapPasskeyVaultKey(envelope, prfOutput);
+    if (!unwrapped.success) {
+      const wipeThreshold = activeConfig.wipeAfterAttempts || 5;
+      const remaining = Math.max(0, wipeThreshold - (activeConfig.failedAttempts || 0));
+      return {
+        success: false,
+        error: 'Passkey verification failed.',
+        remainingAttempts: remaining,
+        wiped: false,
+      };
+    }
+
+    try {
+      this.vaultSession.restoreSessionKey(unwrapped.vaultMasterKey);
+    } finally {
+      unwrapped.vaultMasterKey.fill(0);
+    }
+    this.vaultConfig = { ...activeConfig, failedAttempts: 0 };
+    this.persist('vaultConfig', this.vaultConfig);
+    this.unsealVaultBookmarksInMemory();
+    this.armAutoLockTimer();
+    this.notify();
+    return { success: true };
+  }
+
   public lockVault(): void {
     this.clearAutoLockTimer();
 
@@ -1348,6 +1566,10 @@ export class LocalStoreEngine {
       updatedAt: now,
       deletedAt: null,
       versionClock: {},
+      ...(input.readerContent ? { readerContent: input.readerContent } : {}),
+      ...(input.highlights ? { highlights: input.highlights } : {}),
+      ...(input.archiveSnapshot ? { archiveSnapshot: input.archiveSnapshot } : {}),
+      ...(input.linkHealth ? { linkHealth: input.linkHealth } : {}),
     };
 
     // Auto-register any new tags
@@ -1449,6 +1671,270 @@ export class LocalStoreEngine {
     this.triggerGistAutoBackup();
 
     return updatedBookmark;
+  }
+
+  private getMutableBookmarkGuard(bookmark: Bookmark): string | null {
+    if (bookmark.isVault && !this.vaultSession.isUnlocked()) {
+      return 'Unlock Private Vault before editing Vault items.';
+    }
+    return null;
+  }
+
+  public addHighlight(
+    bookmarkId: string,
+    input: AddHighlightInput,
+  ): HighlightMutationResult {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing) return { success: false, error: 'Bookmark not found.' };
+    const guard = this.getMutableBookmarkGuard(existing);
+    if (guard) return { success: false, error: guard };
+    if (!input.text || !input.text.trim()) {
+      return { success: false, error: 'Highlight text is required.' };
+    }
+
+    const nextHighlights = addHighlightToList(existing.highlights, input);
+    if (nextHighlights.length === (existing.highlights?.length ?? 0)) {
+      return { success: true, bookmark: existing };
+    }
+    const updated = this.updateBookmark(bookmarkId, { highlights: nextHighlights });
+    return updated
+      ? { success: true, bookmark: updated }
+      : { success: false, error: 'Bookmark not found.' };
+  }
+
+  public updateHighlight(
+    bookmarkId: string,
+    highlightId: string,
+    updates: UpdateHighlightInput,
+  ): HighlightMutationResult {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing) return { success: false, error: 'Bookmark not found.' };
+    const guard = this.getMutableBookmarkGuard(existing);
+    if (guard) return { success: false, error: guard };
+    if (!existing.highlights?.some((item) => item.id === highlightId)) {
+      return { success: false, error: 'Highlight not found.' };
+    }
+    if (updates.text !== undefined && !updates.text.trim()) {
+      return { success: false, error: 'Highlight text is required.' };
+    }
+    const nextHighlights = updateHighlightInList(
+      existing.highlights,
+      highlightId,
+      updates,
+    );
+    const updated = this.updateBookmark(bookmarkId, { highlights: nextHighlights });
+    return updated
+      ? { success: true, bookmark: updated }
+      : { success: false, error: 'Bookmark not found.' };
+  }
+
+  public removeHighlight(
+    bookmarkId: string,
+    highlightId: string,
+  ): HighlightMutationResult {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing) return { success: false, error: 'Bookmark not found.' };
+    const guard = this.getMutableBookmarkGuard(existing);
+    if (guard) return { success: false, error: guard };
+    if (!existing.highlights?.some((item) => item.id === highlightId)) {
+      return { success: false, error: 'Highlight not found.' };
+    }
+    const nextHighlights = removeHighlightFromList(existing.highlights, highlightId);
+    const updated = this.updateBookmark(bookmarkId, { highlights: nextHighlights });
+    return updated
+      ? { success: true, bookmark: updated }
+      : { success: false, error: 'Bookmark not found.' };
+  }
+
+  /**
+   * Fetches the bookmark page directly from its origin and stores extracted
+   * reader-mode content locally with the bookmark.
+   */
+  public async captureBookmarkReader(
+    bookmarkId: string,
+    options: CapturePageOptions = {},
+  ): Promise<ReaderCaptureResult> {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing) return { success: false, error: 'Bookmark not found.' };
+    const guard = this.getMutableBookmarkGuard(existing);
+    if (guard) return { success: false, error: guard };
+    if (!existing.url) return { success: false, error: 'Bookmark URL is missing.' };
+
+    const result = await captureReaderContent(existing.url, options);
+    if (!result.success || !result.readerContent) {
+      return { success: false, error: result.error ?? 'Failed to capture reader content.' };
+    }
+    // Re-check after the async fetch: the Vault may have locked or the
+    // bookmark may have been removed while the request was in flight.
+    const latest = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!latest) return { success: false, error: 'Bookmark not found.' };
+    const latestGuard = this.getMutableBookmarkGuard(latest);
+    if (latestGuard) return { success: false, error: latestGuard };
+    const updated = this.updateBookmark(bookmarkId, {
+      readerContent: result.readerContent,
+    });
+    return updated
+      ? { success: true, bookmark: updated }
+      : { success: false, error: 'Bookmark not found.' };
+  }
+
+  /**
+   * Captures an offline-readable archive snapshot and updates link health for
+   * the bookmark. On fetch failure, records broken/unreachable health.
+   */
+  public async archiveBookmark(
+    bookmarkId: string,
+    options: CapturePageOptions = {},
+  ): Promise<ReaderCaptureResult> {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing) return { success: false, error: 'Bookmark not found.' };
+    const guard = this.getMutableBookmarkGuard(existing);
+    if (guard) return { success: false, error: guard };
+    if (!existing.url) return { success: false, error: 'Bookmark URL is missing.' };
+
+    const result = await captureArchiveForUrl(existing.url, options);
+    const checkedAt = (options.now ?? new Date()).toISOString();
+
+    // Re-check after the async fetch: the Vault may have locked or the
+    // bookmark may have been removed while the request was in flight.
+    const latest = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!latest) return { success: false, error: 'Bookmark not found.' };
+    const latestGuard = this.getMutableBookmarkGuard(latest);
+    if (latestGuard) return { success: false, error: latestGuard };
+
+    if (!result.success || !result.archiveSnapshot) {
+      const status: LinkHealth['status'] =
+        result.statusCode !== undefined
+          ? result.statusCode >= 500
+            ? 'unreachable'
+            : result.statusCode >= 400
+              ? 'broken'
+              : result.statusCode >= 300
+                ? 'redirect'
+                : result.statusCode >= 200
+                  ? 'ok'
+                  : 'unknown'
+          : 'unreachable';
+      const linkHealth = applyLinkHealthResult(latest.linkHealth, {
+        status,
+        ...(result.statusCode !== undefined ? { statusCode: result.statusCode } : {}),
+        ...(result.finalUrl ? { finalUrl: result.finalUrl } : {}),
+        checkedAt,
+        error: (result.error ?? 'Failed to archive page.').slice(0, 512),
+        consecutiveFailures: 0,
+      });
+      const updated = this.updateBookmark(bookmarkId, { linkHealth });
+      return {
+        success: false,
+        error: result.error ?? 'Failed to archive page.',
+        ...(updated ? { bookmark: updated } : {}),
+      };
+    }
+
+    const finalUrl = result.finalUrl ?? latest.url;
+    const status: LinkHealth['status'] = finalUrl !== latest.url ? 'redirect' : 'ok';
+    const linkHealth = applyLinkHealthResult(latest.linkHealth, {
+      status,
+      ...(result.statusCode !== undefined ? { statusCode: result.statusCode } : {}),
+      finalUrl,
+      checkedAt,
+      consecutiveFailures: 0,
+    });
+    const updateInput: UpdateBookmarkInput = {
+      archiveSnapshot: result.archiveSnapshot,
+      linkHealth,
+    };
+    if (!latest.readerContent && result.readerContent) {
+      updateInput.readerContent = result.readerContent;
+    }
+    const updated = this.updateBookmark(bookmarkId, updateInput);
+    return updated
+      ? { success: true, bookmark: updated }
+      : { success: false, error: 'Bookmark not found.' };
+  }
+
+  /**
+   * Checks link health locally by contacting the bookmark URL directly.
+   */
+  public async checkBookmarkLink(
+    bookmarkId: string,
+    options: { fetchFn?: typeof fetch; timeoutMs?: number; now?: Date } = {},
+  ): Promise<LinkHealthMutationResult> {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing) return { success: false, error: 'Bookmark not found.' };
+    const guard = this.getMutableBookmarkGuard(existing);
+    if (guard) return { success: false, error: guard };
+    if (!existing.url) return { success: false, error: 'Bookmark URL is missing.' };
+
+    const result = await checkLinkHealth(existing.url, options);
+    // Re-check after the async check so a locked Vault item is never modified.
+    const latest = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!latest) return { success: false, error: 'Bookmark not found.' };
+    const latestGuard = this.getMutableBookmarkGuard(latest);
+    if (latestGuard) return { success: false, error: latestGuard };
+    const linkHealth = applyLinkHealthResult(latest.linkHealth, result.linkHealth);
+    const updated = this.updateBookmark(bookmarkId, { linkHealth });
+    if (!updated) return { success: false, error: 'Bookmark not found.' };
+    return { success: true, bookmark: updated, linkHealth };
+  }
+
+  /**
+   * Merges duplicate bookmarks into a primary record and soft-deletes the
+   * duplicates. Vault and library items are never merged across boundaries,
+   * and locked Vault items are rejected.
+   */
+  public mergeDuplicateBookmarks(
+    primaryId: string,
+    duplicateIds: readonly string[],
+  ): DuplicateMergeResult {
+    const primary = this.bookmarks.find((b) => b.id === primaryId);
+    if (!primary || primary.deletedAt) {
+      return { success: false, error: 'Primary bookmark not found.' };
+    }
+    const guard = this.getMutableBookmarkGuard(primary);
+    if (guard) return { success: false, error: guard };
+
+    const uniqueDuplicateIds = Array.from(
+      new Set(duplicateIds.filter((id) => id && id !== primaryId)),
+    );
+    if (uniqueDuplicateIds.length === 0) {
+      return { success: false, error: 'Select at least one duplicate bookmark to merge.' };
+    }
+
+    const duplicates: Bookmark[] = [];
+    for (const duplicateId of uniqueDuplicateIds) {
+      const duplicate = this.bookmarks.find((b) => b.id === duplicateId);
+      if (!duplicate || duplicate.deletedAt) {
+        return { success: false, error: 'Duplicate bookmark not found.' };
+      }
+      if (duplicate.isVault !== primary.isVault) {
+        return {
+          success: false,
+          error: 'Cannot merge Vault and library bookmarks.',
+        };
+      }
+      const duplicateGuard = this.getMutableBookmarkGuard(duplicate);
+      if (duplicateGuard) return { success: false, error: duplicateGuard };
+      duplicates.push(duplicate);
+    }
+
+    const mergedFields = mergeDuplicateBookmarkRecords(primary, duplicates);
+    const updated = this.updateBookmark(primaryId, mergedFields);
+    if (!updated) {
+      return { success: false, error: 'Primary bookmark not found.' };
+    }
+
+    const mergedIds: string[] = [];
+    for (const duplicate of duplicates) {
+      if (this.deleteBookmark(duplicate.id)) {
+        mergedIds.push(duplicate.id);
+      }
+    }
+    return {
+      success: true,
+      bookmark: this.getBookmark(primaryId) ?? updated,
+      mergedIds,
+    };
   }
 
   public deleteBookmark(id: string): boolean {

@@ -74160,6 +74160,55 @@ var CollectionSchema = objectType({
   createdAt: stringType().datetime(),
   updatedAt: stringType().datetime()
 });
+var ReaderContentSchema = objectType({
+  title: stringType().max(512).default(""),
+  excerpt: stringType().max(4096).default(""),
+  byline: stringType().max(512).optional(),
+  siteName: stringType().max(512).optional(),
+  text: stringType().max(200000).default(""),
+  paragraphs: arrayType(stringType().max(16384)).max(2000).default([]),
+  wordCount: numberType().int().nonnegative().default(0),
+  readingMinutes: numberType().int().nonnegative().default(0),
+  capturedAt: stringType().datetime()
+});
+var HighlightSchema = objectType({
+  id: stringType().min(1),
+  text: stringType().min(1).max(16384),
+  note: stringType().max(4096).optional(),
+  color: stringType().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  startOffset: numberType().int().nonnegative().optional(),
+  endOffset: numberType().int().nonnegative().optional(),
+  paragraphIndex: numberType().int().nonnegative().optional(),
+  createdAt: stringType().datetime(),
+  updatedAt: stringType().datetime()
+});
+var ArchiveSnapshotSchema = objectType({
+  archivedAt: stringType().datetime(),
+  finalUrl: stringType().url().or(stringType().length(0)).default(""),
+  statusCode: numberType().int().optional(),
+  contentType: stringType().max(256).optional(),
+  title: stringType().max(512).default(""),
+  excerpt: stringType().max(4096).default(""),
+  text: stringType().max(200000).default(""),
+  paragraphs: arrayType(stringType().max(16384)).max(2000).default([]),
+  wordCount: numberType().int().nonnegative().default(0),
+  readingMinutes: numberType().int().nonnegative().default(0)
+});
+var LinkHealthStatusSchema = enumType([
+  "unknown",
+  "ok",
+  "redirect",
+  "broken",
+  "unreachable"
+]);
+var LinkHealthSchema = objectType({
+  status: LinkHealthStatusSchema.default("unknown"),
+  statusCode: numberType().int().optional(),
+  finalUrl: stringType().optional(),
+  checkedAt: stringType().datetime(),
+  error: stringType().max(512).optional(),
+  consecutiveFailures: numberType().int().nonnegative().default(0)
+});
 var BookmarkSchema = objectType({
   id: stringType().min(1),
   url: stringType().url(),
@@ -74177,7 +74226,11 @@ var BookmarkSchema = objectType({
   createdAt: stringType().datetime(),
   updatedAt: stringType().datetime(),
   deletedAt: stringType().datetime().nullable().default(null),
-  versionClock: VectorClockSchema.default({})
+  versionClock: VectorClockSchema.default({}),
+  readerContent: ReaderContentSchema.optional(),
+  highlights: arrayType(HighlightSchema).optional(),
+  archiveSnapshot: ArchiveSnapshotSchema.optional(),
+  linkHealth: LinkHealthSchema.optional()
 });
 var CreateBookmarkInputSchema = BookmarkSchema.omit({
   id: true,
@@ -74195,7 +74248,11 @@ var CreateBookmarkInputSchema = BookmarkSchema.omit({
   isVault: true,
   isArchived: true,
   isFavorite: true,
-  isPinned: true
+  isPinned: true,
+  readerContent: true,
+  highlights: true,
+  archiveSnapshot: true,
+  linkHealth: true
 });
 var UpdateBookmarkInputSchema = CreateBookmarkInputSchema.partial();
 // packages/schemas/src/sync.ts
@@ -74322,6 +74379,15 @@ var AuditEventSchema = objectType({
 var PIN_REGEX = /^\d{7}$/;
 var VaultPinSchema = stringType().regex(PIN_REGEX, "Vault PIN must be exactly 7 numeric digits (0-9)");
 var VaultSyncPassphraseSchema = stringType().min(12, "Sync passphrase must be at least 12 characters long").refine((val) => !/^\d+$/.test(val), "Sync passphrase cannot be purely numeric. Use a passphrase with letters, words, or symbols.");
+var PasskeyUnlockConfigSchema = objectType({
+  credentialId: stringType().min(1),
+  rpId: stringType().min(1).optional(),
+  salt: stringType().min(1),
+  wrappedVaultKey: stringType().min(1),
+  wrappedVaultKeyNonce: stringType().min(1),
+  createdAt: stringType().datetime(),
+  label: stringType().max(64).optional()
+});
 var VaultConfigSchema = objectType({
   isConfigured: booleanType().default(false),
   pinSalt: stringType().default(""),
@@ -74333,7 +74399,20 @@ var VaultConfigSchema = objectType({
   syncPassphraseHash: stringType().optional(),
   encryptedVaultKeyWithPin: stringType().default(""),
   encryptedVaultKeyWithPassphrase: stringType().optional(),
-  autoLockTimeoutMinutes: numberType().int().min(1).max(60).default(5)
+  autoLockTimeoutMinutes: numberType().int().min(1).max(60).default(5),
+  passkeyUnlock: PasskeyUnlockConfigSchema.optional()
+});
+var RecoveryKitSchema = objectType({
+  format: literalType("tessera-vault-recovery-kit"),
+  version: literalType(1),
+  createdAt: stringType().datetime(),
+  kdf: objectType({
+    algorithm: literalType("PBKDF2-SHA256"),
+    iterations: literalType(200000),
+    salt: stringType().min(1)
+  }),
+  ciphertext: stringType().min(1),
+  nonce: stringType().min(1)
 });
 var VaultSetupInputSchema = objectType({
   pin: VaultPinSchema,
@@ -90852,6 +90931,8 @@ function argon2(type, password, salt, opts) {
   return argon2Output(B, p, laneLen, dkLen);
 }
 var argon2id = (password, salt, opts) => argon2(AT.Argon2id, password, salt, opts);
+// packages/core/src/crypto/passkey.ts
+var PASSKEY_INFO = new TextEncoder().encode("tessera-vault-passkey-v1");
 // node_modules/.bun/@noble+hashes@1.8.0/node_modules/@noble/hashes/esm/legacy.js
 var SHA1_IV = /* @__PURE__ */ Uint32Array.from([
   1732584193,
@@ -92216,6 +92297,21 @@ var auditLogsTable = sqliteTable("audit_logs", {
 }, (table) => [
   index("idx_audit_timestamp").on(table.timestamp),
   index("idx_audit_type").on(table.type)
+]);
+// packages/core/src/archive/duplicates.ts
+var TRACKING_QUERY_PARAMS = new Set([
+  "fbclid",
+  "gclid",
+  "gbraid",
+  "wbraid",
+  "msclkid",
+  "mc_cid",
+  "mc_eid",
+  "igshid",
+  "yclid",
+  "_hsenc",
+  "_hsmi",
+  "ref_src"
 ]);
 // server/src/auth/jwt.ts
 import crypto3 from "node:crypto";

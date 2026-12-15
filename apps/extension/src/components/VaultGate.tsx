@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Fingerprint,
   KeyRound,
   Link,
   Lock,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { isValidPin, isValidSyncPassphrase } from '@tessera/core';
 
+import { authenticateVaultPasskey } from '../shared/passkey-unlock.js';
 import { useExtensionStore } from '../shared/useExtensionStore.js';
 
 export interface VaultGateProps {
@@ -29,6 +31,8 @@ export const VaultGate: React.FC<VaultGateProps> = ({
   const setupVault = useExtensionStore((s) => s.setupVault);
   const restoreVaultFromSync = useExtensionStore((s) => s.restoreVaultFromSync);
   const unlockVault = useExtensionStore((s) => s.unlockVault);
+  const unlockVaultWithPasskey = useExtensionStore((s) => s.unlockVaultWithPasskey);
+  const restoreVaultFromRecoveryKit = useExtensionStore((s) => s.restoreVaultFromRecoveryKit);
 
   const isSetupMode = mode === 'setup' || !vaultConfig.isConfigured;
 
@@ -44,7 +48,13 @@ export const VaultGate: React.FC<VaultGateProps> = ({
   const [unlockPin, setUnlockPin] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isPasskeySubmitting, setIsPasskeySubmitting] = useState(false);
   const [isWiped, setIsWiped] = useState(false);
+  const [showRecoveryForm, setShowRecoveryForm] = useState(false);
+  const [recoveryKitText, setRecoveryKitText] = useState('');
+  const [recoveryKitPassphrase, setRecoveryKitPassphrase] = useState('');
+  const [recoveryPin, setRecoveryPin] = useState('');
+  const [recoveryConfirmPin, setRecoveryConfirmPin] = useState('');
 
   const unlockInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -54,6 +64,10 @@ export const VaultGate: React.FC<VaultGateProps> = ({
   const restorePassphraseId = useId();
   const wipeSelectId = useId();
   const autoLockSelectId = useId();
+  const recoveryKitId = useId();
+  const recoveryKitPassphraseId = useId();
+  const recoveryPinId = useId();
+  const recoveryConfirmPinId = useId();
 
   useEffect(() => {
     setErrorMessage(null);
@@ -61,6 +75,11 @@ export const VaultGate: React.FC<VaultGateProps> = ({
     setConfirmPin('');
     setRestorePassphrase('');
     setUnlockPin('');
+    setShowRecoveryForm(false);
+    setRecoveryKitText('');
+    setRecoveryKitPassphrase('');
+    setRecoveryPin('');
+    setRecoveryConfirmPin('');
   }, [isSetupMode, vaultConfig.isConfigured]);
 
   useEffect(() => {
@@ -82,7 +101,7 @@ export const VaultGate: React.FC<VaultGateProps> = ({
 
   const handleUnlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (isSubmitting || isPasskeySubmitting) return;
     setErrorMessage(null);
 
     if (!isValidPin(unlockPin)) {
@@ -102,6 +121,86 @@ export const VaultGate: React.FC<VaultGateProps> = ({
         }
         setErrorMessage(res.error || 'Incorrect PIN.');
         window.setTimeout(() => unlockInputRef.current?.focus(), 50);
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handlePasskeyUnlock = async (): Promise<void> => {
+    if (isSubmitting || isPasskeySubmitting) return;
+    const config = vaultConfig.passkeyUnlock;
+    if (!config) {
+      setErrorMessage('Passkey unlock is not configured on this device.');
+      return;
+    }
+    setErrorMessage(null);
+    setIsPasskeySubmitting(true);
+    try {
+      const auth = await authenticateVaultPasskey(config);
+      if (!auth.success || !auth.prfOutput) {
+        setErrorMessage(auth.error ?? 'Passkey verification failed.');
+        return;
+      }
+      let res;
+      try {
+        res = await unlockVaultWithPasskey(auth.prfOutput);
+      } finally {
+        auth.prfOutput.fill(0);
+      }
+      if (res.success) {
+        onUnlocked?.();
+      } else {
+        if (res.wiped) {
+          setIsWiped(true);
+        }
+        setErrorMessage(res.error ?? 'Passkey verification failed.');
+      }
+    } finally {
+      setIsPasskeySubmitting(false);
+    }
+  };
+
+  const handleRecoverySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmitting || isPasskeySubmitting) return;
+    setErrorMessage(null);
+
+    if (!recoveryKitText.trim()) {
+      setErrorMessage('Paste your Vault Recovery Kit JSON.');
+      return;
+    }
+    if (!recoveryKitPassphrase) {
+      setErrorMessage('Recovery kit passphrase is required.');
+      return;
+    }
+    if (!isValidPin(recoveryPin)) {
+      setErrorMessage('New PIN must be exactly 7 numeric digits (0-9).');
+      return;
+    }
+    if (recoveryPin !== recoveryConfirmPin) {
+      setErrorMessage('PIN confirmation does not match.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const res = await restoreVaultFromRecoveryKit(
+        recoveryKitText.trim(),
+        recoveryKitPassphrase,
+        recoveryPin,
+        vaultConfig.wipeAfterAttempts,
+        vaultConfig.autoLockTimeoutMinutes,
+      );
+      if (res.success) {
+        setRecoveryKitText('');
+        setRecoveryKitPassphrase('');
+        setRecoveryPin('');
+        setRecoveryConfirmPin('');
+        setShowRecoveryForm(false);
+        onUnlocked?.();
+      } else {
+        setErrorMessage(res.error ?? 'Failed to restore vault from recovery kit.');
       }
     } finally {
       setIsSubmitting(false);
@@ -476,11 +575,15 @@ export const VaultGate: React.FC<VaultGateProps> = ({
         </div>
         <h2 style={{ fontSize: '14.5px', fontWeight: 600 }}>Unlock Private Vault</h2>
         <p style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-          Enter your 7-digit PIN &middot; PBKDF2-SHA256 (100k rounds)
+          {showRecoveryForm
+            ? 'Restore your Vault key from a Recovery Kit · Set a new 7-digit PIN'
+            : 'Enter your 7-digit PIN · PBKDF2-SHA256 (100k rounds)'}
         </p>
       </div>
 
-      {remainingAttempts !== null && (remainingAttempts <= 3 || vaultConfig.failedAttempts > 0) && (
+      {remainingAttempts !== null &&
+        !showRecoveryForm &&
+        (remainingAttempts <= 3 || vaultConfig.failedAttempts > 0) && (
         <div role="status" className="tessera-alert tessera-alert-danger" style={{ justifyContent: 'center' }}>
           <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: '1px' }} />
           <span>
@@ -489,81 +592,226 @@ export const VaultGate: React.FC<VaultGateProps> = ({
         </div>
       )}
 
-      <form onSubmit={handleUnlockSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        <div>
-          <label htmlFor={unlockPinId} className="tessera-label">
-            7-Digit Vault PIN
-          </label>
-          <input
-            ref={unlockInputRef}
-            id={unlockPinId}
-            type="password"
-            inputMode="numeric"
-            maxLength={7}
-            required
-            autoComplete="off"
-            value={unlockPin}
-            onChange={(e) => setUnlockPin(e.target.value.replace(/\D/g, '').slice(0, 7))}
-            placeholder="•••••••"
-            className="tessera-input"
-            style={{
-              fontSize: '20px',
-              fontWeight: 700,
-              fontFamily: 'var(--font-mono)',
-              letterSpacing: '6px',
-              textAlign: 'center',
-              padding: '10px 12px',
-            }}
-          />
+      {errorMessage && (
+        <div role="alert" className="tessera-alert tessera-alert-danger">
+          <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: '1px' }} />
+          <span>{errorMessage}</span>
         </div>
+      )}
 
-        {errorMessage && (
-          <div role="alert" className="tessera-alert tessera-alert-danger">
-            <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: '1px' }} />
-            <span>{errorMessage}</span>
+      {showRecoveryForm ? (
+        <form onSubmit={handleRecoverySubmit} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div>
+            <label htmlFor={recoveryKitId} className="tessera-label">
+              Vault Recovery Kit JSON
+            </label>
+            <textarea
+              id={recoveryKitId}
+              className="tessera-textarea"
+              rows={4}
+              required
+              autoComplete="off"
+              spellCheck={false}
+              value={recoveryKitText}
+              onChange={(e) => setRecoveryKitText(e.target.value)}
+              placeholder="Paste the recovery kit contents here"
+              style={{ fontFamily: 'var(--font-mono)', fontSize: '10.5px' }}
+            />
           </div>
-        )}
 
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            fontSize: '11px',
-            color: 'var(--text-muted)',
-            padding: '2px 0',
-          }}
-        >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-            <Clock size={11} />
-            <span>Auto-locks after {vaultConfig.autoLockTimeoutMinutes} min</span>
-          </span>
-          <span>{vaultConfig.isSyncEnabled ? 'Cloud Sync Active' : 'Local-Only Vault'}</span>
-        </div>
+          <div>
+            <label htmlFor={recoveryKitPassphraseId} className="tessera-label">
+              Recovery Passphrase *
+            </label>
+            <input
+              id={recoveryKitPassphraseId}
+              type="password"
+              required
+              autoComplete="off"
+              value={recoveryKitPassphrase}
+              onChange={(e) => setRecoveryKitPassphrase(e.target.value)}
+              placeholder="Passphrase used when creating the kit"
+              className="tessera-input"
+            />
+          </div>
 
-        <div style={{ display: 'flex', gap: '8px' }}>
-          {onCancel && (
+          <div className="tessera-grid-2">
+            <div>
+              <label htmlFor={recoveryPinId} className="tessera-label">
+                New 7-Digit PIN *
+              </label>
+              <input
+                id={recoveryPinId}
+                type="password"
+                inputMode="numeric"
+                maxLength={7}
+                required
+                autoComplete="off"
+                value={recoveryPin}
+                onChange={(e) => setRecoveryPin(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                placeholder="•••••••"
+                className="tessera-input"
+                style={{ fontFamily: 'var(--font-mono)', letterSpacing: '3px', textAlign: 'center' }}
+              />
+            </div>
+            <div>
+              <label htmlFor={recoveryConfirmPinId} className="tessera-label">
+                Confirm New PIN *
+              </label>
+              <input
+                id={recoveryConfirmPinId}
+                type="password"
+                inputMode="numeric"
+                maxLength={7}
+                required
+                autoComplete="off"
+                value={recoveryConfirmPin}
+                onChange={(e) =>
+                  setRecoveryConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 7))
+                }
+                placeholder="•••••••"
+                className="tessera-input"
+                style={{ fontFamily: 'var(--font-mono)', letterSpacing: '3px', textAlign: 'center' }}
+              />
+            </div>
+          </div>
+
+          <p style={{ fontSize: '10.5px', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+            Restoring re-wraps your existing Vault key with the new PIN. The kit contains only
+            ciphertext; it never reveals your Vault key or passphrase.
+          </p>
+
+          <div style={{ display: 'flex', gap: '8px' }}>
             <button
               type="button"
               disabled={isSubmitting}
-              onClick={onCancel}
+              onClick={() => {
+                setShowRecoveryForm(false);
+                setErrorMessage(null);
+              }}
               className="tessera-btn tessera-btn-secondary"
               style={{ flex: 1 }}
             >
-              Cancel
+              Back to PIN
+            </button>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="tessera-btn tessera-btn-primary"
+              style={{ flex: 2, padding: '9px 14px' }}
+            >
+              {isSubmitting ? (
+                <RefreshCw size={13} className="animate-spin" />
+              ) : (
+                <KeyRound size={13} />
+              )}
+              <span>{isSubmitting ? 'Restoring...' : 'Restore & Unlock Vault'}</span>
+            </button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <form onSubmit={handleUnlockSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div>
+              <label htmlFor={unlockPinId} className="tessera-label">
+                7-Digit Vault PIN
+              </label>
+              <input
+                ref={unlockInputRef}
+                id={unlockPinId}
+                type="password"
+                inputMode="numeric"
+                maxLength={7}
+                required
+                autoComplete="off"
+                value={unlockPin}
+                onChange={(e) => setUnlockPin(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                placeholder="•••••••"
+                className="tessera-input"
+                style={{
+                  fontSize: '20px',
+                  fontWeight: 700,
+                  fontFamily: 'var(--font-mono)',
+                  letterSpacing: '6px',
+                  textAlign: 'center',
+                  padding: '10px 12px',
+                }}
+              />
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '11px',
+                color: 'var(--text-muted)',
+                padding: '2px 0',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                <Clock size={11} />
+                <span>Auto-locks after {vaultConfig.autoLockTimeoutMinutes} min</span>
+              </span>
+              <span>{vaultConfig.isSyncEnabled ? 'Cloud Sync Active' : 'Local-Only Vault'}</span>
+            </div>
+
+            <div style={{ display: 'flex', gap: '8px' }}>
+              {onCancel && (
+                <button
+                  type="button"
+                  disabled={isSubmitting || isPasskeySubmitting}
+                  onClick={onCancel}
+                  className="tessera-btn tessera-btn-secondary"
+                  style={{ flex: 1 }}
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={isSubmitting || isPasskeySubmitting || unlockPin.length !== 7}
+                className="tessera-btn tessera-btn-primary"
+                style={{ flex: 2, padding: '9px 14px' }}
+              >
+                {isSubmitting ? <RefreshCw size={13} className="animate-spin" /> : <Lock size={13} />}
+                <span>{isSubmitting ? 'Unlocking...' : 'Unlock Vault'}</span>
+              </button>
+            </div>
+          </form>
+
+          {vaultConfig.passkeyUnlock && (
+            <button
+              type="button"
+              disabled={isSubmitting || isPasskeySubmitting}
+              onClick={() => void handlePasskeyUnlock()}
+              className="tessera-btn tessera-btn-secondary"
+              style={{ width: '100%', padding: '9px 14px' }}
+            >
+              {isPasskeySubmitting ? (
+                <RefreshCw size={13} className="animate-spin" />
+              ) : (
+                <Fingerprint size={14} />
+              )}
+              <span>{isPasskeySubmitting ? 'Verifying passkey...' : 'Unlock with Passkey'}</span>
             </button>
           )}
+
           <button
-            type="submit"
-            disabled={isSubmitting || unlockPin.length !== 7}
-            className="tessera-btn tessera-btn-primary"
-            style={{ flex: 2, padding: '9px 14px' }}
+            type="button"
+            disabled={isSubmitting || isPasskeySubmitting}
+            onClick={() => {
+              setShowRecoveryForm(true);
+              setErrorMessage(null);
+            }}
+            className="tessera-btn tessera-btn-ghost tessera-btn-compact"
+            style={{ alignSelf: 'center' }}
           >
-            {isSubmitting ? <RefreshCw size={13} className="animate-spin" /> : <Lock size={13} />}
-            <span>{isSubmitting ? 'Unlocking...' : 'Unlock Vault'}</span>
+            <KeyRound size={12} />
+            <span>Use a Recovery Kit</span>
           </button>
-        </div>
-      </form>
+        </>
+      )}
     </div>
   );
 };

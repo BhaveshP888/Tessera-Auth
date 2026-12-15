@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Archive,
   Bookmark as BookmarkIcon,
+  Copy,
   FolderPlus,
   Loader2,
   Lock,
@@ -10,19 +11,23 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Star,
   Unlock,
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { fuzzyRankItems } from '@tessera/core';
+import { findDuplicateGroups, searchBookmarksWithContent } from '@tessera/core';
 import type { Bookmark, Collection } from '@tessera/schemas';
 
 import { AccountMenu } from '../components/AccountMenu.js';
 import { AuthPanel } from '../components/AuthPanel.js';
 import { BookmarkCard } from '../components/BookmarkCard.js';
 import { BookmarkForm } from '../components/BookmarkForm.js';
+import { DuplicateMergePanel } from '../components/DuplicateMergePanel.js';
+import { ReaderPanel } from '../components/ReaderPanel.js';
 import { VaultGate } from '../components/VaultGate.js';
+import { VaultSecurityPanel } from '../components/VaultSecurityPanel.js';
 import { parseRuntimeMessage } from '../shared/bridge-protocol.js';
 import { validateHttpUrl } from '../shared/url-match.js';
 import { initExtensionStore, useExtensionStore } from '../shared/useExtensionStore.js';
@@ -68,6 +73,7 @@ export const SidePanelApp: React.FC = () => {
   const toggleArchive = useExtensionStore((s) => s.toggleArchive);
   const deleteBookmark = useExtensionStore((s) => s.deleteBookmark);
   const addCollection = useExtensionStore((s) => s.addCollection);
+  const mergeDuplicateBookmarks = useExtensionStore((s) => s.mergeDuplicateBookmarks);
   const lockVault = useExtensionStore((s) => s.lockVault);
 
   const [activeSection, setActiveSection] = useState<LibrarySection>('all');
@@ -80,6 +86,9 @@ export const SidePanelApp: React.FC = () => {
   const [newCollectionName, setNewCollectionName] = useState('');
   const [collectionError, setCollectionError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [readerBookmarkId, setReaderBookmarkId] = useState<string | null>(null);
+  const [showDuplicates, setShowDuplicates] = useState(false);
+  const [showVaultSecurity, setShowVaultSecurity] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -140,13 +149,25 @@ export const SidePanelApp: React.FC = () => {
       setNewCollectionName('');
       setCollectionError(null);
       setActionError(null);
+      setReaderBookmarkId(null);
+      setShowDuplicates(false);
+      setShowVaultSecurity(false);
       return;
     }
 
     if (!isVaultUnlocked && (drawer?.editingBookmark?.isVault || activeSection === 'vault')) {
       setDrawer(null);
     }
-  }, [activeSection, drawer, isAuthenticated, isVaultUnlocked]);
+    if (!isVaultUnlocked || activeSection !== 'vault') {
+      setShowVaultSecurity(false);
+    }
+    if (readerBookmarkId) {
+      const readerTarget = bookmarks.find((item) => item.id === readerBookmarkId);
+      if (!readerTarget || (readerTarget.isVault && !isVaultUnlocked)) {
+        setReaderBookmarkId(null);
+      }
+    }
+  }, [activeSection, bookmarks, drawer, isAuthenticated, isVaultUnlocked, readerBookmarkId]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -172,6 +193,12 @@ export const SidePanelApp: React.FC = () => {
           setShowNewCollectionForm(false);
           setNewCollectionName('');
           setCollectionError(null);
+        } else if (readerBookmarkId) {
+          setReaderBookmarkId(null);
+        } else if (showVaultSecurity) {
+          setShowVaultSecurity(false);
+        } else if (showDuplicates) {
+          setShowDuplicates(false);
         } else if (searchQuery) {
           setSearchQuery('');
         }
@@ -180,7 +207,15 @@ export const SidePanelApp: React.FC = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [drawer, searchQuery, showAccountMenu, showNewCollectionForm]);
+  }, [
+    drawer,
+    readerBookmarkId,
+    searchQuery,
+    showAccountMenu,
+    showDuplicates,
+    showNewCollectionForm,
+    showVaultSecurity,
+  ]);
 
   const collectionById = useMemo(() => {
     const map = new Map<string, Collection>();
@@ -204,7 +239,7 @@ export const SidePanelApp: React.FC = () => {
     return Array.from(tagSet).sort((a, b) => a.localeCompare(b));
   }, [bookmarks, isVaultUnlocked, tags]);
 
-  const visibleBookmarks = useMemo(() => {
+  const visibleMatches = useMemo(() => {
     if (activeSection === 'vault' && !isVaultUnlocked) {
       return [];
     }
@@ -241,21 +276,23 @@ export const SidePanelApp: React.FC = () => {
 
     const trimmedQuery = searchQuery.trim();
     if (!trimmedQuery) {
-      return [...facetFiltered].sort((a, b) => {
-        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-      });
+      return [...facetFiltered]
+        .sort((a, b) => {
+          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+          return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+        })
+        .map((bookmark) => ({
+          bookmark,
+          snippet: null as string | null,
+          matchedIn: [] as string[],
+        }));
     }
 
-    return fuzzyRankItems(facetFiltered, trimmedQuery, (item) =>
-      [
-        item.title,
-        item.url,
-        item.description ?? '',
-        item.tags.join(' '),
-        item.notes ?? '',
-      ].join(' '),
-    ).map((match) => match.item);
+    return searchBookmarksWithContent(facetFiltered, trimmedQuery).map((match) => ({
+      bookmark: match.bookmark,
+      snippet: match.snippet,
+      matchedIn: match.matchedIn,
+    }));
   }, [
     activeSection,
     bookmarks,
@@ -264,6 +301,19 @@ export const SidePanelApp: React.FC = () => {
     selectedCollectionId,
     selectedTag,
   ]);
+
+  const duplicateGroups = useMemo(
+    () => findDuplicateGroups(bookmarks, { isVaultUnlocked }),
+    [bookmarks, isVaultUnlocked],
+  );
+
+  const readerBookmark = useMemo(() => {
+    if (!readerBookmarkId) return null;
+    const target = bookmarks.find((bookmark) => bookmark.id === readerBookmarkId) ?? null;
+    if (!target) return null;
+    if (target.isVault && !isVaultUnlocked) return null;
+    return target;
+  }, [bookmarks, isVaultUnlocked, readerBookmarkId]);
 
   const handleOpenBookmark = useCallback((rawUrl: string): void => {
     const safeUrl = validateHttpUrl(rawUrl);
@@ -368,6 +418,21 @@ export const SidePanelApp: React.FC = () => {
       }
     },
     [deleteBookmark],
+  );
+
+  const handleMergeDuplicates = useCallback(
+    async (
+      primaryId: string,
+      duplicateIds: string[],
+    ): Promise<{ success: boolean; error?: string }> => {
+      const res = await mergeDuplicateBookmarks(primaryId, duplicateIds);
+      if (!res.success) {
+        return { success: false, error: res.error ?? 'Failed to merge duplicate bookmarks.' };
+      }
+      setActionError(null);
+      return { success: true };
+    },
+    [mergeDuplicateBookmarks],
   );
 
   if (!isInitialized) {
@@ -497,14 +562,30 @@ export const SidePanelApp: React.FC = () => {
         })}
 
         {activeSection === 'vault' && isVaultUnlocked && (
-          <button
-            type="button"
-            className="tessera-btn tessera-btn-secondary tessera-btn-compact tessera-sidepanel-lock-btn"
-            onClick={() => void lockVault()}
-          >
-            <Lock size={12} />
-            <span>Lock</span>
-          </button>
+          <>
+            <button
+              type="button"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact tessera-sidepanel-lock-btn"
+              aria-expanded={showVaultSecurity}
+              onClick={() => setShowVaultSecurity((prev) => !prev)}
+              title="Passkey unlock and recovery kit"
+            >
+              <ShieldCheck size={12} />
+              <span>Security</span>
+            </button>
+            <button
+              type="button"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact tessera-sidepanel-lock-btn"
+              onClick={() => {
+                setShowVaultSecurity(false);
+                setReaderBookmarkId(null);
+                void lockVault();
+              }}
+            >
+              <Lock size={12} />
+              <span>Lock</span>
+            </button>
+          </>
         )}
       </nav>
 
@@ -535,6 +616,20 @@ export const SidePanelApp: React.FC = () => {
             >
               <FolderPlus size={13} />
               <span>+ Collection</span>
+            </button>
+
+            <button
+              type="button"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact"
+              aria-expanded={showDuplicates}
+              onClick={() => setShowDuplicates((prev) => !prev)}
+              title="Find and merge duplicate bookmarks"
+            >
+              <Copy size={13} />
+              <span>
+                Duplicates
+                {duplicateGroups.length > 0 ? ` (${duplicateGroups.length})` : ''}
+              </span>
             </button>
 
             {hasActiveFilters && (
@@ -620,6 +715,30 @@ export const SidePanelApp: React.FC = () => {
         </div>
       )}
 
+      {activeSection === 'vault' && isVaultUnlocked && showVaultSecurity && (
+        <VaultSecurityPanel onClose={() => setShowVaultSecurity(false)} />
+      )}
+
+      {showDuplicates && !isVaultLockedView && (
+        <section className="tessera-sidepanel-drawer" aria-label="Duplicate bookmarks">
+          <DuplicateMergePanel
+            groups={duplicateGroups}
+            onMerge={handleMergeDuplicates}
+            onClose={() => setShowDuplicates(false)}
+          />
+        </section>
+      )}
+
+      {readerBookmark && (
+        <section
+          className="tessera-sidepanel-drawer"
+          style={{ padding: 0 }}
+          aria-label="Reader mode"
+        >
+          <ReaderPanel bookmark={readerBookmark} onClose={() => setReaderBookmarkId(null)} />
+        </section>
+      )}
+
       {canRenderDrawer && (
         <section
           className="tessera-sidepanel-drawer"
@@ -654,12 +773,12 @@ export const SidePanelApp: React.FC = () => {
       <section className="tessera-sidepanel-content" aria-label="Bookmark list">
         {isVaultLockedView ? (
           <VaultGate />
-        ) : isLoading && visibleBookmarks.length === 0 ? (
+        ) : isLoading && visibleMatches.length === 0 ? (
           <div className="tessera-sidepanel-empty">
             <Loader2 className="animate-spin" size={22} aria-hidden="true" />
             <p className="tessera-sidepanel-muted">Loading bookmarks...</p>
           </div>
-        ) : visibleBookmarks.length === 0 ? (
+        ) : visibleMatches.length === 0 ? (
           <div className="tessera-sidepanel-empty">
             <BookmarkIcon size={24} aria-hidden="true" />
             <p className="tessera-sidepanel-muted">
@@ -672,7 +791,7 @@ export const SidePanelApp: React.FC = () => {
           </div>
         ) : (
           <div className="tessera-sidepanel-list">
-            {visibleBookmarks.map((bookmark) => (
+            {visibleMatches.map(({ bookmark, snippet, matchedIn }) => (
               <BookmarkCard
                 key={bookmark.id}
                 bookmark={bookmark}
@@ -682,6 +801,7 @@ export const SidePanelApp: React.FC = () => {
                     : null
                 }
                 onOpen={handleOpenBookmark}
+                onOpenReader={(id) => setReaderBookmarkId(id)}
                 onToggleFavorite={(id) => void handleToggleFavorite(id)}
                 onTogglePin={(id) => void handleTogglePin(id)}
                 onToggleArchive={(id) => void handleToggleArchive(id)}
@@ -693,6 +813,8 @@ export const SidePanelApp: React.FC = () => {
                 }
                 onDelete={(id) => void handleDeleteBookmark(id)}
                 onSelectTag={(tag) => setSelectedTag((prev) => (prev === tag ? '' : tag))}
+                searchSnippet={snippet}
+                searchMatchedIn={matchedIn}
               />
             ))}
           </div>

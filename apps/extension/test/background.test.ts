@@ -10,15 +10,18 @@ import type { Bookmark, SyncDelta } from '@tessera/schemas';
 import {
   BADGE_RESET_ALARM,
   PERIODIC_SYNC_ALARM,
+  SAVE_ALL_TABS_COMMAND,
   SAVE_PAGE_MENU_ID,
   SAVE_SELECTION_MENU_ID,
   STORAGE_PREFIX,
   VAULT_AUTOLOCK_ALARM,
   evaluateTabSavedBadge,
   handleAlarm,
+  handleCommand,
   handleContextMenuClick,
   handleRuntimeMessage,
   openSidePanelPreservingGesture,
+  saveAllOpenTabs,
   setupInstalledState,
 } from '../src/background.js';
 import { ALLOWED_BRIDGE_ORIGIN_PATTERNS } from '../src/shared/bridge-protocol.js';
@@ -131,7 +134,13 @@ function installMockChrome(options: MockChromeOptions = {}) {
   const contextMenusCreated: Array<Record<string, unknown>> = [];
   const badgeHistory: Array<{ tabId?: number; text?: string; color?: string }> = [];
   const tabMessages: Array<{ tabId: number; message: unknown }> = [];
-  const tabQueryCalls: Array<{ active?: boolean; lastFocusedWindow?: boolean; url?: string[] }> = [];
+  const tabQueryCalls: Array<{
+    active?: boolean;
+    lastFocusedWindow?: boolean;
+    currentWindow?: boolean;
+    windowId?: number;
+    url?: string[];
+  }> = [];
   const runtimeMessages: unknown[] = [];
   const sidePanelOpens: Array<{ windowId?: number }> = [];
   const createdTabs: Array<{ url?: string }> = [];
@@ -183,10 +192,20 @@ function installMockChrome(options: MockChromeOptions = {}) {
         }
         return found;
       },
-      async query(queryInfo: { active?: boolean; lastFocusedWindow?: boolean; url?: string[] }) {
+      async query(queryInfo: {
+        active?: boolean;
+        lastFocusedWindow?: boolean;
+        currentWindow?: boolean;
+        windowId?: number;
+        url?: string[];
+      }) {
         tabQueryCalls.push(queryInfo);
+        const scopedTabs =
+          typeof queryInfo.windowId === 'number'
+            ? tabs.filter((t) => t.windowId === queryInfo.windowId)
+            : tabs;
         if (queryInfo.active) {
-          return tabs.filter((t) => t.active);
+          return scopedTabs.filter((t) => t.active);
         }
         if (Array.isArray(queryInfo.url)) {
           const patterns = queryInfo.url;
@@ -195,13 +214,13 @@ function installMockChrome(options: MockChromeOptions = {}) {
               throw new Error(`Invalid Chrome URL match pattern: ${pattern}`);
             }
           }
-          return tabs.filter(
+          return scopedTabs.filter(
             (t) =>
               typeof t.url === 'string' &&
               patterns.some((pattern) => matchesChromeUrlPattern(pattern, t.url!)),
           );
         }
-        return tabs;
+        return scopedTabs;
       },
       async sendMessage(tabId: number, message: unknown) {
         tabMessages.push({ tabId, message });
@@ -274,6 +293,155 @@ describe('background MV3 service worker', () => {
       name: PERIODIC_SYNC_ALARM,
       periodInMinutes: 5,
     });
+  });
+
+  it('saveAllOpenTabs saves unique eligible tabs, skips internal/duplicate/already-saved tabs, and syncs once', async () => {
+    const env = installMockChrome({
+      localInitial: {
+        [EXTENSION_SERVER_URL_KEY]: 'https://tesserabm.vercel.app',
+        [`${STORAGE_PREFIX}authToken`]: 'jwt-valid',
+        [`${STORAGE_PREFIX}authUser`]: JSON.stringify({
+          id: 'u-1',
+          email: 'user@example.com',
+          totpEnabled: false,
+        }),
+        [`${STORAGE_PREFIX}bookmarks`]: JSON.stringify([
+          {
+            id: 'existing-1',
+            url: 'https://already.example/saved',
+            title: 'Already Saved',
+            description: '',
+            notes: '',
+            faviconUrl: 'https://already.example/favicon.ico',
+            previewImageUrl: '',
+            tags: [],
+            collectionId: null,
+            isVault: false,
+            isArchived: false,
+            isFavorite: false,
+            isPinned: false,
+            createdAt: '2026-12-15T00:00:00.000Z',
+            updatedAt: '2026-12-15T00:00:00.000Z',
+            deletedAt: null,
+            versionClock: {},
+          },
+        ]),
+      },
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/auth/me')) {
+        return jsonResponse({ user: { id: 'u-1', email: 'user@example.com', totpEnabled: false } });
+      }
+      if (url.endsWith('/api/sync/push')) {
+        return jsonResponse({ success: true });
+      }
+      if (url.endsWith('/api/sync/pull')) {
+        return jsonResponse({ success: true, deltas: [], nextCursor: 1 });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const result = await saveAllOpenTabs([
+      { id: 1, url: 'https://one.example/page', title: 'One' },
+      { id: 2, url: 'https://one.example/page/', title: 'One duplicate' },
+      { id: 3, url: 'chrome://settings', title: 'Settings' },
+      { id: 4, url: 'https://already.example/saved', title: 'Already saved' },
+      { id: 5, url: 'https://two.example/docs', title: '  ' },
+      { id: 6, url: 'javascript:alert(1)', title: 'Bad' },
+    ]);
+
+    expect(result).toEqual({ saved: 2, skipped: 4 });
+    const saved = JSON.parse(
+      String(env.local.data.get(`${STORAGE_PREFIX}bookmarks`)),
+    ) as Bookmark[];
+    expect(saved).toHaveLength(3);
+    const urls = saved.map((bookmark) => bookmark.url);
+    expect(urls).toContain('https://one.example/page');
+    expect(urls).toContain('https://two.example/docs');
+    expect(urls.filter((url) => url === 'https://one.example/page')).toHaveLength(1);
+    expect(saved.find((b) => b.url === 'https://two.example/docs')?.title).toBe(
+      'https://two.example/docs',
+    );
+    expect(saved.filter((b) => b.tags.includes('quick-save'))).toHaveLength(2);
+    expect(env.badgeHistory).toContainEqual({ text: 'SAVED' });
+    expect(env.alarms.get(BADGE_RESET_ALARM)).toEqual({
+      name: BADGE_RESET_ALARM,
+      delayInMinutes: 0.05,
+    });
+  });
+
+  it('saveAllOpenTabs stores a pending clip and AUTH badge when signed out without writing bookmarks', async () => {
+    const env = installMockChrome();
+    const result = await saveAllOpenTabs([
+      { id: 1, url: 'https://first.example/page', title: 'First' },
+      { id: 2, url: 'https://second.example/page', title: 'Second' },
+    ]);
+
+    expect(result).toEqual({ saved: 0, skipped: 2, authRequired: true });
+    expect(env.session.data.get(PENDING_CLIP_STORAGE_KEY)).toEqual({
+      url: 'https://first.example/page',
+      title: 'First',
+      notes: '',
+    });
+    expect(env.local.data.get(`${STORAGE_PREFIX}bookmarks`)).toBeUndefined();
+    expect(env.badgeHistory).toContainEqual({ text: 'AUTH' });
+    expect(env.getPopupOpened()).toBe(1);
+  });
+
+  it('save-all-tabs command and runtime message query the right window and save all eligible tabs', async () => {
+    const env = installMockChrome({
+      localInitial: {
+        [EXTENSION_SERVER_URL_KEY]: 'https://tesserabm.vercel.app',
+        [`${STORAGE_PREFIX}authToken`]: 'jwt-valid',
+        [`${STORAGE_PREFIX}authUser`]: JSON.stringify({
+          id: 'u-1',
+          email: 'user@example.com',
+          totpEnabled: false,
+        }),
+      },
+      tabs: [
+        { id: 1, url: 'https://win7-a.example/', title: 'Win7 A', windowId: 7 },
+        { id: 2, url: 'https://win7-b.example/', title: 'Win7 B', windowId: 7 },
+        { id: 3, url: 'https://win8-a.example/', title: 'Win8 A', windowId: 8 },
+      ],
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/auth/me')) {
+        return jsonResponse({ user: { id: 'u-1', email: 'user@example.com', totpEnabled: false } });
+      }
+      if (url.endsWith('/api/sync/push')) {
+        return jsonResponse({ success: true });
+      }
+      if (url.endsWith('/api/sync/pull')) {
+        return jsonResponse({ success: true, deltas: [], nextCursor: 1 });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    await handleCommand(SAVE_ALL_TABS_COMMAND);
+    expect(env.tabQueryCalls).toContainEqual({ currentWindow: true });
+    let saved = JSON.parse(
+      String(env.local.data.get(`${STORAGE_PREFIX}bookmarks`)),
+    ) as Bookmark[];
+    expect(saved.map((b) => b.url).sort()).toEqual([
+      'https://win7-a.example',
+      'https://win7-b.example',
+      'https://win8-a.example',
+    ]);
+
+    env.local.data.set(`${STORAGE_PREFIX}bookmarks`, JSON.stringify([]));
+    env.tabQueryCalls.length = 0;
+    await handleRuntimeMessage(
+      { type: 'TESSERA_SAVE_ALL_TABS' },
+      { id: 'tessera-ext-id', tab: { id: 1, windowId: 8 } as chrome.tabs.Tab },
+    );
+    expect(env.tabQueryCalls).toContainEqual({ windowId: 8 });
+    saved = JSON.parse(String(env.local.data.get(`${STORAGE_PREFIX}bookmarks`))) as Bookmark[];
+    expect(saved.map((b) => b.url)).toEqual(['https://win8-a.example']);
   });
 
   it('context menu stores pending clip and sets AUTH badge when signed out', async () => {

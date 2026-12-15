@@ -22,6 +22,22 @@ export const VaultSyncPassphraseSchema = z
   );
 
 /**
+ * Local passkey-unlock envelope. The vault master key is wrapped with a key
+ * derived from the authenticator's WebAuthn PRF output; no plaintext secret is
+ * stored on disk.
+ */
+export const PasskeyUnlockConfigSchema = z.object({
+  credentialId: z.string().min(1),
+  rpId: z.string().min(1).optional(),
+  salt: z.string().min(1),
+  wrappedVaultKey: z.string().min(1),
+  wrappedVaultKeyNonce: z.string().min(1),
+  createdAt: z.string().datetime(),
+  label: z.string().max(64).optional(),
+});
+export type PasskeyUnlockConfig = z.infer<typeof PasskeyUnlockConfigSchema>;
+
+/**
  * Vault configuration state.
  */
 export const VaultConfigSchema = z.object({
@@ -36,8 +52,27 @@ export const VaultConfigSchema = z.object({
   encryptedVaultKeyWithPin: z.string().default(''),
   encryptedVaultKeyWithPassphrase: z.string().optional(),
   autoLockTimeoutMinutes: z.number().int().min(1).max(60).default(5),
+  passkeyUnlock: PasskeyUnlockConfigSchema.optional(),
 });
 export type VaultConfig = z.infer<typeof VaultConfigSchema>;
+
+/**
+ * Portable, passphrase-encrypted Vault Recovery Kit envelope.
+ * Contains only ciphertext; plaintext vault secrets never appear in the kit.
+ */
+export const RecoveryKitSchema = z.object({
+  format: z.literal('tessera-vault-recovery-kit'),
+  version: z.literal(1),
+  createdAt: z.string().datetime(),
+  kdf: z.object({
+    algorithm: z.literal('PBKDF2-SHA256'),
+    iterations: z.literal(200_000),
+    salt: z.string().min(1),
+  }),
+  ciphertext: z.string().min(1),
+  nonce: z.string().min(1),
+});
+export type RecoveryKit = z.infer<typeof RecoveryKitSchema>;
 
 /**
  * Payload for initial Vault setup or changing PIN.

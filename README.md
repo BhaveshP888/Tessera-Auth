@@ -5,7 +5,7 @@
   *Local-first, Zero-Knowledge End-to-End Encrypted Bookmark Manager*
 
   [![CI](https://img.shields.io/github/actions/workflow/status/BhaveshP888/Tessera-Auth/ci.yml?style=flat-square&label=CI)](https://github.com/BhaveshP888/Tessera-Auth/actions)
-  [![Tests](https://img.shields.io/badge/Tests-55%20passed-16a34a?style=flat-square)](https://github.com/BhaveshP888/Tessera-Auth)
+  [![Tests](https://img.shields.io/badge/Tests-161%20passed-16a34a?style=flat-square)](https://github.com/BhaveshP888/Tessera-Auth)
   [![Typecheck](https://img.shields.io/badge/TypeScript-Strict%20(12%2F12)-3178c6?style=flat-square)](https://www.typescriptlang.org/)
   [![Runtime](https://img.shields.io/badge/Bun-%3E=1.2-fbf0df?logo=bun&logoColor=black&style=flat-square)](https://bun.sh)
   [![Privacy](https://img.shields.io/badge/Zero--AI%20%26%20E2EE-rose?style=flat-square)](https://tessera-auth.vercel.app/)
@@ -27,14 +27,17 @@ Tessera is an offline-capable, local-first bookmark manager engineered for speed
 
 - **Local-First & Offline Resilience:** Operates with sub-millisecond local state via memory and storage adapters. Syncs seamlessly in the background when connectivity returns.
 - **Hardware-Accelerated Zero-Knowledge Crypto:** Derives client authentication and encryption keys via `PBKDF2-SHA256` (600,000 rounds) and `HKDF-SHA256` using the native browser Web Cryptography API (`crypto.subtle`) for instant sub-100ms unlocks.
-- **Isolated Private Vault:** Extra-sensitive bookmarks stay sealed behind a dedicated 7-digit numeric PIN, encrypted at rest with an isolated Vault Master Key, auto-lock timers, and automatic local wipe protection after configured failed attempts.
-- **Deterministic Instant Search (Zero AI):** As-you-type in-memory fuzzy ranking with prefix, substring, subsequence, and Sørensen–Dice character trigram matching across bookmark titles, URLs, descriptions, notes, and tags. No embeddings, no vector databases, and zero external API calls.
+- **Isolated Private Vault:** Extra-sensitive bookmarks stay sealed behind a dedicated 7-digit numeric PIN, encrypted at rest with an isolated Vault Master Key, auto-lock timers, and automatic local wipe protection after configured failed attempts. Optional passkey unlock wraps the Vault key with a local WebAuthn PRF secret on supported authenticators, and a passphrase-encrypted Recovery Kit can restore access with a new PIN (the kit stores only ciphertext).
+- **Deterministic Instant Search (Zero AI):** As-you-type in-memory fuzzy ranking with prefix, substring, subsequence, and Sørensen–Dice character trigram matching across bookmark titles, URLs, descriptions, notes, and tags, saved reader content, highlights, and archive snapshots, with local match snippets. No embeddings, no vector databases, and zero external API calls.
+- **Reader Mode, Highlights & Offline Archives:** Capture readable page text on demand directly from the page's own origin on your device, search saved passages in-reader, keep highlights with notes, and save an offline-readable archive snapshot for link-rot resilience. Page content is fetched directly from the site with credentials and referrers omitted, stored locally with the bookmark, and never sent through a Tessera reader proxy.
+- **Local Link Health & Duplicate Merge:** Check links directly from your device without a proxy, track broken/unreachable/redirect status, and review duplicate groups to merge supporting fields into a chosen primary record. Duplicates are soft-deleted to Trash, and Vault and library records never merge across boundaries.
+- **Save All Open Tabs:** Save all eligible tabs in the current window from the extension shortcut or side panel, with URL normalization, duplicate skipping, and quick-save tags.
 - **Conflict-Free Multi-Device Sync:** Vector clocks and field-level Last-Write-Wins (LWW) delta reconciliation with persistent tombstones to prevent resurrection of deleted entities across devices.
 - **Nested Collections, Trash & Bulk Actions:** Unlimited-folder collection trees with cycle-safe reparenting, soft-delete Trash with one-click Undo/restore/purge, multi-select bulk actions, and persistent sorting (newest, oldest, updated, title, domain).
 - **Universal Importer & Faithful Exporter:** Import Chrome/Firefox/Safari/Edge/Arc Netscape HTML, Raindrop.io CSV, and Pocket HTML/CSV exports with nested folder reconstruction, tag migration, duplicate skipping, and date preservation. Export back to faithful nested Netscape HTML.
 - **Installable PWA + Share Target:** Web app manifest, offline app-shell service worker, app shortcuts, and Web Share Target support so links shared from mobile or desktop open straight into the Add Bookmark flow.
 - **Scale-Ready Storage & Rendering:** IndexedDB-backed storage adapter with automatic migration from legacy localStorage, plus windowed/windowing-friendly bookmark rendering and lazy app-shell code splitting.
-- **Local-Only Bookmark Enrichment:** Autofill derives a fallback title and the bookmarked site's own `/favicon.ico` on-device from the URL—no server-side metadata proxy, page scraping, third-party favicon services, or remote font CDNs.
+- **Local-Only Bookmark Enrichment:** Autofill derives a fallback title and the bookmarked site's own `/favicon.ico` on-device from the URL—no server-side metadata proxy, automatic page scraping, third-party favicon services, or remote font CDNs. Optional reader/archive capture only fetches page text when you explicitly request it.
 - **Sandboxed Capability-Gated Extensions:** Extensible architecture where plugins communicate over typed RPC with granular permission boundaries (`bookmarks.read`, `bookmarks.write`, `tags.write`).
 - **Encrypted GitHub Gist Backups:** Client-side zero-knowledge backups directly to private GitHub Gists, encrypted with your Master Key before transmission.
 
@@ -127,9 +130,9 @@ bun run dev
 
 ## Browser Extension
 
-Tessera includes a Manifest V3 browser extension for quick-saving bookmarks, right-click context menu capture, and instant synchronization with your library.
+Tessera includes a Manifest V3 browser extension for quick-saving bookmarks, right-click context menu capture, and instant synchronization with your library. Its side panel adds page-content search, reader mode with highlights, offline archive snapshots, local link-health checks, duplicate merge, Vault security controls (passkey unlock and Recovery Kit export/restore), and save-all-tabs support.
 
-- **Keyboard shortcuts:** `Ctrl/Command+Shift+Y` opens the quick-save popup, `Alt+Shift+T` saves the current page silently, and `Alt+Shift+P` opens the side panel.
+- **Keyboard shortcuts:** `Ctrl/Command+Shift+Y` opens the quick-save popup, `Alt+Shift+T` saves the current page silently, `Alt+Shift+A` saves all open tabs in the current window, and `Alt+Shift+P` opens the side panel.
 - **Omnibox:** type `tessera <url>` in the address bar to save a bookmark directly, or `tessera <text>` to open Tessera search.
 - **Store listing kit:** see [`apps/extension/STORE_LISTING.md`](apps/extension/STORE_LISTING.md) for listing copy, permission justifications, privacy disclosures, and packaging steps.
 

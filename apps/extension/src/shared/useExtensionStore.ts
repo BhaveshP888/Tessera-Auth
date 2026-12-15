@@ -1,12 +1,16 @@
 import {
   DEFAULT_VAULT_CONFIG,
   LocalStoreEngine,
+  createPasskeyVaultEnvelope,
+  type AddHighlightInput,
+  type UpdateHighlightInput,
   type VaultUnlockResult,
 } from '@tessera/core';
 import type {
   Bookmark,
   Collection,
   CreateBookmarkInput,
+  LinkHealth,
   Tag,
   UpdateBookmarkInput,
   User,
@@ -86,6 +90,17 @@ export interface SyncResult {
   error?: string;
 }
 
+export interface LinkHealthResult {
+  success: boolean;
+  bookmark?: Bookmark;
+  linkHealth?: LinkHealth;
+  error?: string;
+}
+
+export interface DuplicateMergeMutationResult extends BookmarkMutationResult {
+  mergedIds?: string[];
+}
+
 export interface ExtensionStoreState {
   isInitialized: boolean;
   isAuthenticated: boolean;
@@ -138,6 +153,27 @@ export interface ExtensionStoreState {
   togglePin: (id: string) => Promise<BookmarkMutationResult>;
   toggleArchive: (id: string) => Promise<BookmarkMutationResult>;
 
+  addHighlight: (
+    bookmarkId: string,
+    input: AddHighlightInput,
+  ) => Promise<BookmarkMutationResult>;
+  updateHighlight: (
+    bookmarkId: string,
+    highlightId: string,
+    input: UpdateHighlightInput,
+  ) => Promise<BookmarkMutationResult>;
+  removeHighlight: (
+    bookmarkId: string,
+    highlightId: string,
+  ) => Promise<BookmarkMutationResult>;
+  captureReader: (bookmarkId: string) => Promise<BookmarkMutationResult>;
+  archiveBookmark: (bookmarkId: string) => Promise<BookmarkMutationResult>;
+  checkLinkHealth: (bookmarkId: string) => Promise<LinkHealthResult>;
+  mergeDuplicateBookmarks: (
+    primaryId: string,
+    duplicateIds: string[],
+  ) => Promise<DuplicateMergeMutationResult>;
+
   addCollection: (
     name: string,
     color?: string,
@@ -161,6 +197,24 @@ export interface ExtensionStoreState {
   unlockVault: (pin: string) => Promise<VaultUnlockResult>;
   lockVault: () => Promise<void>;
   wipeVaultData: () => Promise<void>;
+  enablePasskeyUnlock: (params: {
+    credentialId: string;
+    prfOutput: Uint8Array;
+    rpId?: string;
+    label?: string;
+  }) => Promise<{ success: boolean; error?: string }>;
+  disablePasskeyUnlock: () => Promise<void>;
+  unlockVaultWithPasskey: (prfOutput: Uint8Array) => Promise<VaultUnlockResult>;
+  exportRecoveryKit: (
+    passphrase: string,
+  ) => Promise<{ success: boolean; kit?: string; error?: string }>;
+  restoreVaultFromRecoveryKit: (
+    kit: string,
+    passphrase: string,
+    newPin: string,
+    wipeAfterAttempts?: number,
+    autoLockMinutes?: number,
+  ) => Promise<{ success: boolean; error?: string }>;
   enableVaultSync: (
     passphrase: string,
     userPin: string,
@@ -371,6 +425,24 @@ async function finalizeVaultUnlock(
     await flushAndSyncState(targetEngine);
   }
   return res;
+}
+
+async function finalizeBookmarkMutation<T extends { success: boolean; bookmark?: Bookmark }>(
+  targetEngine: LocalStoreEngine,
+  result: T,
+): Promise<T> {
+  // Some operations (for example, an archive capture that records link rot)
+  // return a failed UI result while still committing a bookmark mutation.
+  if (result.success || result.bookmark) {
+    await flushAndSyncState(targetEngine);
+    if (targetEngine.getAuthToken()) {
+      await useExtensionStore.getState().performSync(false);
+    }
+    emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+  } else {
+    await flushAndSyncState(targetEngine);
+  }
+  return result;
 }
 
 async function toggleBookmarkFlag(
@@ -862,6 +934,75 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
 
   toggleArchive: (id: string) => toggleBookmarkFlag(id, 'isArchived', get().updateBookmark),
 
+  addHighlight: async (
+    bookmarkId: string,
+    input: AddHighlightInput,
+  ): Promise<BookmarkMutationResult> => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    return finalizeBookmarkMutation(engine, engine.addHighlight(bookmarkId, input));
+  },
+
+  updateHighlight: async (
+    bookmarkId: string,
+    highlightId: string,
+    input: UpdateHighlightInput,
+  ): Promise<BookmarkMutationResult> => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    return finalizeBookmarkMutation(
+      engine,
+      engine.updateHighlight(bookmarkId, highlightId, input),
+    );
+  },
+
+  removeHighlight: async (
+    bookmarkId: string,
+    highlightId: string,
+  ): Promise<BookmarkMutationResult> => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    return finalizeBookmarkMutation(engine, engine.removeHighlight(bookmarkId, highlightId));
+  },
+
+  captureReader: async (bookmarkId: string): Promise<BookmarkMutationResult> => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    const res = await engine.captureBookmarkReader(bookmarkId, { fetchFn: activeFetchFn });
+    return finalizeBookmarkMutation(engine, res);
+  },
+
+  archiveBookmark: async (bookmarkId: string): Promise<BookmarkMutationResult> => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    const res = await engine.archiveBookmark(bookmarkId, { fetchFn: activeFetchFn });
+    return finalizeBookmarkMutation(engine, res);
+  },
+
+  checkLinkHealth: async (bookmarkId: string): Promise<LinkHealthResult> => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    const res = await engine.checkBookmarkLink(bookmarkId, { fetchFn: activeFetchFn });
+    return finalizeBookmarkMutation(engine, res);
+  },
+
+  mergeDuplicateBookmarks: async (
+    primaryId: string,
+    duplicateIds: string[],
+  ): Promise<DuplicateMergeMutationResult> => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    const res = engine.mergeDuplicateBookmarks(primaryId, duplicateIds);
+    return finalizeBookmarkMutation(engine, res);
+  },
+
   addCollection: async (
     name: string,
     color?: string,
@@ -1047,6 +1188,92 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     await flushAndSyncState(engine);
     emitRuntimeMessage({ type: 'TESSERA_VAULT_LOCKED' });
     emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+  },
+
+  enablePasskeyUnlock: async (params) => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    if (!engine.isVaultUnlocked()) {
+      return {
+        success: false,
+        error: 'Unlock Private Vault before enabling passkey unlock.',
+      };
+    }
+    const vaultKey = engine.vaultSession.getVaultMasterKey();
+    if (!vaultKey) {
+      return { success: false, error: 'Vault key is not available.' };
+    }
+    const envelope = createPasskeyVaultEnvelope({
+      vaultMasterKey: vaultKey,
+      prfOutput: params.prfOutput,
+      credentialId: params.credentialId,
+      rpId: params.rpId,
+      label: params.label,
+    });
+    if (!envelope.success) {
+      return { success: false, error: envelope.error };
+    }
+    const res = engine.enablePasskeyUnlock(envelope.config);
+    if (res.success) {
+      await flushAndSyncState(engine);
+    }
+    return res;
+  },
+
+  disablePasskeyUnlock: async (): Promise<void> => {
+    if (!engine || !adapter) {
+      return;
+    }
+    engine.disablePasskeyUnlock();
+    await flushAndSyncState(engine);
+  },
+
+  unlockVaultWithPasskey: async (prfOutput: Uint8Array): Promise<VaultUnlockResult> => {
+    if (!engine || !adapter) {
+      return {
+        success: false,
+        error: NOT_INITIALIZED_ERROR,
+        remainingAttempts: 0,
+        wiped: false,
+      };
+    }
+    const res = engine.unlockVaultWithPasskey(prfOutput);
+    if (res.success) {
+      await persistActiveVaultSession(engine);
+      await flushAndSyncState(engine);
+      emitRuntimeMessage({ type: 'TESSERA_VAULT_UNLOCKED' });
+    } else {
+      await flushAndSyncState(engine);
+    }
+    return res;
+  },
+
+  exportRecoveryKit: async (passphrase: string) => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    return engine.exportRecoveryKit(passphrase);
+  },
+
+  restoreVaultFromRecoveryKit: async (
+    kit: string,
+    passphrase: string,
+    newPin: string,
+    wipeAfterAttempts?: number,
+    autoLockMinutes?: number,
+  ) => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    const res = engine.restoreVaultFromRecoveryKit(
+      kit,
+      passphrase,
+      newPin,
+      wipeAfterAttempts,
+      autoLockMinutes,
+    );
+    return finalizeVaultUnlock(engine, res);
   },
 
   enableVaultSync: async (passphrase: string, userPin: string) => {

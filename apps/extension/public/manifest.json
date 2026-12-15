@@ -20,6 +20,13 @@
       },
       "description": "Save the current page to Tessera without opening the popup"
     },
+    "save-all-tabs": {
+      "suggested_key": {
+        "default": "Alt+Shift+A",
+        "mac": "Alt+Shift+A"
+      },
+      "description": "Save all open tabs in the current window to Tessera"
+    },
     "open-side-panel": {
       "suggested_key": {
         "default": "Alt+Shift+P",

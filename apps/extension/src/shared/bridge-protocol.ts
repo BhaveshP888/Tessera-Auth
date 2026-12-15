@@ -40,6 +40,7 @@ export const ExtensionRuntimeMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('TESSERA_VAULT_LOCKED') }).strict(),
   z.object({ type: z.literal('TESSERA_VAULT_UNLOCKED') }).strict(),
   z.object({ type: z.literal('TESSERA_SYNC_NOW') }).strict(),
+  z.object({ type: z.literal('TESSERA_SAVE_ALL_TABS') }).strict(),
 ]);
 
 export type ExtensionRuntimeMessage = z.infer<typeof ExtensionRuntimeMessageSchema>;

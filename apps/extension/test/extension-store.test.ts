@@ -920,4 +920,198 @@ describe('useExtensionStore', () => {
       false,
     );
   });
+
+  it('wires local reader capture, archive snapshots, link health, highlights, and duplicate merge through the store', async () => {
+    const localArea = createMockLocalStorage();
+    const sessionArea = createMockSessionStorage();
+    const pageRequests: Array<{ url: string; init?: RequestInit }> = [];
+    const articleHtml =
+      '<html><head><title>Local Story</title></head><body><article>' +
+      '<p>Deep local reading passage for highlight tests.</p>' +
+      '<p>Second paragraph about offline archives.</p>' +
+      '</article></body></html>';
+
+    const routedFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'HEAD') {
+        pageRequests.push({ url, init });
+        return new Response('', { status: 404 });
+      }
+      if (url === 'https://article.example/story') {
+        pageRequests.push({ url, init });
+        return new Response(articleHtml, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      return jsonResponse({ success: true }, 200);
+    }) as typeof fetch;
+
+    await initExtensionStore({
+      storageArea: localArea,
+      sessionArea,
+      fetchFn: routedFetch,
+    });
+
+    const add = await useExtensionStore.getState().addBookmark({
+      url: 'https://article.example/story',
+      title: 'Local Story',
+    });
+    expect(add.success).toBe(true);
+    const bookmarkId = add.bookmark!.id;
+
+    const captured = await useExtensionStore.getState().captureReader(bookmarkId);
+    expect(captured.success).toBe(true);
+    expect(captured.bookmark?.readerContent?.text).toContain('Deep local reading passage');
+    expect(pageRequests[0]?.init?.credentials).toBe('omit');
+    expect(pageRequests[0]?.init?.referrerPolicy).toBe('no-referrer');
+
+    const archived = await useExtensionStore.getState().archiveBookmark(bookmarkId);
+    expect(archived.success).toBe(true);
+    expect(archived.bookmark?.archiveSnapshot?.text).toContain('offline archives');
+
+    const checked = await useExtensionStore.getState().checkLinkHealth(bookmarkId);
+    expect(checked.success).toBe(true);
+    expect(checked.linkHealth?.status).toBe('broken');
+    expect(checked.linkHealth?.statusCode).toBe(404);
+    expect(
+      useExtensionStore.getState().bookmarks.find((b) => b.id === bookmarkId)?.linkHealth
+        ?.status,
+    ).toBe('broken');
+
+    const highlighted = await useExtensionStore.getState().addHighlight(bookmarkId, {
+      text: 'Deep local reading passage',
+      note: 'key idea',
+    });
+    expect(highlighted.success).toBe(true);
+    const highlightId = highlighted.bookmark!.highlights![0]!.id;
+    const updatedHighlight = await useExtensionStore
+      .getState()
+      .updateHighlight(bookmarkId, highlightId, { note: 'updated key idea' });
+    expect(updatedHighlight.bookmark?.highlights?.[0]?.note).toBe('updated key idea');
+    const removedHighlight = await useExtensionStore
+      .getState()
+      .removeHighlight(bookmarkId, highlightId);
+    expect(removedHighlight.bookmark?.highlights).toEqual([]);
+
+    const primary = await useExtensionStore.getState().addBookmark({
+      url: 'https://example.org/dup?utm_source=newsletter',
+      title: 'Primary Copy',
+      notes: 'Primary notes',
+    });
+    const duplicate = await useExtensionStore.getState().addBookmark({
+      url: 'https://example.org/dup/',
+      title: 'Duplicate Copy',
+      description: 'Duplicate description',
+      tags: ['merged-tag'],
+      isFavorite: true,
+    });
+    const merged = await useExtensionStore
+      .getState()
+      .mergeDuplicateBookmarks(primary.bookmark!.id, [duplicate.bookmark!.id]);
+    expect(merged.success).toBe(true);
+    expect(merged.mergedIds).toEqual([duplicate.bookmark!.id]);
+    expect(merged.bookmark?.title).toBe('Primary Copy');
+    expect(merged.bookmark?.notes).toBe('Primary notes');
+    expect(merged.bookmark?.description).toBe('Duplicate description');
+    expect(merged.bookmark?.tags).toContain('merged-tag');
+    expect(merged.bookmark?.isFavorite).toBe(true);
+    expect(
+      useExtensionStore.getState().bookmarks.find((b) => b.id === duplicate.bookmark!.id)
+        ?.deletedAt,
+    ).not.toBeNull();
+  });
+
+  it('enrolls passkey unlock, unlocks via PRF, and restores Vault access from a recovery kit', async () => {
+    const sentMessages: unknown[] = [];
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: {
+        sendMessage(msg: unknown) {
+          sentMessages.push(msg);
+          return Promise.resolve();
+        },
+      },
+    };
+
+    const localArea = createMockLocalStorage();
+    const sessionArea = createMockSessionStorage();
+    const mockFetch = (async () => jsonResponse({ error: 'offline' }, 503)) as typeof fetch;
+
+    await initExtensionStore({
+      storageArea: localArea,
+      sessionArea,
+      fetchFn: mockFetch,
+    });
+
+    expect((await useExtensionStore.getState().setupVault('1234567')).success).toBe(true);
+    const vaultBookmark = await useExtensionStore.getState().addBookmark({
+      url: 'https://vault.secret.example/recovery',
+      title: 'Recovery Secret',
+      isVault: true,
+    });
+    expect(vaultBookmark.success).toBe(true);
+
+    const prfOutput = new Uint8Array(32).fill(9);
+    const enabled = await useExtensionStore.getState().enablePasskeyUnlock({
+      credentialId: 'credential-1',
+      prfOutput,
+      rpId: 'vault.example',
+      label: 'Laptop',
+    });
+    expect(enabled.success).toBe(true);
+    const passkeyConfig = useExtensionStore.getState().vaultConfig.passkeyUnlock;
+    expect(passkeyConfig?.credentialId).toBe('credential-1');
+    expect(passkeyConfig?.label).toBe('Laptop');
+    expect(JSON.stringify(localArea.snapshot())).not.toContain('Recovery Secret');
+    expect(JSON.stringify(localArea.snapshot())).not.toContain('"prf"');
+
+    const recoveryPassphrase = 'correct horse battery staple 2026';
+    const exported = await useExtensionStore.getState().exportRecoveryKit(recoveryPassphrase);
+    expect(exported.success).toBe(true);
+    expect(exported.kit).toBeDefined();
+    const serializedKit = exported.kit!;
+    expect(serializedKit).toContain('tessera-vault-recovery-kit');
+    expect(serializedKit).not.toContain('Recovery Secret');
+    expect(serializedKit).not.toContain(recoveryPassphrase);
+
+    await useExtensionStore.getState().lockVault();
+    expect(useExtensionStore.getState().isVaultUnlocked).toBe(false);
+    expect(sessionArea.snapshot()).toEqual({});
+
+    // Locked Vault items reject reader/highlight/archive/link/merge mutations.
+    const vaultId = vaultBookmark.bookmark!.id;
+    expect((await useExtensionStore.getState().addHighlight(vaultId, { text: 'nope' })).success).toBe(false);
+    expect((await useExtensionStore.getState().captureReader(vaultId)).success).toBe(false);
+    expect((await useExtensionStore.getState().archiveBookmark(vaultId)).success).toBe(false);
+    expect((await useExtensionStore.getState().checkLinkHealth(vaultId)).success).toBe(false);
+    expect((await useExtensionStore.getState().mergeDuplicateBookmarks(vaultId, [vaultId])).success).toBe(false);
+
+    const failedPasskey = await useExtensionStore
+      .getState()
+      .unlockVaultWithPasskey(new Uint8Array(32).fill(8));
+    expect(failedPasskey.success).toBe(false);
+    expect(failedPasskey.wiped).toBe(false);
+    expect(useExtensionStore.getState().vaultConfig.failedAttempts).toBe(0);
+    expect(useExtensionStore.getState().isVaultUnlocked).toBe(false);
+
+    const passkeyUnlocked = await useExtensionStore.getState().unlockVaultWithPasskey(prfOutput);
+    expect(passkeyUnlocked.success).toBe(true);
+    expect(useExtensionStore.getState().isVaultUnlocked).toBe(true);
+    expect(useExtensionStore.getState().bookmarks[0]?.title).toBe('Recovery Secret');
+    expect(sessionArea.snapshot()[VAULT_SESSION_STORAGE_KEY]).toBeDefined();
+    expect(sentMessages).toContainEqual({ type: 'TESSERA_VAULT_UNLOCKED' });
+
+    await useExtensionStore.getState().lockVault();
+    const restored = await useExtensionStore
+      .getState()
+      .restoreVaultFromRecoveryKit(serializedKit, recoveryPassphrase, '7654321');
+    expect(restored.success).toBe(true);
+    expect(useExtensionStore.getState().isVaultUnlocked).toBe(true);
+    expect(useExtensionStore.getState().bookmarks[0]?.title).toBe('Recovery Secret');
+    expect(sessionArea.snapshot()[VAULT_SESSION_STORAGE_KEY]).toBeDefined();
+
+    await useExtensionStore.getState().lockVault();
+    expect((await useExtensionStore.getState().unlockVault('1234567')).success).toBe(false);
+    expect((await useExtensionStore.getState().unlockVault('7654321')).success).toBe(true);
+  });
 });

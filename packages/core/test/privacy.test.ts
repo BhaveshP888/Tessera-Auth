@@ -107,9 +107,17 @@ describe('Privacy and search claim guardrails', () => {
       'bookmark-manager-architecture.html',
       'apps/extension/STORE_LISTING.md',
       'apps/extension/src/components/BookmarkForm.tsx',
+      'apps/extension/src/components/BookmarkCard.tsx',
+      'apps/extension/src/components/ReaderPanel.tsx',
+      'apps/extension/src/components/VaultSecurityPanel.tsx',
+      'apps/extension/src/components/DuplicateMergePanel.tsx',
+      'apps/extension/src/components/VaultGate.tsx',
+      'apps/extension/src/shared/passkey-unlock.ts',
       'apps/extension/src/shared/url-match.ts',
       'apps/web/src/components/AddBookmarkModal.tsx',
       'packages/core/src/store/engine.ts',
+      'packages/core/src/archive/archive.ts',
+      'packages/core/src/reader/content.ts',
       'server/src/app.ts',
     ];
 

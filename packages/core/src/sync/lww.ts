@@ -73,10 +73,18 @@ export const reconcileBookmark = (
       isPinned: incoming.isPinned,
       updatedAt: incoming.updatedAt,
       deletedAt: incoming.deletedAt ?? local.deletedAt,
+      readerContent: incoming.readerContent ?? local.readerContent,
+      highlights: incoming.highlights ?? local.highlights,
+      archiveSnapshot: incoming.archiveSnapshot ?? local.archiveSnapshot,
+      linkHealth: incoming.linkHealth ?? local.linkHealth,
     };
   } else {
     // Preserve local fields, but merge tags and clock
     selected.tags = Array.from(new Set([...local.tags, ...incoming.tags]));
+    selected.readerContent = local.readerContent ?? incoming.readerContent;
+    selected.highlights = local.highlights ?? incoming.highlights;
+    selected.archiveSnapshot = local.archiveSnapshot ?? incoming.archiveSnapshot;
+    selected.linkHealth = local.linkHealth ?? incoming.linkHealth;
   }
 
   selected.versionClock = mergedClock;

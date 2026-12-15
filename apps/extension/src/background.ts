@@ -33,6 +33,7 @@ export const PERIODIC_SYNC_ALARM = 'tessera-periodic-sync';
 export const VAULT_AUTOLOCK_ALARM = 'tessera-vault-autolock';
 export const BADGE_RESET_ALARM = 'tessera-badge-reset';
 export const SAVE_PAGE_COMMAND = 'save-current-page';
+export const SAVE_ALL_TABS_COMMAND = 'save-all-tabs';
 export const OPEN_SIDE_PANEL_COMMAND = 'open-side-panel';
 
 const PERIODIC_SYNC_MINUTES = 5;
@@ -397,7 +398,121 @@ export async function handleContextMenuClick(
   await saveBookmarkUrl(safeUrl, title, notes, tabId);
 }
 
+async function promptAuthenticationForSave(tabId?: number): Promise<void> {
+  await setActionBadge('AUTH', BADGE_AUTH_COLOR, tabId);
+  if (typeof chrome.action?.openPopup === 'function') {
+    try {
+      await Promise.resolve(chrome.action.openPopup());
+    } catch {
+      // Ignore openPopup failures
+    }
+  }
+}
+
+export async function saveAllOpenTabs(
+  tabs: ReadonlyArray<{ id?: number; url?: string; title?: string }>,
+): Promise<{ saved: number; skipped: number; authRequired?: boolean }> {
+  const candidates: Array<{ url: string; title: string }> = [];
+  const seen = new Set<string>();
+  let skipped = 0;
+  for (const tab of tabs) {
+    const safeUrl = tab.url ? validateHttpUrl(tab.url) : null;
+    if (!safeUrl || seen.has(safeUrl)) {
+      skipped += 1;
+      continue;
+    }
+    seen.add(safeUrl);
+    const title = (typeof tab.title === 'string' ? tab.title.trim() : '') || safeUrl;
+    candidates.push({ url: safeUrl, title });
+  }
+  if (candidates.length === 0) {
+    return { saved: 0, skipped };
+  }
+
+  const { adapter, engine } = await hydrateBackgroundEngine();
+  try {
+    if (!engine.getAuthToken()) {
+      await savePendingClip({
+        url: candidates[0]!.url,
+        title: candidates[0]!.title,
+        notes: '',
+      });
+      await promptAuthenticationForSave();
+      await adapter.flush();
+      return { saved: 0, skipped: tabs.length, authRequired: true };
+    }
+
+    const sessionResult = await engine.checkAuthSession();
+    await adapter.flush();
+    if (
+      !engine.getAuthToken() ||
+      (!sessionResult.success &&
+        !/network|fetch|offline|abort|timeout/i.test(sessionResult.error ?? ''))
+    ) {
+      await promptAuthenticationForSave();
+      await adapter.flush();
+      return { saved: 0, skipped: tabs.length, authRequired: true };
+    }
+
+    let saved = 0;
+    for (const candidate of candidates) {
+      const duplicate = findDuplicateBookmark(
+        engine.getBookmarks(),
+        candidate.url,
+        engine.isVaultUnlocked(),
+      );
+      if (duplicate) {
+        skipped += 1;
+        continue;
+      }
+      engine.addBookmark({
+        url: candidate.url,
+        title: candidate.title,
+        tags: ['quick-save'],
+      });
+      saved += 1;
+    }
+
+    await adapter.flush();
+    if (saved > 0) {
+      const hadPending = engine.getPendingDeltasCount() > 0;
+      const syncResult = await engine.sync();
+      await adapter.flush();
+      const syncSucceeded =
+        syncResult.success &&
+        sessionResult.success &&
+        !(hadPending && engine.getPendingDeltasCount() > 0);
+      if (syncSucceeded) {
+        await setActionBadge('SAVED', BADGE_SAVED_COLOR);
+        await broadcastSyncHintToTabs();
+      } else {
+        await setActionBadge('!', BADGE_ERROR_COLOR);
+      }
+      if (chrome.alarms?.create) {
+        await chrome.alarms.create(BADGE_RESET_ALARM, {
+          delayInMinutes: BADGE_RESET_DELAY_MINUTES,
+        });
+      }
+    }
+    return { saved, skipped };
+  } finally {
+    await adapter.flush();
+    engine.destroy();
+  }
+}
+
 export async function handleCommand(command: string): Promise<void> {
+  if (command === SAVE_ALL_TABS_COMMAND) {
+    if (!chrome.tabs?.query) return;
+    try {
+      const tabs = await chrome.tabs.query({ currentWindow: true });
+      await saveAllOpenTabs(tabs);
+    } catch {
+      // Ignore command failures when no window/tabs are available
+    }
+    return;
+  }
+
   if (command === SAVE_PAGE_COMMAND) {
     if (!chrome.tabs?.query) return;
     try {
@@ -608,6 +723,16 @@ export async function handleRuntimeMessage(
     }
     case 'TESSERA_SYNC_NOW': {
       await runAuthenticatedSyncCycle(true);
+      return;
+    }
+    case 'TESSERA_SAVE_ALL_TABS': {
+      if (!chrome.tabs?.query) return;
+      const windowId = sender?.tab?.windowId;
+      const tabs =
+        typeof windowId === 'number'
+          ? await chrome.tabs.query({ windowId })
+          : await chrome.tabs.query({ currentWindow: true });
+      await saveAllOpenTabs(tabs);
       return;
     }
     case 'TESSERA_VAULT_UNLOCKED': {

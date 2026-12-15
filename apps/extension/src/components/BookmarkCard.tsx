@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
+  BookOpen,
   Check,
   Copy,
   ExternalLink,
   Globe,
+  Highlighter,
   Lock,
   Pencil,
   Pin,
@@ -20,6 +23,7 @@ export interface BookmarkCardProps {
   bookmark: Bookmark;
   collection?: Collection | null;
   onOpen?: (url: string) => void;
+  onOpenReader?: (id: string) => void;
   onCopy?: (url: string) => void;
   onToggleFavorite?: (id: string) => void;
   onTogglePin?: (id: string) => void;
@@ -27,6 +31,8 @@ export interface BookmarkCardProps {
   onEdit?: (bookmark: Bookmark) => void;
   onDelete?: (id: string) => void;
   onSelectTag?: (tag: string) => void;
+  searchSnippet?: string | null;
+  searchMatchedIn?: readonly string[];
   isCompact?: boolean;
 }
 
@@ -43,6 +49,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
   bookmark,
   collection = null,
   onOpen,
+  onOpenReader,
   onCopy,
   onToggleFavorite,
   onTogglePin,
@@ -50,6 +57,8 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
   onEdit,
   onDelete,
   onSelectTag,
+  searchSnippet = null,
+  searchMatchedIn = [],
   isCompact = false,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -78,6 +87,24 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
       ? validateHttpUrl(getOriginFaviconUrl(safeUrl))
       : null;
   const safeFavicon = explicitFavicon ?? originFavicon;
+
+  const hasReaderContent = Boolean(bookmark.readerContent);
+  const highlightCount = bookmark.highlights?.length ?? 0;
+  const hasArchiveSnapshot = Boolean(bookmark.archiveSnapshot);
+  const linkHealth = bookmark.linkHealth;
+  const isLinkBroken = linkHealth?.status === 'broken' || linkHealth?.status === 'unreachable';
+  const hasContentIndicators =
+    hasReaderContent || highlightCount > 0 || hasArchiveSnapshot || isLinkBroken;
+  const matchedSavedPage = searchMatchedIn.some((field) =>
+    [
+      'readerTitle',
+      'readerExcerpt',
+      'readerText',
+      'highlights',
+      'archiveTitle',
+      'archiveText',
+    ].includes(field),
+  );
 
   const handleOpenLink = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!safeUrl) {
@@ -196,6 +223,21 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
           >
             {copied ? <Check size={13} /> : <Copy size={13} />}
           </button>
+
+          {onOpenReader && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenReader(bookmark.id);
+              }}
+              aria-label="Open reader mode, highlights, and archive"
+              title="Reader mode, highlights & archive"
+              className="tessera-btn-icon"
+            >
+              <BookOpen size={13} />
+            </button>
+          )}
 
           {onEdit && (
             <button
@@ -334,6 +376,79 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
           </p>
         )}
       </div>
+
+      {/* Reader / Archive / Link Health indicators and local content search snippet */}
+      {(hasContentIndicators || searchSnippet) && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+          {hasContentIndicators && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px' }}>
+              {hasReaderContent && (
+                <span
+                  className="tessera-badge"
+                  title={`Reader mode saved · ${bookmark.readerContent!.wordCount} words`}
+                  style={{ fontSize: '9px', padding: '1px 5px' }}
+                >
+                  <BookOpen size={9} />
+                  <span>Reader</span>
+                </span>
+              )}
+              {hasArchiveSnapshot && (
+                <span
+                  className="tessera-badge"
+                  title="Offline archive snapshot saved"
+                  style={{ fontSize: '9px', padding: '1px 5px' }}
+                >
+                  <Archive size={9} />
+                  <span>Offline</span>
+                </span>
+              )}
+              {highlightCount > 0 && (
+                <span
+                  className="tessera-badge"
+                  title={`${highlightCount} highlight${highlightCount === 1 ? '' : 's'}`}
+                  style={{ fontSize: '9px', padding: '1px 5px' }}
+                >
+                  <Highlighter size={9} />
+                  <span>{highlightCount}</span>
+                </span>
+              )}
+              {isLinkBroken && linkHealth && (
+                <span
+                  className="tessera-badge"
+                  title={`Link ${linkHealth.status}${linkHealth.statusCode !== undefined ? ` (${linkHealth.statusCode})` : ''}`}
+                  style={{
+                    fontSize: '9px',
+                    padding: '1px 5px',
+                    background: 'var(--danger-bg)',
+                    borderColor: 'var(--danger-border)',
+                    color: 'var(--danger-text)',
+                  }}
+                >
+                  <AlertTriangle size={9} />
+                  <span>{linkHealth.status === 'broken' ? 'Broken link' : 'Unreachable'}</span>
+                </span>
+              )}
+            </div>
+          )}
+          {searchSnippet && (
+            <div
+              style={{
+                padding: '5px 8px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--surface-elevated)',
+                borderLeft: '2px solid var(--accent)',
+              }}
+            >
+              <div style={{ fontSize: '9.5px', color: 'var(--text-muted)', marginBottom: '2px' }}>
+                {matchedSavedPage ? 'Match in saved page content' : 'Search match'}
+              </div>
+              <p style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                {searchSnippet}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Private Notes */}
       {bookmark.notes && (
