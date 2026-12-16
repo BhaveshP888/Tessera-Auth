@@ -5,7 +5,7 @@
   *Local-first, Zero-Knowledge End-to-End Encrypted Bookmark Manager*
 
   [![CI](https://img.shields.io/github/actions/workflow/status/BhaveshP888/Tessera-Auth/ci.yml?style=flat-square&label=CI)](https://github.com/BhaveshP888/Tessera-Auth/actions)
-  [![Tests](https://img.shields.io/badge/Tests-161%20passed-16a34a?style=flat-square)](https://github.com/BhaveshP888/Tessera-Auth)
+  [![Tests](https://img.shields.io/badge/Tests-165%20passed-16a34a?style=flat-square)](https://github.com/BhaveshP888/Tessera-Auth)
   [![Typecheck](https://img.shields.io/badge/TypeScript-Strict%20(12%2F12)-3178c6?style=flat-square)](https://www.typescriptlang.org/)
   [![Runtime](https://img.shields.io/badge/Bun-%3E=1.2-fbf0df?logo=bun&logoColor=black&style=flat-square)](https://bun.sh)
   [![Privacy](https://img.shields.io/badge/Zero--AI%20%26%20E2EE-rose?style=flat-square)](https://tessera-auth.vercel.app/)

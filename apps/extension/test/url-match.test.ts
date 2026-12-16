@@ -4,6 +4,7 @@ import {
   deriveLocalPageMetadata,
   findDuplicateBookmark,
   normalizeComparableUrl,
+  shouldApplyAutofillTitle,
   validateHttpUrl,
   validateServerUrl,
   type PageMetadata,
@@ -192,5 +193,74 @@ describe('deriveLocalPageMetadata', () => {
     const invalid = deriveLocalPageMetadata('javascript:alert(1)');
     expect(invalid.success).toBe(false);
     expect(invalid.error).toBe('Invalid target URL');
+  });
+});
+
+describe('shouldApplyAutofillTitle', () => {
+  const base = {
+    currentTitle: '',
+    initialTitle: '',
+    lastAutofillTitle: null,
+    urlChanged: true,
+    titleEdited: false,
+  };
+
+  it('fills empty titles and generic browser placeholders', () => {
+    expect(shouldApplyAutofillTitle(base)).toBe(true);
+    expect(
+      shouldApplyAutofillTitle({ ...base, currentTitle: 'New tab', initialTitle: 'New tab' }),
+    ).toBe(true);
+    expect(shouldApplyAutofillTitle({ ...base, currentTitle: 'Untitled' })).toBe(true);
+  });
+
+  it('replaces a stale title when the URL changed but preserves an untouched real page title', () => {
+    expect(
+      shouldApplyAutofillTitle({
+        ...base,
+        currentTitle: 'Old Page',
+        initialTitle: 'Old Page',
+        urlChanged: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldApplyAutofillTitle({
+        ...base,
+        currentTitle: 'Old Page',
+        initialTitle: 'Old Page',
+        urlChanged: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('updates previously autofilled titles but never overwrites manually edited titles', () => {
+    expect(
+      shouldApplyAutofillTitle({
+        ...base,
+        currentTitle: 'Example',
+        lastAutofillTitle: 'Example',
+        urlChanged: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldApplyAutofillTitle({
+        ...base,
+        currentTitle: 'My custom title',
+        initialTitle: 'New tab',
+        titleEdited: true,
+        urlChanged: true,
+      }),
+    ).toBe(false);
+  });
+
+  it('still fills a manually cleared title even after editing', () => {
+    expect(
+      shouldApplyAutofillTitle({
+        ...base,
+        currentTitle: '   ',
+        titleEdited: true,
+      }),
+    ).toBe(true);
   });
 });

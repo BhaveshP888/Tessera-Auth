@@ -220,6 +220,44 @@ export function findDuplicateBookmark(
   return null;
 }
 
+const GENERIC_PAGE_TITLES = new Set([
+  'new tab',
+  'newtab',
+  'new tab page',
+  'untitled',
+  'loading',
+  'loading...',
+  'loading…',
+  'about:blank',
+]);
+
+export interface AutofillTitleDecision {
+  currentTitle: string;
+  initialTitle: string;
+  lastAutofillTitle?: string | null;
+  urlChanged: boolean;
+  titleEdited: boolean;
+}
+
+/**
+ * Decides whether local URL autofill may replace the current title. Empty
+ * titles and generic browser placeholders (such as "New tab") are always
+ * replaceable; a real page title is preserved unless the user changed the URL
+ * or the title was previously produced by autofill. Manually edited titles are
+ * never overwritten.
+ */
+export function shouldApplyAutofillTitle(decision: AutofillTitleDecision): boolean {
+  const currentTitle = decision.currentTitle.trim();
+  if (!currentTitle) return true;
+  if (decision.titleEdited) return false;
+  if (GENERIC_PAGE_TITLES.has(currentTitle.toLowerCase())) return true;
+
+  const lastAutofillTitle = (decision.lastAutofillTitle ?? '').trim();
+  if (lastAutofillTitle && currentTitle === lastAutofillTitle) return true;
+
+  return decision.urlChanged && currentTitle === decision.initialTitle.trim();
+}
+
 /**
  * Derives safe bookmark metadata locally from the target URL without any
  * network request, server-side proxy, or third-party favicon service.

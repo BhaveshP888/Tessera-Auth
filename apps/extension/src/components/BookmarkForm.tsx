@@ -17,7 +17,11 @@ import {
 import { getOriginFaviconUrl, sanitizeFaviconUrl } from '@tessera/core';
 import type { Bookmark, CreateBookmarkInput } from '@tessera/schemas';
 
-import { deriveLocalPageMetadata, validateHttpUrl } from '../shared/url-match.js';
+import {
+  deriveLocalPageMetadata,
+  shouldApplyAutofillTitle,
+  validateHttpUrl,
+} from '../shared/url-match.js';
 import { useExtensionStore } from '../shared/useExtensionStore.js';
 
 export interface BookmarkFormProps {
@@ -66,6 +70,8 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
 
   const [url, setUrl] = useState(editingBookmark?.url ?? initialUrl);
   const [title, setTitle] = useState(editingBookmark?.title ?? initialTitle);
+  const [isTitleEdited, setIsTitleEdited] = useState(false);
+  const lastAutofillTitleRef = useRef<string | null>(null);
   const [description, setDescription] = useState(editingBookmark?.description ?? '');
   const [isDescriptionOpen, setIsDescriptionOpen] = useState(
     Boolean(editingBookmark?.description),
@@ -123,6 +129,8 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
       setIsFavorite(false);
       setIsPinned(false);
     }
+    setIsTitleEdited(false);
+    lastAutofillTitleRef.current = null;
     setTagInput('');
     setErrorMessage(null);
     setMetadataMessage(null);
@@ -141,9 +149,25 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
       return;
     }
 
+    const currentSafeUrl = validateHttpUrl(url);
+    const initialSafeUrl = validateHttpUrl(initialUrl);
+    const urlChanged =
+      (currentSafeUrl ?? url.trim()) !== (initialSafeUrl ?? initialUrl.trim());
+    const nextTitle = res.metadata.title;
+
     setUrl(res.metadata.url);
-    if (!title.trim() && res.metadata.title) {
-      setTitle(res.metadata.title);
+    if (
+      nextTitle &&
+      shouldApplyAutofillTitle({
+        currentTitle: title,
+        initialTitle,
+        lastAutofillTitle: lastAutofillTitleRef.current,
+        urlChanged,
+        titleEdited: isTitleEdited,
+      })
+    ) {
+      setTitle(nextTitle);
+      lastAutofillTitleRef.current = nextTitle;
     }
     if (!faviconUrl.trim() && res.metadata.faviconUrl) {
       setFaviconUrl(res.metadata.faviconUrl);
@@ -385,7 +409,10 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
             type="text"
             required
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              setIsTitleEdited(true);
+            }}
             placeholder="Bookmark title"
             className="tessera-input"
           />
