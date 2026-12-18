@@ -70326,8 +70326,8 @@ Invalid`
 var import_fastify = __toESM(require_fastify(), 1);
 var import_cors = __toESM(require_cors(), 1);
 var import_static = __toESM(require_static(), 1);
-import path3 from "node:path";
-import fs3 from "node:fs";
+import path2 from "node:path";
+import fs2 from "node:fs";
 
 // node_modules/.bun/zod@3.25.76/node_modules/zod/v3/helpers/util.js
 var util;
@@ -84798,117 +84798,6 @@ class ExtensionRegistry {
 }
 var extensionRegistry = new ExtensionRegistry;
 
-// server/src/relay/store.ts
-import fs from "node:fs";
-import path from "node:path";
-
-class SyncRelayStore {
-  globalCursor = 0;
-  changelog = [];
-  devices = new Map;
-  storageFilePath;
-  constructor() {
-    let dataDir = process.env["DATA_DIR"];
-    if (!dataDir) {
-      if (process.env["VERCEL"] || process.env["AWS_LAMBDA_FUNCTION_NAME"]) {
-        dataDir = path.join("/tmp", "tessera-data");
-      } else {
-        dataDir = path.resolve(process.cwd(), "data");
-      }
-    }
-    try {
-      if (!fs.existsSync(dataDir)) {
-        fs.mkdirSync(dataDir, { recursive: true });
-      }
-    } catch {}
-    this.storageFilePath = path.join(dataDir, "relay_changelog.json");
-    this.loadFromDisk();
-  }
-  loadFromDisk() {
-    try {
-      if (fs.existsSync(this.storageFilePath)) {
-        const raw = fs.readFileSync(this.storageFilePath, "utf-8");
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed.changelog)) {
-          this.changelog = parsed.changelog;
-          this.globalCursor = typeof parsed.globalCursor === "number" ? parsed.globalCursor : this.changelog.length;
-        }
-        if (Array.isArray(parsed.devices)) {
-          for (const d of parsed.devices) {
-            this.devices.set(d.id, d);
-          }
-        }
-      }
-    } catch (err) {
-      console.warn("[SyncRelayStore] Could not load changelog from disk:", err);
-    }
-  }
-  async saveToDiskAsync() {
-    try {
-      const dir = path.dirname(this.storageFilePath);
-      await fs.promises.mkdir(dir, { recursive: true });
-      const data = {
-        globalCursor: this.globalCursor,
-        changelog: this.changelog,
-        devices: Array.from(this.devices.values())
-      };
-      const tmpPath = `${this.storageFilePath}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-      await fs.promises.writeFile(tmpPath, JSON.stringify(data, null, 2), "utf-8");
-      await fs.promises.rename(tmpPath, this.storageFilePath);
-    } catch (err) {
-      console.warn("[SyncRelayStore] Could not persist changelog to disk (memory relay active):", err);
-    }
-  }
-  saveToDisk() {
-    this.saveToDiskAsync();
-  }
-  registerDevice(device) {
-    this.devices.set(device.id, device);
-    this.saveToDisk();
-  }
-  listDevices() {
-    return Array.from(this.devices.values());
-  }
-  appendDeltas(deltas) {
-    const now = new Date().toISOString();
-    for (const delta of deltas) {
-      this.globalCursor++;
-      this.changelog.push({
-        cursor: this.globalCursor,
-        delta,
-        receivedAt: now
-      });
-    }
-    this.saveToDisk();
-    return {
-      nextCursor: this.globalCursor,
-      count: deltas.length
-    };
-  }
-  getDeltasSince(sinceCursor, limit = 100) {
-    const matching = this.changelog.filter((entry) => entry.cursor > sinceCursor);
-    const sliced = matching.slice(0, limit);
-    const hasMore = matching.length > limit;
-    const nextCursor = sliced.length > 0 ? sliced[sliced.length - 1].cursor : sinceCursor;
-    return {
-      deltas: sliced.map((entry) => entry.delta),
-      nextCursor,
-      hasMore
-    };
-  }
-  wipeAll() {
-    this.changelog = [];
-    this.devices.clear();
-    this.globalCursor = 0;
-    try {
-      if (fs.existsSync(this.storageFilePath)) {
-        fs.unlinkSync(this.storageFilePath);
-      }
-    } catch {}
-  }
-}
-var relayStore = new SyncRelayStore;
-
 // node_modules/.bun/@libsql+core@0.18.0/node_modules/@libsql/core/lib-esm/api.js
 class LibsqlError extends Error {
   code;
@@ -89406,8 +89295,8 @@ function _createClient3(config) {
 
 // server/src/db/sqlite.ts
 import { createRequire as createRequire2 } from "node:module";
-import path2 from "node:path";
-import fs2 from "node:fs";
+import path from "node:path";
+import fs from "node:fs";
 import os from "node:os";
 var require2 = createRequire2(import.meta.url);
 
@@ -89421,18 +89310,18 @@ class TesseraDatabase {
       if (process.env["TURSO_DATABASE_URL"]) {
         url = process.env["TURSO_DATABASE_URL"];
       } else {
-        const dataDir = process.env["DATA_DIR"] || (process.env["VERCEL"] ? path2.join(os.tmpdir(), "tessera-data") : path2.resolve(process.cwd(), "data"));
-        if (!fs2.existsSync(dataDir)) {
+        const dataDir = process.env["DATA_DIR"] || (process.env["VERCEL"] ? path.join(os.tmpdir(), "tessera-data") : path.resolve(process.cwd(), "data"));
+        if (!fs.existsSync(dataDir)) {
           try {
-            fs2.mkdirSync(dataDir, { recursive: true });
+            fs.mkdirSync(dataDir, { recursive: true });
           } catch {}
         }
-        url = `file:${path2.join(dataDir, "tessera.sqlite3")}`;
+        url = `file:${path.join(dataDir, "tessera.sqlite3")}`;
       }
     } else if (url === ":memory:") {
       url = ":memory:";
     } else if (!url.startsWith("file:") && !url.startsWith("libsql:") && !url.startsWith("http:") && !url.startsWith("https:")) {
-      url = `file:${path2.resolve(url)}`;
+      url = `file:${path.resolve(url)}`;
     }
     if (url.startsWith("libsql:") || url.startsWith("http:") || url.startsWith("https:")) {
       this.client = createClient({
@@ -93184,11 +93073,11 @@ var buildServer = async (options = {}) => {
   if (!process.env["VERCEL"]) {
     const candidatePaths = [
       process.env["WEB_DIST_PATH"],
-      path3.resolve(process.cwd(), "apps/web/dist"),
-      path3.resolve(process.cwd(), "../apps/web/dist"),
-      path3.resolve(process.cwd(), "web-dist")
+      path2.resolve(process.cwd(), "apps/web/dist"),
+      path2.resolve(process.cwd(), "../apps/web/dist"),
+      path2.resolve(process.cwd(), "web-dist")
     ].filter(Boolean);
-    const staticRoot = candidatePaths.find((p) => fs3.existsSync(p));
+    const staticRoot = candidatePaths.find((p) => fs2.existsSync(p));
     if (staticRoot) {
       await app.register(import_static.default, {
         root: staticRoot,
@@ -93228,10 +93117,6 @@ var buildServer = async (options = {}) => {
       return null;
     }
     const token = authHeader.slice(7).trim();
-    const relayApiKey = process.env["RELAY_API_KEY"];
-    if (relayApiKey && token === relayApiKey) {
-      return "RELAY_API_KEY";
-    }
     const payload = verifyAccessToken(token);
     if (payload) {
       return { userId: payload.sub };
@@ -93249,10 +93134,6 @@ var buildServer = async (options = {}) => {
       return reply.status(400).send({ error: parsed.error.message });
     }
     const { deltas } = parsed.data;
-    if (principal === "RELAY_API_KEY") {
-      const result = relayStore.appendDeltas(deltas);
-      return result;
-    }
     const result = await db.appendUserDeltas(principal.userId, deltas);
     return result;
   });
@@ -93267,10 +93148,6 @@ var buildServer = async (options = {}) => {
       return reply.status(400).send({ error: parsed.error.message });
     }
     const { sinceCursor, limit } = parsed.data;
-    if (principal === "RELAY_API_KEY") {
-      const result = relayStore.getDeltasSince(sinceCursor, limit);
-      return result;
-    }
     const result = await db.getUserDeltasSince(principal.userId, sinceCursor, limit);
     return result;
   });
@@ -93283,10 +93160,6 @@ var buildServer = async (options = {}) => {
     const parsed = RegisteredDeviceSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: parsed.error.message });
-    }
-    if (principal === "RELAY_API_KEY") {
-      relayStore.registerDevice(parsed.data);
-      return { success: true };
     }
     await db.upsertDevice({
       id: parsed.data.id,
@@ -93301,9 +93174,6 @@ var buildServer = async (options = {}) => {
     const principal = getAuthenticatedPrincipal(authHeader);
     if (!principal) {
       return reply.status(401).send({ error: "Authentication required" });
-    }
-    if (principal === "RELAY_API_KEY") {
-      return { devices: relayStore.listDevices() };
     }
     const devices = await db.listDevicesForUser(principal.userId);
     return { devices };

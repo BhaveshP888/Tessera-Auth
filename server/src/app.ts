@@ -15,7 +15,6 @@ import {
   verifyRegistration,
 } from './auth/passkeys.js';
 import { extensionRegistry } from './registry/extensions.js';
-import { relayStore } from './relay/store.js';
 import { TesseraDatabase } from './db/sqlite.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import { verifyAccessToken } from './auth/jwt.js';
@@ -131,15 +130,11 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   registerAuthRoutes(app, db);
 
   // Principal authentication helper for sync endpoints
-  const getAuthenticatedPrincipal = (authHeader: string | undefined): { userId: string } | 'RELAY_API_KEY' | null => {
+  const getAuthenticatedPrincipal = (authHeader: string | undefined): { userId: string } | null => {
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return null;
     }
     const token = authHeader.slice(7).trim();
-    const relayApiKey = process.env['RELAY_API_KEY'];
-    if (relayApiKey && token === relayApiKey) {
-      return 'RELAY_API_KEY';
-    }
     const payload = verifyAccessToken(token);
     if (payload) {
       return { userId: payload.sub };
@@ -162,11 +157,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
 
     const { deltas } = parsed.data;
 
-    if (principal === 'RELAY_API_KEY') {
-      const result = relayStore.appendDeltas(deltas);
-      return result;
-    }
-
     const result = await db.appendUserDeltas(principal.userId, deltas);
     return result;
   });
@@ -186,11 +176,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
 
     const { sinceCursor, limit } = parsed.data;
 
-    if (principal === 'RELAY_API_KEY') {
-      const result = relayStore.getDeltasSince(sinceCursor, limit);
-      return result;
-    }
-
     const result = await db.getUserDeltasSince(principal.userId, sinceCursor, limit);
     return result;
   });
@@ -208,11 +193,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       return reply.status(400).send({ error: parsed.error.message });
     }
 
-    if (principal === 'RELAY_API_KEY') {
-      relayStore.registerDevice(parsed.data);
-      return { success: true };
-    }
-
     await db.upsertDevice({
       id: parsed.data.id,
       userId: principal.userId,
@@ -227,10 +207,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     const principal = getAuthenticatedPrincipal(authHeader);
     if (!principal) {
       return reply.status(401).send({ error: 'Authentication required' });
-    }
-
-    if (principal === 'RELAY_API_KEY') {
-      return { devices: relayStore.listDevices() };
     }
 
     const devices = await db.listDevicesForUser(principal.userId);
