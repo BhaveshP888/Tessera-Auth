@@ -1,7 +1,17 @@
-import React from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkCard } from './BookmarkCard.js';
 import type { Bookmark, Collection } from '@tessera/schemas';
-import { Bookmark as BookmarkIcon, Plus } from 'lucide-react';
+import {
+  Archive,
+  Bookmark as BookmarkIcon,
+  Check,
+  Pin,
+  Plus,
+  RotateCcw,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useFilteredBookmarks, useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
 
@@ -12,6 +22,8 @@ export interface BookmarkListProps {
   onTogglePin?: (id: string) => void;
   onToggleArchive?: (id: string) => void;
   onDelete?: (id: string) => void;
+  onRestore?: (id: string) => void;
+  onPurge?: (id: string) => void;
   onSelectTag?: (tag: string) => void;
   onEditBookmark?: (bookmark: Bookmark) => void;
   searchQuery?: string;
@@ -19,16 +31,170 @@ export interface BookmarkListProps {
   onOpenAddModal?: () => void;
 }
 
+const RENDER_CHUNK = 60;
+
+const toolbarButtonStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '5px',
+  padding: '5px 9px',
+  borderRadius: 'var(--radius-sm)',
+  background: 'var(--surface)',
+  border: '1px solid var(--border)',
+  color: 'var(--text-secondary)',
+  fontSize: '11.5px',
+  fontWeight: 500,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+};
+
 export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const storeFilteredBookmarks = useFilteredBookmarks();
   const storeSearchQuery = useLibraryStore((s) => s.searchQuery);
   const storeViewLayout = useUIStore((s) => s.viewLayout);
   const storeOpenAddBookmarkModal = useUIStore((s) => s.openAddBookmarkModal);
+  const storeViewFilter = useLibraryStore((s) => s.viewFilter);
+  const storeSelectedCollectionId = useLibraryStore((s) => s.selectedCollectionId);
+  const storeSelectedTag = useLibraryStore((s) => s.selectedTag);
+  const storeCollections = useLibraryStore((s) => s.collections);
+
+  const bulkUpdateBookmarks = useLibraryStore((s) => s.bulkUpdateBookmarks);
+  const bulkDeleteBookmarks = useLibraryStore((s) => s.bulkDeleteBookmarks);
+  const bulkRestoreBookmarks = useLibraryStore((s) => s.bulkRestoreBookmarks);
+  const bulkPurgeBookmarks = useLibraryStore((s) => s.bulkPurgeBookmarks);
 
   const items = props.bookmarks !== undefined ? props.bookmarks : storeFilteredBookmarks;
   const searchQuery = props.searchQuery !== undefined ? props.searchQuery : storeSearchQuery;
   const viewLayout = props.viewLayout || storeViewLayout;
   const onOpenAddModal = props.onOpenAddModal || (() => storeOpenAddBookmarkModal(null));
+  const collections = props.collections || storeCollections;
+  const isTrashView =
+    props.bookmarks === undefined
+      ? storeViewFilter === 'trash'
+      : items.length > 0 && items.every((b) => Boolean(b.deletedAt));
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [visibleCount, setVisibleCount] = useState(RENDER_CHUNK);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const [moveCollectionId, setMoveCollectionId] = useState('');
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setVisibleCount(RENDER_CHUNK);
+  }, [
+    storeViewFilter,
+    storeSelectedCollectionId,
+    storeSelectedTag,
+    searchQuery,
+    props.bookmarks,
+  ]);
+
+  // Drop stale selections when bookmarks leave the current result set.
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const present = new Set(items.map((b) => b.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (present.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [items]);
+
+  const visibleItems = useMemo(
+    () => items.slice(0, visibleCount),
+    [items, visibleCount],
+  );
+
+  // Incrementally expand the rendered window as the sentinel approaches the viewport.
+  useEffect(() => {
+    if (visibleCount >= items.length) return;
+    const sentinel = sentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((count) => Math.min(items.length, count + RENDER_CHUNK));
+        }
+      },
+      { rootMargin: '600px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleCount, items.length]);
+
+  const toggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const selectedArray = useMemo(() => Array.from(selectedIds), [selectedIds]);
+  const allSelected = items.length > 0 && selectedArray.length === items.length;
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(items.map((b) => b.id)));
+    }
+  };
+
+  const clearSelection = () => setSelectedIds(new Set());
+
+  const handleBulkFavorite = () => {
+    bulkUpdateBookmarks(selectedArray, { isFavorite: true });
+    clearSelection();
+  };
+
+  const handleBulkPin = () => {
+    bulkUpdateBookmarks(selectedArray, { isPinned: true });
+    clearSelection();
+  };
+
+  const handleBulkArchive = () => {
+    bulkUpdateBookmarks(selectedArray, { isArchived: true });
+    clearSelection();
+  };
+
+  const handleBulkMove = (collectionId: string) => {
+    setMoveCollectionId(collectionId);
+    if (!collectionId) return;
+    bulkUpdateBookmarks(selectedArray, { collectionId });
+    setMoveCollectionId('');
+    clearSelection();
+  };
+
+  const handleBulkDelete = () => {
+    bulkDeleteBookmarks(selectedArray);
+    clearSelection();
+  };
+
+  const handleBulkRestore = () => {
+    bulkRestoreBookmarks(selectedArray);
+    clearSelection();
+  };
+
+  const handleBulkPurge = () => {
+    if (
+      !window.confirm(
+        `Permanently delete ${selectedArray.length} item${
+          selectedArray.length === 1 ? '' : 's'
+        }? This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    bulkPurgeBookmarks(selectedArray);
+    clearSelection();
+  };
 
   if (items.length === 0) {
     return (
@@ -56,17 +222,23 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
             marginBottom: '16px',
           }}
         >
-          <BookmarkIcon size={22} />
+          {isTrashView ? <Trash2 size={22} /> : <BookmarkIcon size={22} />}
         </div>
         <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '6px' }}>
-          {searchQuery ? `No results for "${searchQuery}"` : 'No bookmarks in this view'}
+          {searchQuery
+            ? `No results for "${searchQuery}"`
+            : isTrashView
+              ? 'Trash is empty'
+              : 'No bookmarks in this view'}
         </h3>
         <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', maxWidth: '320px', lineHeight: 1.45, marginBottom: '18px' }}>
           {searchQuery
             ? 'Try adjusting your search terms or clearing the active tag filter.'
-            : 'Save articles, docs, and links with zero-knowledge end-to-end encryption.'}
+            : isTrashView
+              ? 'Deleted bookmarks appear here so you can restore them or remove them permanently.'
+              : 'Save articles, docs, and links with zero-knowledge end-to-end encryption.'}
         </p>
-        {onOpenAddModal && !searchQuery && (
+        {onOpenAddModal && !searchQuery && !isTrashView && (
           <button
             onClick={onOpenAddModal}
             style={{
@@ -90,53 +262,198 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
     );
   }
 
+  const renderCard = (bookmark: Bookmark, isCompact: boolean) => (
+    <div key={bookmark.id} className="bookmark-window-item">
+      <BookmarkCard
+        bookmark={bookmark}
+        collections={props.collections}
+        onToggleFavorite={props.onToggleFavorite}
+        onTogglePin={props.onTogglePin}
+        onToggleArchive={props.onToggleArchive}
+        onDelete={props.onDelete}
+        onRestore={props.onRestore}
+        onPurge={props.onPurge}
+        onSelectTag={props.onSelectTag}
+        onEdit={props.onEditBookmark}
+        isCompact={isCompact}
+        isSelected={selectedIds.has(bookmark.id)}
+        onToggleSelect={toggleSelect}
+      />
+    </div>
+  );
+
+  const selectionToolbar = (
+    <div
+      className="bookmark-bulk-toolbar"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '10px',
+        flexWrap: 'wrap',
+        padding: '10px 28px 0 28px',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={allSelected}
+          aria-label="Select all bookmarks"
+          onClick={toggleSelectAll}
+          style={toolbarButtonStyle}
+        >
+          <span
+            style={{
+              width: '14px',
+              height: '14px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: '3px',
+              border: `1px solid ${allSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
+              background: allSelected ? 'var(--accent)' : 'transparent',
+              color: allSelected ? 'var(--accent-contrast)' : 'transparent',
+            }}
+          >
+            <Check size={10} strokeWidth={3} />
+          </span>
+          <span>{allSelected ? 'Clear selection' : 'Select all'}</span>
+        </button>
+        {selectedArray.length > 0 && (
+          <span style={{ fontSize: '11.5px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+            {selectedArray.length} selected
+          </span>
+        )}
+      </div>
+
+      {selectedArray.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+          {isTrashView ? (
+            <>
+              <button type="button" onClick={handleBulkRestore} style={toolbarButtonStyle}>
+                <RotateCcw size={12} />
+                <span>Restore</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleBulkPurge}
+                style={{ ...toolbarButtonStyle, color: '#f87171' }}
+              >
+                <Trash2 size={12} />
+                <span>Delete forever</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={handleBulkFavorite} style={toolbarButtonStyle}>
+                <Star size={12} />
+                <span>Favorite</span>
+              </button>
+              <button type="button" onClick={handleBulkPin} style={toolbarButtonStyle}>
+                <Pin size={12} />
+                <span>Pin</span>
+              </button>
+              <button type="button" onClick={handleBulkArchive} style={toolbarButtonStyle}>
+                <Archive size={12} />
+                <span>Archive</span>
+              </button>
+              <select
+                aria-label="Move selected bookmarks to collection"
+                value={moveCollectionId}
+                onChange={(e) => handleBulkMove(e.target.value)}
+                style={{
+                  ...toolbarButtonStyle,
+                  padding: '5px 8px',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <option value="">Move to…</option>
+                {(collections || []).map((col) => (
+                  <option key={col.id} value={col.id}>
+                    {col.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleBulkDelete}
+                style={{ ...toolbarButtonStyle, color: '#f87171' }}
+              >
+                <Trash2 size={12} />
+                <span>Trash</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={clearSelection}
+            title="Clear selection"
+            style={{ ...toolbarButtonStyle, padding: '5px 7px' }}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const renderSentinel = () =>
+    visibleCount < items.length ? (
+      <div
+        ref={sentinelRef}
+        style={{
+          display: 'flex',
+          justifyContent: 'center',
+          padding: '16px 0',
+        }}
+      >
+        <button
+          type="button"
+          onClick={() =>
+            setVisibleCount((count) => Math.min(items.length, count + RENDER_CHUNK))
+          }
+          style={toolbarButtonStyle}
+        >
+          Show more ({items.length - visibleCount} remaining)
+        </button>
+      </div>
+    ) : null;
+
   // Compact List Mode
   if (viewLayout === 'list') {
     return (
-      <div className="bookmark-list-container" style={{ padding: '16px 28px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-        {items.map((bookmark) => (
-          <BookmarkCard
-            key={bookmark.id}
-            bookmark={bookmark}
-            collections={props.collections}
-            onToggleFavorite={props.onToggleFavorite}
-            onTogglePin={props.onTogglePin}
-            onToggleArchive={props.onToggleArchive}
-            onDelete={props.onDelete}
-            onSelectTag={props.onSelectTag}
-            onEdit={props.onEditBookmark}
-            isCompact={true}
-          />
-        ))}
+      <div className="bookmark-list-wrapper">
+        {selectionToolbar}
+        <div
+          className="bookmark-list-container"
+          style={{ padding: '12px 28px 16px 28px', display: 'flex', flexDirection: 'column', gap: '4px' }}
+        >
+          {visibleItems.map((bookmark) => renderCard(bookmark, true))}
+          {renderSentinel()}
+        </div>
       </div>
     );
   }
 
   // Modern Responsive Grid Mode
   return (
-    <div
-      className="bookmark-grid-container"
-      style={{
-        padding: '20px 28px',
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
-        gap: '14px',
-      }}
-    >
-      {items.map((bookmark) => (
-        <BookmarkCard
-          key={bookmark.id}
-          bookmark={bookmark}
-          collections={props.collections}
-          onToggleFavorite={props.onToggleFavorite}
-          onTogglePin={props.onTogglePin}
-          onToggleArchive={props.onToggleArchive}
-          onDelete={props.onDelete}
-          onSelectTag={props.onSelectTag}
-          onEdit={props.onEditBookmark}
-          isCompact={false}
-        />
-      ))}
+    <div className="bookmark-list-wrapper">
+      {selectionToolbar}
+      <div
+        className="bookmark-grid-container"
+        style={{
+          padding: '12px 28px 20px 28px',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
+          gap: '14px',
+        }}
+      >
+        {visibleItems.map((bookmark) => renderCard(bookmark, false))}
+        {visibleCount < items.length && (
+          <div style={{ gridColumn: '1 / -1' }}>{renderSentinel()}</div>
+        )}
+      </div>
     </div>
   );
 };

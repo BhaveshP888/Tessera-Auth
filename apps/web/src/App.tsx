@@ -5,7 +5,8 @@ import { useAuthStore } from './store/useAuthStore.js';
 import { Header } from './components/Header.js';
 import { Sidebar } from './components/Sidebar.js';
 import { BookmarkList } from './components/BookmarkList.js';
-import { Lock, Shield, KeyRound } from 'lucide-react';
+import { Lock, Shield, KeyRound, Trash2, X } from 'lucide-react';
+import type { SortOption } from './store/useLibraryStore.js';
 
 // Lazy-loaded modals for fast initial page load and code splitting
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal.js').then((m) => ({ default: m.AddBookmarkModal })));
@@ -27,6 +28,12 @@ export const App: React.FC = () => {
   const selectedCollectionId = useLibraryStore((s) => s.selectedCollectionId);
   const collections = useLibraryStore((s) => s.collections);
   const viewFilter = useLibraryStore((s) => s.viewFilter);
+  const sortBy = useLibraryStore((s) => s.sortBy);
+  const setSortBy = useLibraryStore((s) => s.setSortBy);
+  const emptyTrash = useLibraryStore((s) => s.emptyTrash);
+  const trashToast = useLibraryStore((s) => s.trashToast);
+  const dismissTrashToast = useLibraryStore((s) => s.dismissTrashToast);
+  const undoDelete = useLibraryStore((s) => s.undoDelete);
   const searchQuery = useLibraryStore((s) => s.searchQuery);
 
   const openModal = useUIStore((s) => s.openModal);
@@ -36,6 +43,42 @@ export const App: React.FC = () => {
   useEffect(() => {
     checkSession().catch(() => {});
   }, [checkSession]);
+
+  // Handle PWA Web Share Target launches and app shortcuts
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const isShareTarget = window.location.pathname === '/share-target';
+    const action = params.get('action');
+    const query = params.get('q')?.trim() || '';
+
+    if (isShareTarget) {
+      const rawUrl = params.get('url')?.trim() || '';
+      const rawText = params.get('text')?.trim() || '';
+      const rawTitle = params.get('title')?.trim() || '';
+      let resolvedUrl = rawUrl;
+      if (!resolvedUrl && rawText) {
+        const match = rawText.match(/https?:\/\/[^\s]+/i);
+        resolvedUrl = match?.[0] || '';
+      }
+      if (rawUrl || rawText || rawTitle) {
+        const ui = useUIStore.getState();
+        ui.setShareDraft({
+          url: resolvedUrl,
+          title: rawTitle,
+          text: rawText && rawText !== resolvedUrl ? rawText : '',
+        });
+        ui.openAddBookmarkModal(null);
+      }
+      window.history.replaceState({}, '', '/');
+    } else if (action === 'add') {
+      useUIStore.getState().openAddBookmarkModal(null);
+      window.history.replaceState({}, '', '/');
+    } else if (query) {
+      useLibraryStore.getState().setSearchQuery(query);
+      window.history.replaceState({}, '', '/');
+    }
+  }, []);
 
   const filteredBookmarks = useFilteredBookmarks();
   const isViewingVault = activeSection === 'vault';
@@ -147,13 +190,15 @@ export const App: React.FC = () => {
                           ? `#${selectedTag}`
                           : selectedCollectionId
                             ? collections.find((c) => c.id === selectedCollectionId)?.name || 'Collection'
-                            : viewFilter === 'favorites'
-                              ? 'Favorites'
-                              : viewFilter === 'pinned'
-                                ? 'Pinned'
-                                : viewFilter === 'archived'
-                                  ? 'Archive'
-                                  : 'All Bookmarks'}
+                            : viewFilter === 'trash'
+                              ? 'Trash'
+                              : viewFilter === 'favorites'
+                                ? 'Favorites'
+                                : viewFilter === 'pinned'
+                                  ? 'Pinned'
+                                  : viewFilter === 'archived'
+                                    ? 'Archive'
+                                    : 'All Bookmarks'}
                     </h2>
                     {isViewingVault && (
                       <span
@@ -177,7 +222,7 @@ export const App: React.FC = () => {
                   </span>
                 </div>
 
-                {isViewingVault && (
+                {isViewingVault ? (
                   <button
                     onClick={lockVault}
                     style={{
@@ -195,6 +240,63 @@ export const App: React.FC = () => {
                     <Lock size={12} />
                     <span>Lock Vault</span>
                   </button>
+                ) : (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                      <span>Sort</span>
+                      <select
+                        aria-label="Sort bookmarks"
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as SortOption)}
+                        style={{
+                          padding: '5px 8px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-secondary)',
+                          fontSize: '12px',
+                          outline: 'none',
+                        }}
+                      >
+                        <option value="newest">Newest first</option>
+                        <option value="oldest">Oldest first</option>
+                        <option value="updated">Recently updated</option>
+                        <option value="title_asc">Title A–Z</option>
+                        <option value="title_desc">Title Z–A</option>
+                        <option value="domain">Domain</option>
+                      </select>
+                    </label>
+
+                    {viewFilter === 'trash' && filteredBookmarks.length > 0 && (
+                      <button
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              `Permanently delete ${filteredBookmarks.length} item${
+                                filteredBookmarks.length === 1 ? '' : 's'
+                              } from Trash? This cannot be undone.`,
+                            )
+                          ) {
+                            emptyTrash();
+                          }
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '5px 10px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                          color: '#f87171',
+                          fontSize: '12px',
+                        }}
+                      >
+                        <Trash2 size={12} />
+                        <span>Empty Trash</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -216,6 +318,54 @@ export const App: React.FC = () => {
         <AuthModal />
         <TwoFactorSettingsModal />
       </Suspense>
+
+      {/* Undo toast for soft-deleted bookmarks */}
+      {trashToast && (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            bottom: '20px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 120,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '12px',
+            padding: '10px 14px',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--surface-elevated)',
+            border: '1px solid var(--border-hover)',
+            boxShadow: 'var(--shadow-lg)',
+            color: 'var(--text-primary)',
+            fontSize: '12.5px',
+          }}
+        >
+          <span>{trashToast.message}</span>
+          <button
+            type="button"
+            onClick={undoDelete}
+            style={{
+              padding: '4px 10px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--accent)',
+              color: 'var(--accent-contrast)',
+              fontSize: '12px',
+              fontWeight: 600,
+            }}
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            onClick={dismissTrashToast}
+            title="Dismiss"
+            style={{ color: 'var(--text-muted)', display: 'flex', alignItems: 'center' }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

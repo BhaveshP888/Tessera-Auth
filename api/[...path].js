@@ -70326,8 +70326,8 @@ Invalid`
 var import_fastify = __toESM(require_fastify(), 1);
 var import_cors = __toESM(require_cors(), 1);
 var import_static = __toESM(require_static(), 1);
-import path3 from "node:path";
-import fs3 from "node:fs";
+import path2 from "node:path";
+import fs2 from "node:fs";
 
 // node_modules/.bun/zod@3.25.76/node_modules/zod/v3/helpers/util.js
 var util;
@@ -74160,6 +74160,55 @@ var CollectionSchema = objectType({
   createdAt: stringType().datetime(),
   updatedAt: stringType().datetime()
 });
+var ReaderContentSchema = objectType({
+  title: stringType().max(512).default(""),
+  excerpt: stringType().max(4096).default(""),
+  byline: stringType().max(512).optional(),
+  siteName: stringType().max(512).optional(),
+  text: stringType().max(200000).default(""),
+  paragraphs: arrayType(stringType().max(16384)).max(2000).default([]),
+  wordCount: numberType().int().nonnegative().default(0),
+  readingMinutes: numberType().int().nonnegative().default(0),
+  capturedAt: stringType().datetime()
+});
+var HighlightSchema = objectType({
+  id: stringType().min(1),
+  text: stringType().min(1).max(16384),
+  note: stringType().max(4096).optional(),
+  color: stringType().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  startOffset: numberType().int().nonnegative().optional(),
+  endOffset: numberType().int().nonnegative().optional(),
+  paragraphIndex: numberType().int().nonnegative().optional(),
+  createdAt: stringType().datetime(),
+  updatedAt: stringType().datetime()
+});
+var ArchiveSnapshotSchema = objectType({
+  archivedAt: stringType().datetime(),
+  finalUrl: stringType().url().or(stringType().length(0)).default(""),
+  statusCode: numberType().int().optional(),
+  contentType: stringType().max(256).optional(),
+  title: stringType().max(512).default(""),
+  excerpt: stringType().max(4096).default(""),
+  text: stringType().max(200000).default(""),
+  paragraphs: arrayType(stringType().max(16384)).max(2000).default([]),
+  wordCount: numberType().int().nonnegative().default(0),
+  readingMinutes: numberType().int().nonnegative().default(0)
+});
+var LinkHealthStatusSchema = enumType([
+  "unknown",
+  "ok",
+  "redirect",
+  "broken",
+  "unreachable"
+]);
+var LinkHealthSchema = objectType({
+  status: LinkHealthStatusSchema.default("unknown"),
+  statusCode: numberType().int().optional(),
+  finalUrl: stringType().optional(),
+  checkedAt: stringType().datetime(),
+  error: stringType().max(512).optional(),
+  consecutiveFailures: numberType().int().nonnegative().default(0)
+});
 var BookmarkSchema = objectType({
   id: stringType().min(1),
   url: stringType().url(),
@@ -74177,7 +74226,11 @@ var BookmarkSchema = objectType({
   createdAt: stringType().datetime(),
   updatedAt: stringType().datetime(),
   deletedAt: stringType().datetime().nullable().default(null),
-  versionClock: VectorClockSchema.default({})
+  versionClock: VectorClockSchema.default({}),
+  readerContent: ReaderContentSchema.optional(),
+  highlights: arrayType(HighlightSchema).optional(),
+  archiveSnapshot: ArchiveSnapshotSchema.optional(),
+  linkHealth: LinkHealthSchema.optional()
 });
 var CreateBookmarkInputSchema = BookmarkSchema.omit({
   id: true,
@@ -74195,7 +74248,11 @@ var CreateBookmarkInputSchema = BookmarkSchema.omit({
   isVault: true,
   isArchived: true,
   isFavorite: true,
-  isPinned: true
+  isPinned: true,
+  readerContent: true,
+  highlights: true,
+  archiveSnapshot: true,
+  linkHealth: true
 });
 var UpdateBookmarkInputSchema = CreateBookmarkInputSchema.partial();
 // packages/schemas/src/sync.ts
@@ -74322,6 +74379,15 @@ var AuditEventSchema = objectType({
 var PIN_REGEX = /^\d{7}$/;
 var VaultPinSchema = stringType().regex(PIN_REGEX, "Vault PIN must be exactly 7 numeric digits (0-9)");
 var VaultSyncPassphraseSchema = stringType().min(12, "Sync passphrase must be at least 12 characters long").refine((val) => !/^\d+$/.test(val), "Sync passphrase cannot be purely numeric. Use a passphrase with letters, words, or symbols.");
+var PasskeyUnlockConfigSchema = objectType({
+  credentialId: stringType().min(1),
+  rpId: stringType().min(1).optional(),
+  salt: stringType().min(1),
+  wrappedVaultKey: stringType().min(1),
+  wrappedVaultKeyNonce: stringType().min(1),
+  createdAt: stringType().datetime(),
+  label: stringType().max(64).optional()
+});
 var VaultConfigSchema = objectType({
   isConfigured: booleanType().default(false),
   pinSalt: stringType().default(""),
@@ -74333,7 +74399,20 @@ var VaultConfigSchema = objectType({
   syncPassphraseHash: stringType().optional(),
   encryptedVaultKeyWithPin: stringType().default(""),
   encryptedVaultKeyWithPassphrase: stringType().optional(),
-  autoLockTimeoutMinutes: numberType().int().min(1).max(60).default(5)
+  autoLockTimeoutMinutes: numberType().int().min(1).max(60).default(5),
+  passkeyUnlock: PasskeyUnlockConfigSchema.optional()
+});
+var RecoveryKitSchema = objectType({
+  format: literalType("tessera-vault-recovery-kit"),
+  version: literalType(1),
+  createdAt: stringType().datetime(),
+  kdf: objectType({
+    algorithm: literalType("PBKDF2-SHA256"),
+    iterations: literalType(200000),
+    salt: stringType().min(1)
+  }),
+  ciphertext: stringType().min(1),
+  nonce: stringType().min(1)
 });
 var VaultSetupInputSchema = objectType({
   pin: VaultPinSchema,
@@ -84674,369 +84753,6 @@ var verifyAuthentication = async (userId, response) => {
   }
 };
 
-// server/src/proxy/reader.ts
-import dns from "node:dns/promises";
-var normalizeUrl = (raw) => {
-  let trimmed = raw.trim();
-  if (!trimmed)
-    return "";
-  if (!/^https?:\/\//i.test(trimmed)) {
-    trimmed = `https://${trimmed}`;
-  }
-  return trimmed;
-};
-var cleanTrackingParams = (rawUrl) => {
-  try {
-    const normalized = normalizeUrl(rawUrl);
-    const parsed = new URL(normalized);
-    const trackingKeys = [
-      "utm_source",
-      "utm_medium",
-      "utm_campaign",
-      "utm_term",
-      "utm_content",
-      "fbclid",
-      "gclid",
-      "msclkid",
-      "mc_cid",
-      "mc_eid",
-      "ref",
-      "ref_src",
-      "source"
-    ];
-    for (const key of trackingKeys) {
-      parsed.searchParams.delete(key);
-    }
-    return parsed.toString();
-  } catch {
-    return normalizeUrl(rawUrl);
-  }
-};
-function parseIpv4ToNumber(host) {
-  const parts = host.split(".");
-  if (parts.length === 4) {
-    let num = 0;
-    for (let i = 0;i < 4; i++) {
-      const part = parts[i];
-      let octet;
-      if (/^0x[0-9a-f]+$/i.test(part)) {
-        octet = parseInt(part, 16);
-      } else if (/^0[0-7]+$/.test(part)) {
-        octet = parseInt(part, 8);
-      } else if (/^\d+$/.test(part)) {
-        octet = parseInt(part, 10);
-      } else {
-        return null;
-      }
-      if (octet < 0 || octet > 255)
-        return null;
-      num = num << 8 | octet;
-    }
-    return num >>> 0;
-  }
-  if (/^0x[0-9a-f]+$/i.test(host)) {
-    const n = parseInt(host, 16);
-    return n >= 0 && n <= 4294967295 ? n >>> 0 : null;
-  }
-  if (/^\d+$/.test(host)) {
-    const n = parseInt(host, 10);
-    return n >= 0 && n <= 4294967295 ? n >>> 0 : null;
-  }
-  return null;
-}
-function isPrivateOrReservedIpv4(ipNum) {
-  const b0 = ipNum >>> 24 & 255;
-  const b1 = ipNum >>> 16 & 255;
-  if (b0 === 0)
-    return true;
-  if (b0 === 127)
-    return true;
-  if (b0 === 10)
-    return true;
-  if (b0 === 172 && b1 >= 16 && b1 <= 31)
-    return true;
-  if (b0 === 192 && b1 === 168)
-    return true;
-  if (b0 === 169 && b1 === 254)
-    return true;
-  if (b0 === 100 && b1 >= 64 && b1 <= 127)
-    return true;
-  if (b0 === 192 && b1 === 0 && (ipNum >>> 8 & 255) === 2)
-    return true;
-  if (b0 >= 224)
-    return true;
-  return false;
-}
-function isPrivateOrReservedIp(ipStr) {
-  const cleanIp = ipStr.startsWith("[") && ipStr.endsWith("]") ? ipStr.slice(1, -1) : ipStr;
-  const ipv4Num = parseIpv4ToNumber(cleanIp);
-  if (ipv4Num !== null) {
-    return isPrivateOrReservedIpv4(ipv4Num);
-  }
-  const lower = cleanIp.toLowerCase();
-  if (lower === "::" || lower === "::1" || lower === "0:0:0:0:0:0:0:1") {
-    return true;
-  }
-  if (lower.startsWith("::ffff:")) {
-    const rest = lower.slice(7);
-    const mappedNum = parseIpv4ToNumber(rest);
-    if (mappedNum !== null) {
-      return isPrivateOrReservedIpv4(mappedNum);
-    }
-  }
-  if (lower.startsWith("fc") || lower.startsWith("fd")) {
-    return true;
-  }
-  if (lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb")) {
-    return true;
-  }
-  if (lower.startsWith("ff")) {
-    return true;
-  }
-  if (lower.startsWith("64:ff9b::")) {
-    const suffix = lower.slice("64:ff9b::".length);
-    if (suffix.includes(".")) {
-      const ipv4Num = parseIpv4ToNumber(suffix);
-      if (ipv4Num !== null)
-        return isPrivateOrReservedIpv4(ipv4Num);
-    }
-    const parts = suffix.split(":");
-    if (parts.length === 2) {
-      const p0 = parseInt(parts[0], 16);
-      const p1 = parseInt(parts[1], 16);
-      if (!isNaN(p0) && !isNaN(p1)) {
-        const ipNum = (p0 >> 8 & 255) << 24 | (p0 & 255) << 16 | (p1 >> 8 & 255) << 8 | p1 & 255;
-        return isPrivateOrReservedIpv4(ipNum >>> 0);
-      }
-    }
-    return true;
-  }
-  if (lower.startsWith("100::")) {
-    return true;
-  }
-  return false;
-}
-var isSafePublicUrl = async (targetUrl) => {
-  try {
-    const url = new URL(normalizeUrl(targetUrl));
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return false;
-    }
-    let host = url.hostname.toLowerCase();
-    if (host.startsWith("[") && host.endsWith("]")) {
-      host = host.slice(1, -1);
-    }
-    if (host === "localhost" || host === "::" || host === "::1" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".home.arpa")) {
-      return false;
-    }
-    if (isPrivateOrReservedIp(host)) {
-      return false;
-    }
-    try {
-      const addresses = await dns.lookup(host, { all: true });
-      if (!addresses || addresses.length === 0) {
-        return false;
-      }
-      for (const addr of addresses) {
-        if (isPrivateOrReservedIp(addr.address)) {
-          return false;
-        }
-      }
-    } catch {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-};
-var decodeHtmlEntities = (text) => {
-  return text.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&apos;/g, "'").replace(/&ndash;/g, "–").replace(/&mdash;/g, "—").replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code))).replace(/\s+/g, " ").trim();
-};
-var extractMetaTag = (html, nameOrProp) => {
-  const escaped = nameOrProp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const regex1 = new RegExp(`<meta\\s+[^>]*(?:name|property)=["']${escaped}["'][^>]*content=["']([^"']*)["']`, "i");
-  const match1 = html.match(regex1);
-  if (match1 && match1[1])
-    return decodeHtmlEntities(match1[1]);
-  const regex2 = new RegExp(`<meta\\s+[^>]*content=["']([^"']*)["'][^>]*(?:name|property)=["']${escaped}["']`, "i");
-  const match2 = html.match(regex2);
-  if (match2 && match2[1])
-    return decodeHtmlEntities(match2[1]);
-  return "";
-};
-var extractOpenGraphMetadata = (html, pageUrl) => {
-  let hostname = "";
-  let origin = "";
-  try {
-    const parsed = new URL(pageUrl);
-    hostname = parsed.hostname.replace(/^www\./, "");
-    origin = parsed.origin;
-  } catch {
-    hostname = pageUrl;
-  }
-  let title = extractMetaTag(html, "og:title") || extractMetaTag(html, "twitter:title") || extractMetaTag(html, "title");
-  if (!title) {
-    const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    if (titleTagMatch && titleTagMatch[1]) {
-      title = decodeHtmlEntities(titleTagMatch[1]);
-    }
-  }
-  if (!title) {
-    title = hostname || pageUrl;
-  }
-  const description = extractMetaTag(html, "og:description") || extractMetaTag(html, "description") || extractMetaTag(html, "twitter:description");
-  let previewImageUrl = extractMetaTag(html, "og:image") || extractMetaTag(html, "twitter:image") || extractMetaTag(html, "image");
-  let faviconUrl = "";
-  const iconMatch1 = html.match(/<link\s+[^>]*rel=["'](?:shortcut )?icon["'][^>]*href=["']([^"']*)["']/i);
-  const iconMatch2 = html.match(/<link\s+[^>]*href=["']([^"']*)["'][^>]*rel=["'](?:shortcut )?icon["']/i);
-  const iconHref = iconMatch1?.[1] || iconMatch2?.[1] || "";
-  if (iconHref) {
-    faviconUrl = iconHref;
-  }
-  try {
-    const base = new URL(pageUrl);
-    if (previewImageUrl && !previewImageUrl.startsWith("http://") && !previewImageUrl.startsWith("https://")) {
-      previewImageUrl = new URL(previewImageUrl, base).toString();
-    }
-    if (faviconUrl && !faviconUrl.startsWith("http://") && !faviconUrl.startsWith("https://")) {
-      faviconUrl = new URL(faviconUrl, base).toString();
-    }
-  } catch {}
-  if (!faviconUrl && origin) {
-    faviconUrl = `https://www.google.com/s2/favicons?domain=${hostname}&sz=64`;
-  }
-  return {
-    url: pageUrl,
-    title,
-    description,
-    faviconUrl,
-    previewImageUrl
-  };
-};
-var fetchPrivacyReaderMetadata = async (rawUrl) => {
-  let currentUrl = cleanTrackingParams(rawUrl);
-  if (!await isSafePublicUrl(currentUrl)) {
-    return { data: null, error: "Invalid or restricted URL" };
-  }
-  try {
-    const controller = new AbortController;
-    const timeout = setTimeout(() => controller.abort(), 7000);
-    let response = null;
-    let redirectCount = 0;
-    const maxRedirects = 3;
-    while (redirectCount <= maxRedirects) {
-      response = await fetch(currentUrl, {
-        signal: controller.signal,
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.9"
-        },
-        redirect: "manual"
-      });
-      if ([301, 302, 303, 307, 308].includes(response.status)) {
-        const location = response.headers.get("location");
-        if (!location)
-          break;
-        const nextUrl = new URL(location, currentUrl).toString();
-        if (!await isSafePublicUrl(nextUrl)) {
-          clearTimeout(timeout);
-          return { data: null, error: "Restricted redirect destination" };
-        }
-        currentUrl = nextUrl;
-        redirectCount++;
-        continue;
-      }
-      break;
-    }
-    clearTimeout(timeout);
-    if (!response || !response.ok) {
-      const parsed = new URL(currentUrl);
-      return {
-        data: {
-          url: currentUrl,
-          title: parsed.hostname.replace(/^www\./, ""),
-          description: "",
-          faviconUrl: `https://www.google.com/s2/favicons?domain=${parsed.hostname}&sz=64`,
-          previewImageUrl: ""
-        },
-        error: null
-      };
-    }
-    const MAX_RESPONSE_BYTES = 512 * 1024;
-    let html = "";
-    if (response.body) {
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let bytesRead = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done)
-          break;
-        if (value) {
-          bytesRead += value.byteLength;
-          html += decoder.decode(value, { stream: true });
-          if (bytesRead >= MAX_RESPONSE_BYTES) {
-            reader.cancel();
-            break;
-          }
-        }
-      }
-      html += decoder.decode();
-    } else {
-      const fullText = await response.text();
-      html = fullText.length > MAX_RESPONSE_BYTES ? fullText.slice(0, MAX_RESPONSE_BYTES) : fullText;
-    }
-    const metadata = extractOpenGraphMetadata(html, currentUrl);
-    return { data: metadata, error: null };
-  } catch {
-    try {
-      const parsed = new URL(currentUrl);
-      return {
-        data: {
-          url: currentUrl,
-          title: parsed.hostname.replace(/^www\./, ""),
-          description: "",
-          faviconUrl: `https://www.google.com/s2/favicons?domain=${parsed.hostname}&sz=64`,
-          previewImageUrl: ""
-        },
-        error: null
-      };
-    } catch {
-      return { data: null, error: "Failed to parse or reach URL" };
-    }
-  }
-};
-
-class UrlMetadataResolver {
-  cache = new Map;
-  maxCacheSize = 300;
-  ttlMs = 1000 * 60 * 60 * 2;
-  async resolve(rawUrl) {
-    const key = rawUrl.trim().toLowerCase();
-    const cached = this.cache.get(key);
-    const now = Date.now();
-    if (cached && now - cached.timestamp < this.ttlMs) {
-      return { data: cached.data, error: cached.error };
-    }
-    const result = await fetchPrivacyReaderMetadata(rawUrl);
-    if (this.cache.size >= this.maxCacheSize) {
-      const firstKey = this.cache.keys().next().value;
-      if (firstKey)
-        this.cache.delete(firstKey);
-    }
-    if (result.data) {
-      this.cache.set(key, { data: result.data, error: result.error, timestamp: now });
-    }
-    return result;
-  }
-  clearCache() {
-    this.cache.clear();
-  }
-}
-var urlMetadataResolver = new UrlMetadataResolver;
-
 // server/src/registry/extensions.ts
 var officialManifests = [
   {
@@ -85081,117 +84797,6 @@ class ExtensionRegistry {
   }
 }
 var extensionRegistry = new ExtensionRegistry;
-
-// server/src/relay/store.ts
-import fs from "node:fs";
-import path from "node:path";
-
-class SyncRelayStore {
-  globalCursor = 0;
-  changelog = [];
-  devices = new Map;
-  storageFilePath;
-  constructor() {
-    let dataDir = process.env["DATA_DIR"];
-    if (!dataDir) {
-      if (process.env["VERCEL"] || process.env["AWS_LAMBDA_FUNCTION_NAME"]) {
-        dataDir = path.join("/tmp", "tessera-data");
-      } else {
-        dataDir = path.resolve(process.cwd(), "data");
-      }
-    }
-    try {
-      if (!fs.existsSync(dataDir)) {
-        fs.mkdirSync(dataDir, { recursive: true });
-      }
-    } catch {}
-    this.storageFilePath = path.join(dataDir, "relay_changelog.json");
-    this.loadFromDisk();
-  }
-  loadFromDisk() {
-    try {
-      if (fs.existsSync(this.storageFilePath)) {
-        const raw = fs.readFileSync(this.storageFilePath, "utf-8");
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed.changelog)) {
-          this.changelog = parsed.changelog;
-          this.globalCursor = typeof parsed.globalCursor === "number" ? parsed.globalCursor : this.changelog.length;
-        }
-        if (Array.isArray(parsed.devices)) {
-          for (const d of parsed.devices) {
-            this.devices.set(d.id, d);
-          }
-        }
-      }
-    } catch (err) {
-      console.warn("[SyncRelayStore] Could not load changelog from disk:", err);
-    }
-  }
-  async saveToDiskAsync() {
-    try {
-      const dir = path.dirname(this.storageFilePath);
-      await fs.promises.mkdir(dir, { recursive: true });
-      const data = {
-        globalCursor: this.globalCursor,
-        changelog: this.changelog,
-        devices: Array.from(this.devices.values())
-      };
-      const tmpPath = `${this.storageFilePath}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-      await fs.promises.writeFile(tmpPath, JSON.stringify(data, null, 2), "utf-8");
-      await fs.promises.rename(tmpPath, this.storageFilePath);
-    } catch (err) {
-      console.warn("[SyncRelayStore] Could not persist changelog to disk (memory relay active):", err);
-    }
-  }
-  saveToDisk() {
-    this.saveToDiskAsync();
-  }
-  registerDevice(device) {
-    this.devices.set(device.id, device);
-    this.saveToDisk();
-  }
-  listDevices() {
-    return Array.from(this.devices.values());
-  }
-  appendDeltas(deltas) {
-    const now = new Date().toISOString();
-    for (const delta of deltas) {
-      this.globalCursor++;
-      this.changelog.push({
-        cursor: this.globalCursor,
-        delta,
-        receivedAt: now
-      });
-    }
-    this.saveToDisk();
-    return {
-      nextCursor: this.globalCursor,
-      count: deltas.length
-    };
-  }
-  getDeltasSince(sinceCursor, limit = 100) {
-    const matching = this.changelog.filter((entry) => entry.cursor > sinceCursor);
-    const sliced = matching.slice(0, limit);
-    const hasMore = matching.length > limit;
-    const nextCursor = sliced.length > 0 ? sliced[sliced.length - 1].cursor : sinceCursor;
-    return {
-      deltas: sliced.map((entry) => entry.delta),
-      nextCursor,
-      hasMore
-    };
-  }
-  wipeAll() {
-    this.changelog = [];
-    this.devices.clear();
-    this.globalCursor = 0;
-    try {
-      if (fs.existsSync(this.storageFilePath)) {
-        fs.unlinkSync(this.storageFilePath);
-      }
-    } catch {}
-  }
-}
-var relayStore = new SyncRelayStore;
 
 // node_modules/.bun/@libsql+core@0.18.0/node_modules/@libsql/core/lib-esm/api.js
 class LibsqlError extends Error {
@@ -89690,8 +89295,8 @@ function _createClient3(config) {
 
 // server/src/db/sqlite.ts
 import { createRequire as createRequire2 } from "node:module";
-import path2 from "node:path";
-import fs2 from "node:fs";
+import path from "node:path";
+import fs from "node:fs";
 import os from "node:os";
 var require2 = createRequire2(import.meta.url);
 
@@ -89705,18 +89310,18 @@ class TesseraDatabase {
       if (process.env["TURSO_DATABASE_URL"]) {
         url = process.env["TURSO_DATABASE_URL"];
       } else {
-        const dataDir = process.env["DATA_DIR"] || (process.env["VERCEL"] ? path2.join(os.tmpdir(), "tessera-data") : path2.resolve(process.cwd(), "data"));
-        if (!fs2.existsSync(dataDir)) {
+        const dataDir = process.env["DATA_DIR"] || (process.env["VERCEL"] ? path.join(os.tmpdir(), "tessera-data") : path.resolve(process.cwd(), "data"));
+        if (!fs.existsSync(dataDir)) {
           try {
-            fs2.mkdirSync(dataDir, { recursive: true });
+            fs.mkdirSync(dataDir, { recursive: true });
           } catch {}
         }
-        url = `file:${path2.join(dataDir, "tessera.sqlite3")}`;
+        url = `file:${path.join(dataDir, "tessera.sqlite3")}`;
       }
     } else if (url === ":memory:") {
       url = ":memory:";
     } else if (!url.startsWith("file:") && !url.startsWith("libsql:") && !url.startsWith("http:") && !url.startsWith("https:")) {
-      url = `file:${path2.resolve(url)}`;
+      url = `file:${path.resolve(url)}`;
     }
     if (url.startsWith("libsql:") || url.startsWith("http:") || url.startsWith("https:")) {
       this.client = createClient({
@@ -91215,6 +90820,8 @@ function argon2(type, password, salt, opts) {
   return argon2Output(B, p, laneLen, dkLen);
 }
 var argon2id = (password, salt, opts) => argon2(AT.Argon2id, password, salt, opts);
+// packages/core/src/crypto/passkey.ts
+var PASSKEY_INFO = new TextEncoder().encode("tessera-vault-passkey-v1");
 // node_modules/.bun/@noble+hashes@1.8.0/node_modules/@noble/hashes/esm/legacy.js
 var SHA1_IV = /* @__PURE__ */ Uint32Array.from([
   1732584193,
@@ -92580,6 +92187,21 @@ var auditLogsTable = sqliteTable("audit_logs", {
   index("idx_audit_timestamp").on(table.timestamp),
   index("idx_audit_type").on(table.type)
 ]);
+// packages/core/src/archive/duplicates.ts
+var TRACKING_QUERY_PARAMS = new Set([
+  "fbclid",
+  "gclid",
+  "gbraid",
+  "wbraid",
+  "msclkid",
+  "mc_cid",
+  "mc_eid",
+  "igshid",
+  "yclid",
+  "_hsenc",
+  "_hsmi",
+  "ref_src"
+]);
 // server/src/auth/jwt.ts
 import crypto3 from "node:crypto";
 var cachedJwtSecret = null;
@@ -93451,11 +93073,11 @@ var buildServer = async (options = {}) => {
   if (!process.env["VERCEL"]) {
     const candidatePaths = [
       process.env["WEB_DIST_PATH"],
-      path3.resolve(process.cwd(), "apps/web/dist"),
-      path3.resolve(process.cwd(), "../apps/web/dist"),
-      path3.resolve(process.cwd(), "web-dist")
+      path2.resolve(process.cwd(), "apps/web/dist"),
+      path2.resolve(process.cwd(), "../apps/web/dist"),
+      path2.resolve(process.cwd(), "web-dist")
     ].filter(Boolean);
-    const staticRoot = candidatePaths.find((p) => fs3.existsSync(p));
+    const staticRoot = candidatePaths.find((p) => fs2.existsSync(p));
     if (staticRoot) {
       await app.register(import_static.default, {
         root: staticRoot,
@@ -93495,10 +93117,6 @@ var buildServer = async (options = {}) => {
       return null;
     }
     const token = authHeader.slice(7).trim();
-    const relayApiKey = process.env["RELAY_API_KEY"];
-    if (relayApiKey && token === relayApiKey) {
-      return "RELAY_API_KEY";
-    }
     const payload = verifyAccessToken(token);
     if (payload) {
       return { userId: payload.sub };
@@ -93516,10 +93134,6 @@ var buildServer = async (options = {}) => {
       return reply.status(400).send({ error: parsed.error.message });
     }
     const { deltas } = parsed.data;
-    if (principal === "RELAY_API_KEY") {
-      const result = relayStore.appendDeltas(deltas);
-      return result;
-    }
     const result = await db.appendUserDeltas(principal.userId, deltas);
     return result;
   });
@@ -93534,10 +93148,6 @@ var buildServer = async (options = {}) => {
       return reply.status(400).send({ error: parsed.error.message });
     }
     const { sinceCursor, limit } = parsed.data;
-    if (principal === "RELAY_API_KEY") {
-      const result = relayStore.getDeltasSince(sinceCursor, limit);
-      return result;
-    }
     const result = await db.getUserDeltasSince(principal.userId, sinceCursor, limit);
     return result;
   });
@@ -93550,10 +93160,6 @@ var buildServer = async (options = {}) => {
     const parsed = RegisteredDeviceSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: parsed.error.message });
-    }
-    if (principal === "RELAY_API_KEY") {
-      relayStore.registerDevice(parsed.data);
-      return { success: true };
     }
     await db.upsertDevice({
       id: parsed.data.id,
@@ -93569,30 +93175,8 @@ var buildServer = async (options = {}) => {
     if (!principal) {
       return reply.status(401).send({ error: "Authentication required" });
     }
-    if (principal === "RELAY_API_KEY") {
-      return { devices: relayStore.listDevices() };
-    }
     const devices = await db.listDevicesForUser(principal.userId);
     return { devices };
-  });
-  const handleMetadataProxy = async (rawTargetUrl, reply) => {
-    if (!rawTargetUrl || !rawTargetUrl.trim()) {
-      return reply.status(400).send({ error: 'Parameter "url" is required' });
-    }
-    const { data, error } = await urlMetadataResolver.resolve(rawTargetUrl);
-    if (error || !data) {
-      return reply.status(400).send({ error: error || "Failed to fetch metadata" });
-    }
-    reply.header("Cache-Control", "public, max-age=86400, stale-while-revalidate=3600");
-    return { data, metadata: data };
-  };
-  app.get("/api/proxy/metadata", async (request, reply) => {
-    const query = request.query;
-    return handleMetadataProxy(query.url, reply);
-  });
-  app.post("/api/proxy/metadata", async (request, reply) => {
-    const body = request.body || {};
-    return handleMetadataProxy(body.url, reply);
   });
   app.get("/api/registry/extensions", async () => {
     return { extensions: extensionRegistry.listExtensions() };

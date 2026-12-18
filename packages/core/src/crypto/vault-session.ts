@@ -18,6 +18,7 @@ export interface IVaultSessionManager {
   isUnlocked(): boolean;
   setup(pin: string, passphrase?: string, masterKey?: Uint8Array): VaultConfig;
   unlock(pin: string, config: VaultConfig): boolean;
+  restoreSessionKey(key: Uint8Array): void;
   lock(): void;
   seal(bookmark: Bookmark): { ciphertext: string; nonce: string };
   unseal(ciphertext: string, nonce: string, entityId: string): Bookmark | null;
@@ -39,6 +40,20 @@ export class VaultSessionManager implements IVaultSessionManager {
 
   public getVaultMasterKey(): Uint8Array | null {
     return this.activeVaultMasterKey;
+  }
+
+  /**
+   * Restores an active vault session directly from a 32-byte Vault Master Key.
+   */
+  public restoreSessionKey(key: Uint8Array): void {
+    if (key.byteLength !== 32) {
+      throw new Error('Vault key must be exactly 32 bytes');
+    }
+    const keyCopy = new Uint8Array(key);
+    if (this.activeVaultMasterKey) {
+      this.activeVaultMasterKey.fill(0);
+    }
+    this.activeVaultMasterKey = keyCopy;
   }
 
   /**
@@ -203,10 +218,45 @@ export class VaultSessionManager implements IVaultSessionManager {
     const realPinKek = derivePinKey(userPin, pinSalt);
     const wrappedKeyPin = wrapVaultKey(syncedVaultMasterKey, realPinKek);
 
+    // The synced Vault Key differs from the local-only key, so any existing
+    // passkey envelope (wrapping the old key) must be removed and re-enrolled.
+    const { passkeyUnlock: _stalePasskey, ...configWithoutPasskey } = config;
     return {
-      ...config,
+      ...configWithoutPasskey,
       isSyncEnabled: true,
       syncPassphraseSalt: config.pinSalt,
+      encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
+    };
+  }
+
+  /**
+   * Re-wraps a known Vault Master Key under a new 7-digit PIN, preserving
+   * existing encryption/sync settings. Used by Recovery Kit restoration.
+   */
+  public rewrapWithPin(
+    vaultMasterKey: Uint8Array,
+    newPin: string,
+    baseConfig: VaultConfig,
+  ): VaultConfig {
+    if (!(vaultMasterKey instanceof Uint8Array) || vaultMasterKey.byteLength !== 32) {
+      throw new Error('Vault key must be exactly 32 bytes');
+    }
+    if (!isValidPin(newPin)) {
+      throw new Error('PIN must be exactly 7 numeric digits');
+    }
+    const pinSalt = generateVaultSalt();
+    const pinKek = derivePinKey(newPin, pinSalt);
+    const wrappedKeyPin = wrapVaultKey(vaultMasterKey, pinKek);
+    if (this.activeVaultMasterKey) {
+      this.activeVaultMasterKey.fill(0);
+    }
+    this.activeVaultMasterKey = new Uint8Array(vaultMasterKey);
+    return {
+      ...baseConfig,
+      isConfigured: true,
+      pinSalt: uint8ArrayToHex(pinSalt),
+      pinHash: '',
+      failedAttempts: 0,
       encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
     };
   }

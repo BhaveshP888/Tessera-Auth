@@ -37,6 +37,80 @@ export const CollectionSchema = z.object({
 export type Collection = z.infer<typeof CollectionSchema>;
 
 /**
+ * Locally extracted reader-mode content stored with a bookmark.
+ * This is captured on demand directly from the page origin and never via a
+ * server-side reader proxy.
+ */
+export const ReaderContentSchema = z.object({
+  title: z.string().max(512).default(''),
+  excerpt: z.string().max(4096).default(''),
+  byline: z.string().max(512).optional(),
+  siteName: z.string().max(512).optional(),
+  text: z.string().max(200_000).default(''),
+  paragraphs: z.array(z.string().max(16_384)).max(2_000).default([]),
+  wordCount: z.number().int().nonnegative().default(0),
+  readingMinutes: z.number().int().nonnegative().default(0),
+  capturedAt: z.string().datetime(),
+});
+export type ReaderContent = z.infer<typeof ReaderContentSchema>;
+
+/**
+ * A user highlight stored with a bookmark. Offsets are optional character
+ * offsets within the saved reader text so highlights survive re-rendering.
+ */
+export const HighlightSchema = z.object({
+  id: z.string().min(1),
+  text: z.string().min(1).max(16_384),
+  note: z.string().max(4096).optional(),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  startOffset: z.number().int().nonnegative().optional(),
+  endOffset: z.number().int().nonnegative().optional(),
+  paragraphIndex: z.number().int().nonnegative().optional(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type Highlight = z.infer<typeof HighlightSchema>;
+
+/**
+ * Offline archive snapshot of a bookmark's readable page content.
+ */
+export const ArchiveSnapshotSchema = z.object({
+  archivedAt: z.string().datetime(),
+  finalUrl: z.string().url().or(z.string().length(0)).default(''),
+  statusCode: z.number().int().optional(),
+  contentType: z.string().max(256).optional(),
+  title: z.string().max(512).default(''),
+  excerpt: z.string().max(4096).default(''),
+  text: z.string().max(200_000).default(''),
+  paragraphs: z.array(z.string().max(16_384)).max(2_000).default([]),
+  wordCount: z.number().int().nonnegative().default(0),
+  readingMinutes: z.number().int().nonnegative().default(0),
+});
+export type ArchiveSnapshot = z.infer<typeof ArchiveSnapshotSchema>;
+
+export const LinkHealthStatusSchema = z.enum([
+  'unknown',
+  'ok',
+  'redirect',
+  'broken',
+  'unreachable',
+]);
+export type LinkHealthStatus = z.infer<typeof LinkHealthStatusSchema>;
+
+/**
+ * Result of a local link-health check.
+ */
+export const LinkHealthSchema = z.object({
+  status: LinkHealthStatusSchema.default('unknown'),
+  statusCode: z.number().int().optional(),
+  finalUrl: z.string().optional(),
+  checkedAt: z.string().datetime(),
+  error: z.string().max(512).optional(),
+  consecutiveFailures: z.number().int().nonnegative().default(0),
+});
+export type LinkHealth = z.infer<typeof LinkHealthSchema>;
+
+/**
  * Core Bookmark entity schema.
  */
 export const BookmarkSchema = z.object({
@@ -57,6 +131,10 @@ export const BookmarkSchema = z.object({
   updatedAt: z.string().datetime(),
   deletedAt: z.string().datetime().nullable().default(null),
   versionClock: VectorClockSchema.default({}),
+  readerContent: ReaderContentSchema.optional(),
+  highlights: z.array(HighlightSchema).optional(),
+  archiveSnapshot: ArchiveSnapshotSchema.optional(),
+  linkHealth: LinkHealthSchema.optional(),
 });
 export type Bookmark = z.infer<typeof BookmarkSchema>;
 
@@ -80,6 +158,10 @@ export const CreateBookmarkInputSchema = BookmarkSchema.omit({
   isArchived: true,
   isFavorite: true,
   isPinned: true,
+  readerContent: true,
+  highlights: true,
+  archiveSnapshot: true,
+  linkHealth: true,
 });
 export type CreateBookmarkInput = z.infer<typeof CreateBookmarkInputSchema>;
 

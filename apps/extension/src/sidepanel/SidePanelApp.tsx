@@ -1,0 +1,825 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Archive,
+  Bookmark as BookmarkIcon,
+  Copy,
+  FolderPlus,
+  Loader2,
+  Lock,
+  Pin,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Star,
+  Unlock,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
+import { findDuplicateGroups, searchBookmarksWithContent } from '@tessera/core';
+import type { Bookmark, Collection } from '@tessera/schemas';
+
+import { AccountMenu } from '../components/AccountMenu.js';
+import { AuthPanel } from '../components/AuthPanel.js';
+import { BookmarkCard } from '../components/BookmarkCard.js';
+import { BookmarkForm } from '../components/BookmarkForm.js';
+import { DuplicateMergePanel } from '../components/DuplicateMergePanel.js';
+import { ReaderPanel } from '../components/ReaderPanel.js';
+import { VaultGate } from '../components/VaultGate.js';
+import { VaultSecurityPanel } from '../components/VaultSecurityPanel.js';
+import { parseRuntimeMessage } from '../shared/bridge-protocol.js';
+import { validateHttpUrl } from '../shared/url-match.js';
+import { initExtensionStore, useExtensionStore } from '../shared/useExtensionStore.js';
+
+type LibrarySection = 'all' | 'favorites' | 'pinned' | 'archived' | 'vault';
+
+interface DrawerState {
+  mode: 'create' | 'edit';
+  initialUrl?: string;
+  initialTitle?: string;
+  editingBookmark?: Bookmark | null;
+}
+
+const SECTION_TABS: ReadonlyArray<{
+  id: LibrarySection;
+  label: string;
+}> = [
+  { id: 'all', label: 'All' },
+  { id: 'favorites', label: 'Favorites' },
+  { id: 'pinned', label: 'Pinned' },
+  { id: 'archived', label: 'Archived' },
+  { id: 'vault', label: 'Vault' },
+];
+
+export const SidePanelApp: React.FC = () => {
+  const isInitialized = useExtensionStore((s) => s.isInitialized);
+  const isAuthenticated = useExtensionStore((s) => s.isAuthenticated);
+  const isLoading = useExtensionStore((s) => s.isLoading);
+  const isSyncing = useExtensionStore((s) => s.isSyncing);
+  const syncError = useExtensionStore((s) => s.syncError);
+  const storeError = useExtensionStore((s) => s.error);
+  const pendingDeltasCount = useExtensionStore((s) => s.pendingDeltasCount);
+  const bookmarks = useExtensionStore((s) => s.bookmarks);
+  const collections = useExtensionStore((s) => s.collections);
+  const tags = useExtensionStore((s) => s.tags);
+  const isVaultUnlocked = useExtensionStore((s) => s.isVaultUnlocked);
+
+  const checkSession = useExtensionStore((s) => s.checkSession);
+  const performSync = useExtensionStore((s) => s.performSync);
+  const reloadFromExternalStorage = useExtensionStore((s) => s.reloadFromExternalStorage);
+  const toggleFavorite = useExtensionStore((s) => s.toggleFavorite);
+  const togglePin = useExtensionStore((s) => s.togglePin);
+  const toggleArchive = useExtensionStore((s) => s.toggleArchive);
+  const deleteBookmark = useExtensionStore((s) => s.deleteBookmark);
+  const addCollection = useExtensionStore((s) => s.addCollection);
+  const mergeDuplicateBookmarks = useExtensionStore((s) => s.mergeDuplicateBookmarks);
+  const lockVault = useExtensionStore((s) => s.lockVault);
+
+  const [activeSection, setActiveSection] = useState<LibrarySection>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string>('');
+  const [selectedTag, setSelectedTag] = useState<string>('');
+  const [showAccountMenu, setShowAccountMenu] = useState(false);
+  const [drawer, setDrawer] = useState<DrawerState | null>(null);
+  const [showNewCollectionForm, setShowNewCollectionForm] = useState(false);
+  const [newCollectionName, setNewCollectionName] = useState('');
+  const [collectionError, setCollectionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [readerBookmarkId, setReaderBookmarkId] = useState<string | null>(null);
+  const [showDuplicates, setShowDuplicates] = useState(false);
+  const [showVaultSecurity, setShowVaultSecurity] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const bootstrap = async (): Promise<void> => {
+      await initExtensionStore();
+      if (!isMounted) return;
+      const sessionResult = await checkSession();
+      if (!isMounted) return;
+      if (sessionResult.success) {
+        await performSync();
+      }
+    };
+
+    void bootstrap();
+
+    const handleStorageChanged = (changes: Record<string, chrome.storage.StorageChange>): void => {
+      const hasRelevantKey = Object.keys(changes).some(
+        (key) =>
+          key.startsWith('tessera_v1_') ||
+          key.startsWith('tessera_ext_') ||
+          key === 'tessera_vault_session_key',
+      );
+      if (hasRelevantKey) {
+        void reloadFromExternalStorage();
+      }
+    };
+
+    const handleRuntimeMessage = (message: unknown): void => {
+      const parsed = parseRuntimeMessage(message);
+      if (!parsed) return;
+      if (parsed.type === 'TESSERA_VAULT_LOCKED' || parsed.type === 'TESSERA_VAULT_UNLOCKED') {
+        void reloadFromExternalStorage();
+      }
+    };
+
+    if (typeof chrome !== 'undefined') {
+      chrome.storage?.onChanged?.addListener(handleStorageChanged);
+      chrome.runtime?.onMessage?.addListener(handleRuntimeMessage);
+    }
+
+    return () => {
+      isMounted = false;
+      if (typeof chrome !== 'undefined') {
+        chrome.storage?.onChanged?.removeListener(handleStorageChanged);
+        chrome.runtime?.onMessage?.removeListener(handleRuntimeMessage);
+      }
+    };
+  }, [checkSession, performSync, reloadFromExternalStorage]);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setDrawer(null);
+      setShowAccountMenu(false);
+      setShowNewCollectionForm(false);
+      setNewCollectionName('');
+      setCollectionError(null);
+      setActionError(null);
+      setReaderBookmarkId(null);
+      setShowDuplicates(false);
+      setShowVaultSecurity(false);
+      return;
+    }
+
+    if (!isVaultUnlocked && (drawer?.editingBookmark?.isVault || activeSection === 'vault')) {
+      setDrawer(null);
+    }
+    if (!isVaultUnlocked || activeSection !== 'vault') {
+      setShowVaultSecurity(false);
+    }
+    if (readerBookmarkId) {
+      const readerTarget = bookmarks.find((item) => item.id === readerBookmarkId);
+      if (!readerTarget || (readerTarget.isVault && !isVaultUnlocked)) {
+        setReaderBookmarkId(null);
+      }
+    }
+  }, [activeSection, bookmarks, drawer, isAuthenticated, isVaultUnlocked, readerBookmarkId]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      const target = event.target;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable);
+
+      if (event.key === '/' && !isEditable && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        if (drawer) {
+          setDrawer(null);
+        } else if (showAccountMenu) {
+          setShowAccountMenu(false);
+        } else if (showNewCollectionForm) {
+          setShowNewCollectionForm(false);
+          setNewCollectionName('');
+          setCollectionError(null);
+        } else if (readerBookmarkId) {
+          setReaderBookmarkId(null);
+        } else if (showVaultSecurity) {
+          setShowVaultSecurity(false);
+        } else if (showDuplicates) {
+          setShowDuplicates(false);
+        } else if (searchQuery) {
+          setSearchQuery('');
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    drawer,
+    readerBookmarkId,
+    searchQuery,
+    showAccountMenu,
+    showDuplicates,
+    showNewCollectionForm,
+    showVaultSecurity,
+  ]);
+
+  const collectionById = useMemo(() => {
+    const map = new Map<string, Collection>();
+    for (const col of collections) {
+      map.set(col.id, col);
+    }
+    return map;
+  }, [collections]);
+
+  const availableTags = useMemo(() => {
+    const tagSet = new Set<string>();
+    for (const t of tags) {
+      if (t.name) tagSet.add(t.name);
+    }
+    for (const b of bookmarks) {
+      if (b.isVault && !isVaultUnlocked) continue;
+      for (const tag of b.tags) {
+        if (tag) tagSet.add(tag);
+      }
+    }
+    return Array.from(tagSet).sort((a, b) => a.localeCompare(b));
+  }, [bookmarks, isVaultUnlocked, tags]);
+
+  const visibleMatches = useMemo(() => {
+    if (activeSection === 'vault' && !isVaultUnlocked) {
+      return [];
+    }
+
+    const sectionFiltered = bookmarks.filter((bookmark) => {
+      if (activeSection === 'vault') {
+        return bookmark.isVault;
+      }
+      if (bookmark.isVault) {
+        return false;
+      }
+      switch (activeSection) {
+        case 'favorites':
+          return bookmark.isFavorite && !bookmark.isArchived;
+        case 'pinned':
+          return bookmark.isPinned && !bookmark.isArchived;
+        case 'archived':
+          return bookmark.isArchived;
+        case 'all':
+        default:
+          return !bookmark.isArchived;
+      }
+    });
+
+    const facetFiltered = sectionFiltered.filter((bookmark) => {
+      if (selectedCollectionId && bookmark.collectionId !== selectedCollectionId) {
+        return false;
+      }
+      if (selectedTag && !bookmark.tags.includes(selectedTag)) {
+        return false;
+      }
+      return true;
+    });
+
+    const trimmedQuery = searchQuery.trim();
+    if (!trimmedQuery) {
+      return [...facetFiltered]
+        .sort((a, b) => {
+          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+          return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+        })
+        .map((bookmark) => ({
+          bookmark,
+          snippet: null as string | null,
+          matchedIn: [] as string[],
+        }));
+    }
+
+    return searchBookmarksWithContent(facetFiltered, trimmedQuery).map((match) => ({
+      bookmark: match.bookmark,
+      snippet: match.snippet,
+      matchedIn: match.matchedIn,
+    }));
+  }, [
+    activeSection,
+    bookmarks,
+    isVaultUnlocked,
+    searchQuery,
+    selectedCollectionId,
+    selectedTag,
+  ]);
+
+  const duplicateGroups = useMemo(
+    () => findDuplicateGroups(bookmarks, { isVaultUnlocked }),
+    [bookmarks, isVaultUnlocked],
+  );
+
+  const readerBookmark = useMemo(() => {
+    if (!readerBookmarkId) return null;
+    const target = bookmarks.find((bookmark) => bookmark.id === readerBookmarkId) ?? null;
+    if (!target) return null;
+    if (target.isVault && !isVaultUnlocked) return null;
+    return target;
+  }, [bookmarks, isVaultUnlocked, readerBookmarkId]);
+
+  const handleOpenBookmark = useCallback((rawUrl: string): void => {
+    const safeUrl = validateHttpUrl(rawUrl);
+    if (!safeUrl) {
+      setActionError('Blocked unsafe or invalid bookmark URL.');
+      return;
+    }
+    setActionError(null);
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+      chrome.tabs.create({ url: safeUrl });
+    } else {
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    }
+  }, []);
+
+  const handleSaveCurrentTab = useCallback((): void => {
+    setActionError(null);
+    if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        const tab = tabs[0];
+        const safeUrl = tab?.url ? validateHttpUrl(tab.url) : null;
+        setDrawer({
+          mode: 'create',
+          initialUrl: safeUrl ?? '',
+          initialTitle: tab?.title ?? '',
+          editingBookmark: null,
+        });
+      });
+    } else {
+      setDrawer({
+        mode: 'create',
+        initialUrl: '',
+        initialTitle: '',
+        editingBookmark: null,
+      });
+    }
+  }, []);
+
+  const handleCreateCollection = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault();
+    const trimmed = newCollectionName.trim();
+    if (!trimmed) {
+      setCollectionError('Collection name is required.');
+      return;
+    }
+    setCollectionError(null);
+    const result = await addCollection(trimmed);
+    if (!result.success) {
+      setCollectionError(result.error ?? 'Failed to create collection.');
+      return;
+    }
+    if (result.collection) {
+      setSelectedCollectionId(result.collection.id);
+    }
+    setNewCollectionName('');
+    setShowNewCollectionForm(false);
+  };
+
+  const handleToggleFavorite = useCallback(
+    async (id: string): Promise<void> => {
+      const res = await toggleFavorite(id);
+      if (!res.success) {
+        setActionError(res.error ?? 'Failed to update favorite status.');
+      } else {
+        setActionError(null);
+      }
+    },
+    [toggleFavorite],
+  );
+
+  const handleTogglePin = useCallback(
+    async (id: string): Promise<void> => {
+      const res = await togglePin(id);
+      if (!res.success) {
+        setActionError(res.error ?? 'Failed to update pin status.');
+      } else {
+        setActionError(null);
+      }
+    },
+    [togglePin],
+  );
+
+  const handleToggleArchive = useCallback(
+    async (id: string): Promise<void> => {
+      const res = await toggleArchive(id);
+      if (!res.success) {
+        setActionError(res.error ?? 'Failed to update archive status.');
+      } else {
+        setActionError(null);
+      }
+    },
+    [toggleArchive],
+  );
+
+  const handleDeleteBookmark = useCallback(
+    async (id: string): Promise<void> => {
+      const res = await deleteBookmark(id);
+      if (!res.success) {
+        setActionError(res.error ?? 'Failed to delete bookmark.');
+      } else {
+        setActionError(null);
+      }
+    },
+    [deleteBookmark],
+  );
+
+  const handleMergeDuplicates = useCallback(
+    async (
+      primaryId: string,
+      duplicateIds: string[],
+    ): Promise<{ success: boolean; error?: string }> => {
+      const res = await mergeDuplicateBookmarks(primaryId, duplicateIds);
+      if (!res.success) {
+        return { success: false, error: res.error ?? 'Failed to merge duplicate bookmarks.' };
+      }
+      setActionError(null);
+      return { success: true };
+    },
+    [mergeDuplicateBookmarks],
+  );
+
+  if (!isInitialized) {
+    return (
+      <main className="tessera-panel-shell tessera-sidepanel-centered">
+        <Loader2 className="animate-spin" size={24} aria-hidden="true" />
+        <p className="tessera-sidepanel-muted">Loading Tessera Library...</p>
+      </main>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <main className="tessera-panel-shell">
+        <AuthPanel />
+      </main>
+    );
+  }
+
+  const isVaultLockedView = activeSection === 'vault' && !isVaultUnlocked;
+  const hasActiveFilters = Boolean(selectedCollectionId || selectedTag || searchQuery.trim());
+  const displayError = actionError ?? syncError ?? storeError;
+  const canRenderDrawer =
+    drawer !== null &&
+    (isVaultUnlocked || (!drawer.editingBookmark?.isVault && activeSection !== 'vault'));
+
+  return (
+    <main className="tessera-panel-shell">
+      <header className="tessera-sidepanel-topbar">
+        <div className="tessera-sidepanel-search-wrap">
+          <Search size={15} className="tessera-sidepanel-search-icon" aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            className="tessera-input tessera-sidepanel-search-input"
+            placeholder="Search library... (/)"
+            aria-label="Search bookmarks"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="tessera-btn-icon tessera-sidepanel-search-clear"
+              aria-label="Clear search"
+              onClick={() => setSearchQuery('')}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+
+        <div className="tessera-sidepanel-topbar-actions">
+          <button
+            type="button"
+            className="tessera-btn tessera-btn-secondary tessera-btn-compact"
+            onClick={() => void performSync()}
+            disabled={isSyncing}
+            aria-label="Sync bookmarks"
+            title="Sync with server"
+          >
+            <RefreshCw size={14} className={isSyncing ? 'animate-spin' : undefined} />
+            <span>Sync</span>
+            {pendingDeltasCount > 0 && (
+              <span className="tessera-badge" aria-label={`${pendingDeltasCount} pending changes`}>
+                {pendingDeltasCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="tessera-btn tessera-btn-primary tessera-btn-compact"
+            onClick={handleSaveCurrentTab}
+            disabled={activeSection === 'vault' && !isVaultUnlocked}
+            title={
+              activeSection === 'vault' && !isVaultUnlocked
+                ? 'Unlock Vault to save into Vault'
+                : 'Save current tab'
+            }
+          >
+            <Plus size={14} />
+            <span>Save Tab</span>
+          </button>
+
+          <button
+            type="button"
+            className="tessera-btn-icon"
+            aria-label="Account menu"
+            aria-expanded={showAccountMenu}
+            onClick={() => setShowAccountMenu((prev) => !prev)}
+          >
+            <UserIcon size={16} />
+          </button>
+        </div>
+      </header>
+
+      {showAccountMenu && (
+        <div className="tessera-sidepanel-popover">
+          <AccountMenu onSignedOut={() => setShowAccountMenu(false)} />
+        </div>
+      )}
+
+      <nav className="tessera-sidepanel-tabs" aria-label="Library sections">
+        {SECTION_TABS.map((tab) => {
+          const isActive = activeSection === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              className={`tessera-sidepanel-tab ${isActive ? 'is-active' : ''}`}
+              aria-current={isActive ? 'page' : undefined}
+              onClick={() => setActiveSection(tab.id)}
+            >
+              {tab.id === 'favorites' && <Star size={13} aria-hidden="true" />}
+              {tab.id === 'pinned' && <Pin size={13} aria-hidden="true" />}
+              {tab.id === 'archived' && <Archive size={13} aria-hidden="true" />}
+              {tab.id === 'vault' &&
+                (isVaultUnlocked ? (
+                  <Unlock size={13} aria-hidden="true" />
+                ) : (
+                  <Lock size={13} aria-hidden="true" />
+                ))}
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+
+        {activeSection === 'vault' && isVaultUnlocked && (
+          <>
+            <button
+              type="button"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact tessera-sidepanel-lock-btn"
+              aria-expanded={showVaultSecurity}
+              onClick={() => setShowVaultSecurity((prev) => !prev)}
+              title="Passkey unlock and recovery kit"
+            >
+              <ShieldCheck size={12} />
+              <span>Security</span>
+            </button>
+            <button
+              type="button"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact tessera-sidepanel-lock-btn"
+              onClick={() => {
+                setShowVaultSecurity(false);
+                setReaderBookmarkId(null);
+                void lockVault();
+              }}
+            >
+              <Lock size={12} />
+              <span>Lock</span>
+            </button>
+          </>
+        )}
+      </nav>
+
+      {!isVaultLockedView && (
+        <section className="tessera-sidepanel-filters" aria-label="Filters">
+          <div className="tessera-sidepanel-filter-row">
+            <select
+              className="tessera-select"
+              aria-label="Filter by collection"
+              value={selectedCollectionId}
+              onChange={(e) => setSelectedCollectionId(e.target.value)}
+            >
+              <option value="">All Collections</option>
+              {collections.map((col) => (
+                <option key={col.id} value={col.id}>
+                  {col.name}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact"
+              onClick={() => {
+                setShowNewCollectionForm((prev) => !prev);
+                setCollectionError(null);
+              }}
+            >
+              <FolderPlus size={13} />
+              <span>+ Collection</span>
+            </button>
+
+            <button
+              type="button"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact"
+              aria-expanded={showDuplicates}
+              onClick={() => setShowDuplicates((prev) => !prev)}
+              title="Find and merge duplicate bookmarks"
+            >
+              <Copy size={13} />
+              <span>
+                Duplicates
+                {duplicateGroups.length > 0 ? ` (${duplicateGroups.length})` : ''}
+              </span>
+            </button>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="tessera-btn tessera-btn-ghost tessera-btn-compact"
+                onClick={() => {
+                  setSelectedCollectionId('');
+                  setSelectedTag('');
+                  setSearchQuery('');
+                }}
+              >
+                <X size={12} />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
+
+          {showNewCollectionForm && (
+            <form
+              className="tessera-sidepanel-inline-form"
+              onSubmit={(e) => void handleCreateCollection(e)}
+            >
+              <input
+                type="text"
+                className="tessera-input"
+                placeholder="New collection name"
+                aria-label="New collection name"
+                value={newCollectionName}
+                onChange={(e) => setNewCollectionName(e.target.value)}
+                autoFocus
+              />
+              <button type="submit" className="tessera-btn tessera-btn-primary tessera-btn-compact">
+                Add
+              </button>
+              <button
+                type="button"
+                className="tessera-btn tessera-btn-ghost tessera-btn-compact"
+                onClick={() => {
+                  setShowNewCollectionForm(false);
+                  setNewCollectionName('');
+                  setCollectionError(null);
+                }}
+              >
+                Cancel
+              </button>
+              {collectionError && (
+                <div className="tessera-alert tessera-alert-danger" role="alert">
+                  <AlertCircle size={14} aria-hidden="true" />
+                  <span>{collectionError}</span>
+                </div>
+              )}
+            </form>
+          )}
+
+          {availableTags.length > 0 && (
+            <div className="tessera-sidepanel-tag-pills" role="list" aria-label="Filter by tag">
+              {availableTags.map((tag) => {
+                const isSelected = selectedTag === tag;
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    role="listitem"
+                    className={`tessera-tag-pill ${isSelected ? 'is-active' : ''}`}
+                    onClick={() => setSelectedTag(isSelected ? '' : tag)}
+                  >
+                    #{tag}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {displayError && (
+        <div className="tessera-sidepanel-alert-wrap">
+          <div className="tessera-alert tessera-alert-danger" role="alert">
+            <AlertCircle size={15} aria-hidden="true" />
+            <span>{displayError}</span>
+          </div>
+        </div>
+      )}
+
+      {activeSection === 'vault' && isVaultUnlocked && showVaultSecurity && (
+        <VaultSecurityPanel onClose={() => setShowVaultSecurity(false)} />
+      )}
+
+      {showDuplicates && !isVaultLockedView && (
+        <section className="tessera-sidepanel-drawer" aria-label="Duplicate bookmarks">
+          <DuplicateMergePanel
+            groups={duplicateGroups}
+            onMerge={handleMergeDuplicates}
+            onClose={() => setShowDuplicates(false)}
+          />
+        </section>
+      )}
+
+      {readerBookmark && (
+        <section
+          className="tessera-sidepanel-drawer"
+          style={{ padding: 0 }}
+          aria-label="Reader mode"
+        >
+          <ReaderPanel bookmark={readerBookmark} onClose={() => setReaderBookmarkId(null)} />
+        </section>
+      )}
+
+      {canRenderDrawer && (
+        <section
+          className="tessera-sidepanel-drawer"
+          aria-label={drawer.mode === 'edit' ? 'Edit bookmark' : 'Save bookmark'}
+        >
+          <div className="tessera-sidepanel-drawer-header">
+            <h2>{drawer.mode === 'edit' ? 'Edit Bookmark' : 'Save Current Tab'}</h2>
+            <button
+              type="button"
+              className="tessera-btn-icon"
+              aria-label="Close drawer"
+              onClick={() => setDrawer(null)}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <BookmarkForm
+            initialUrl={drawer.initialUrl}
+            initialTitle={drawer.initialTitle}
+            editingBookmark={drawer.editingBookmark ?? null}
+            defaultIsVault={activeSection === 'vault'}
+            onSaved={() => setDrawer(null)}
+            onCancel={() => setDrawer(null)}
+            onRequestVaultUnlock={() => {
+              setDrawer(null);
+              setActiveSection('vault');
+            }}
+          />
+        </section>
+      )}
+
+      <section className="tessera-sidepanel-content" aria-label="Bookmark list">
+        {isVaultLockedView ? (
+          <VaultGate />
+        ) : isLoading && visibleMatches.length === 0 ? (
+          <div className="tessera-sidepanel-empty">
+            <Loader2 className="animate-spin" size={22} aria-hidden="true" />
+            <p className="tessera-sidepanel-muted">Loading bookmarks...</p>
+          </div>
+        ) : visibleMatches.length === 0 ? (
+          <div className="tessera-sidepanel-empty">
+            <BookmarkIcon size={24} aria-hidden="true" />
+            <p className="tessera-sidepanel-muted">
+              {hasActiveFilters
+                ? 'No bookmarks match your current filters.'
+                : activeSection === 'vault'
+                  ? 'Your Private Vault is empty.'
+                  : 'No bookmarks in this section yet.'}
+            </p>
+          </div>
+        ) : (
+          <div className="tessera-sidepanel-list">
+            {visibleMatches.map(({ bookmark, snippet, matchedIn }) => (
+              <BookmarkCard
+                key={bookmark.id}
+                bookmark={bookmark}
+                collection={
+                  bookmark.collectionId
+                    ? (collectionById.get(bookmark.collectionId) ?? null)
+                    : null
+                }
+                onOpen={handleOpenBookmark}
+                onOpenReader={(id) => setReaderBookmarkId(id)}
+                onToggleFavorite={(id) => void handleToggleFavorite(id)}
+                onTogglePin={(id) => void handleTogglePin(id)}
+                onToggleArchive={(id) => void handleToggleArchive(id)}
+                onEdit={(item) =>
+                  setDrawer({
+                    mode: 'edit',
+                    editingBookmark: item,
+                  })
+                }
+                onDelete={(id) => void handleDeleteBookmark(id)}
+                onSelectTag={(tag) => setSelectedTag((prev) => (prev === tag ? '' : tag))}
+                searchSnippet={snippet}
+                searchMatchedIn={matchedIn}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+    </main>
+  );
+};

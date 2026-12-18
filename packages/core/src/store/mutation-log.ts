@@ -43,6 +43,10 @@ export class MutationLog {
     this.tombstones[entityId] = timestamp;
   }
 
+  public clearTombstone(entityId: string): void {
+    delete this.tombstones[entityId];
+  }
+
   public isDeleted(entityId: string, itemTimestamp?: string): boolean {
     const tombstoneTime = this.tombstones[entityId];
     if (!tombstoneTime) return false;

@@ -1,15 +1,54 @@
 {
   "manifest_version": 3,
   "name": "Tessera — Privacy-First Bookmark Manager",
-  "version": "1.0.0",
+  "short_name": "Tessera",
+  "version": "2.0.0",
   "description": "Quick-save bookmarks, notes, and tags into your local-first, E2E encrypted Tessera library with zero AI.",
+  "homepage_url": "https://tesserabm.vercel.app",
+  "minimum_chrome_version": "116",
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      }
+    },
+    "save-current-page": {
+      "suggested_key": {
+        "default": "Alt+Shift+T",
+        "mac": "Alt+Shift+T"
+      },
+      "description": "Save the current page to Tessera without opening the popup"
+    },
+    "save-all-tabs": {
+      "suggested_key": {
+        "default": "Alt+Shift+A",
+        "mac": "Alt+Shift+A"
+      },
+      "description": "Save all open tabs in the current window to Tessera"
+    },
+    "open-side-panel": {
+      "suggested_key": {
+        "default": "Alt+Shift+P",
+        "mac": "Alt+Shift+P"
+      },
+      "description": "Open the Tessera side panel"
+    }
+  },
+  "omnibox": {
+    "keyword": "tessera"
+  },
   "permissions": [
-    "activeTab",
+    "tabs",
     "storage",
-    "contextMenus"
+    "contextMenus",
+    "alarms",
+    "sidePanel"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "https://*/*"
   ],
   "icons": {
     "16": "icon-16.png",
@@ -19,7 +58,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Save to Tessera",
+    "default_title": "Tessera",
     "default_icon": {
       "16": "icon-16.png",
       "32": "icon-32.png",
@@ -27,17 +66,35 @@
       "128": "icon-128.png"
     }
   },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
   "background": {
-    "scripts": ["background.js"],
     "service_worker": "background.js",
     "type": "module"
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://tesserabm.vercel.app/*",
+        "https://tessera-auth.vercel.app/*"
+      ],
+      "js": [
+        "content-bridge.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
   "browser_specific_settings": {
     "gecko": {
       "id": "tessera@bookmarks.local",
       "strict_min_version": "142.0",
       "data_collection_permissions": {
-        "required": ["none"]
+        "required": [
+          "none"
+        ]
       }
     }
   }

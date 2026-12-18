@@ -1,7 +1,12 @@
 import React, { useState, useRef } from 'react';
 import { X, Puzzle, Play, CheckCircle, AlertTriangle, ShieldCheck, Download, Upload, FileCode } from 'lucide-react';
 import type { ExtensionManifest, Bookmark, Tag, Collection } from '@tessera/schemas';
-import { parseNetscapeBookmarksHtml, exportToNetscapeHtml } from '@tessera/extension-html-import';
+import {
+  detectBookmarkFormat,
+  exportToNetscapeHtml,
+  parseBookmarkFile,
+  type BookmarkImportFormat,
+} from '@tessera/extension-html-import';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
@@ -15,7 +20,12 @@ export interface ExtensionManagerModalProps {
   collections?: Collection[];
   onAddBookmark?: (bookmark: any) => void;
   onAddTag?: (name: string) => void;
-  onAddCollection?: (name: string, color?: string, description?: string) => any;
+  onAddCollection?: (
+    name: string,
+    color?: string,
+    parentId?: string | null,
+    description?: string,
+  ) => Collection | undefined;
   onLogAudit?: (
     type: any,
     status: any,
@@ -56,6 +66,25 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
 
   if (!isOpen) return null;
 
+  const formatLabels: Record<BookmarkImportFormat, string> = {
+    netscape: 'Netscape HTML',
+    chrome: 'Chrome HTML',
+    'pocket-html': 'Pocket HTML',
+    'pocket-csv': 'Pocket CSV',
+    'raindrop-csv': 'Raindrop.io CSV',
+  };
+
+  const normalizeComparableUrl = (raw: string): string => {
+    try {
+      const parsed = new URL(raw.trim());
+      parsed.hash = '';
+      const pathname = parsed.pathname.replace(/\/+$/, '');
+      return `${parsed.protocol}//${parsed.hostname.toLowerCase()}${pathname}${parsed.search}`;
+    } catch {
+      return raw.trim().toLowerCase();
+    }
+  };
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -66,7 +95,10 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
       const content = event.target?.result as string;
       if (content) {
         setImportInput(content);
-        setExecutionOutput(`Loaded ${file.name} (${Math.round(file.size / 1024)} KB). Click "Run Import" to process.`);
+        const detected = detectBookmarkFormat(content, file.name);
+        setExecutionOutput(
+          `Loaded ${file.name} (${Math.round(file.size / 1024)} KB). Detected format: ${formatLabels[detected]}. Click "Run Import" to preview and import.`,
+        );
       }
     };
     reader.readAsText(file);
@@ -99,40 +131,86 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
     try {
       if (ext.id === 'html-import') {
         if (!importInput.trim()) {
-          setExecutionOutput('Please upload a bookmarks.html file or paste HTML into the box below.');
+          setExecutionOutput(
+            'Please upload a Chrome/Firefox/Safari HTML, Raindrop CSV, or Pocket export file—or paste its contents into the box below.',
+          );
           setRunningExtId(null);
           return;
         }
 
-        const parsedItems = parseNetscapeBookmarksHtml(importInput);
+        const { format, bookmarks: parsedItems } = parseBookmarkFile(importInput, {
+          fileName: uploadedFileName ?? undefined,
+        });
         if (!parsedItems || parsedItems.length === 0) {
-          throw new Error('No valid bookmarks found in HTML. Ensure the file was exported from Chrome, Firefox, Safari, or Arc.');
+          throw new Error(
+            'No valid bookmarks found. Supported formats: Netscape/Chrome HTML, Raindrop.io CSV, and Pocket HTML/CSV exports.',
+          );
         }
 
         let importedCount = 0;
+        let skippedCount = 0;
         let createdCollectionsCount = 0;
         const collectionCache = new Map<string, string>();
+        const seenUrls = new Set<string>();
 
-        for (const c of collections) {
-          collectionCache.set(c.name.toLowerCase(), c.id);
+        for (const b of bookmarks || []) {
+          if (b.url && !b.deletedAt) {
+            seenUrls.add(normalizeComparableUrl(b.url));
+          }
         }
 
-        for (const item of parsedItems) {
-          let colId: string | null = null;
-          if (item.collectionName && item.collectionName.trim()) {
-            const cleanCol = item.collectionName.trim();
+        for (const c of collections) {
+          const key = `${c.parentId || 'root'}::${c.name.toLowerCase()}`;
+          if (!collectionCache.has(key)) collectionCache.set(key, c.id);
+          // Backwards-compatible flat lookup for root-level collections.
+          if (!c.parentId && !collectionCache.has(c.name.toLowerCase())) {
+            collectionCache.set(c.name.toLowerCase(), c.id);
+          }
+        }
+
+        const ensureCollectionPath = (path: string[]): string | null => {
+          let parentId: string | null = null;
+          let lastId: string | null = null;
+          for (const rawSegment of path) {
+            const cleanCol = rawSegment.trim();
+            if (!cleanCol) continue;
             const lowerCol = cleanCol.toLowerCase();
-            if (collectionCache.has(lowerCol)) {
-              colId = collectionCache.get(lowerCol)!;
-            } else if (onAddCollection) {
-              const newCol = onAddCollection(cleanCol);
+            const key = `${parentId || 'root'}::${lowerCol}`;
+            let colId = collectionCache.get(key);
+            if (!colId && parentId === null) {
+              colId = collectionCache.get(lowerCol);
+            }
+            if (!colId && onAddCollection) {
+              const newCol = onAddCollection(cleanCol, undefined, parentId);
               if (newCol && newCol.id) {
                 colId = newCol.id;
-                collectionCache.set(lowerCol, newCol.id);
+                collectionCache.set(key, colId);
+                collectionCache.set(lowerCol, colId);
                 createdCollectionsCount++;
               }
             }
+            if (!colId) break;
+            lastId = colId;
+            parentId = colId;
           }
+          return lastId;
+        };
+
+        for (const item of parsedItems) {
+          const comparableUrl = normalizeComparableUrl(item.url);
+          if (seenUrls.has(comparableUrl)) {
+            skippedCount++;
+            continue;
+          }
+          seenUrls.add(comparableUrl);
+
+          const folderPath =
+            item.collectionPath && item.collectionPath.length > 0
+              ? item.collectionPath
+              : item.collectionName && item.collectionName.trim()
+                ? [item.collectionName.trim()]
+                : [];
+          const colId = folderPath.length > 0 ? ensureCollectionPath(folderPath) : null;
 
           for (const t of item.tags || []) {
             onAddTag(t);
@@ -146,23 +224,28 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
             tags: item.tags || [],
             collectionId: colId,
             faviconUrl: item.faviconUrl || '',
+            previewImageUrl: item.previewImageUrl || '',
             isFavorite: item.isFavorite || false,
             isPinned: item.isPinned || false,
+            isArchived: item.isArchived || false,
             isVault: false,
+            ...(item.createdAt ? { createdAt: item.createdAt } : {}),
           });
           importedCount++;
         }
 
         onLogAudit('extension_rpc_executed', 'success', {
           extensionId: ext.id,
+          format,
           importedCount,
+          skippedCount,
           createdCollectionsCount,
         });
 
         setExecutionOutput(
-          `Successfully imported ${importedCount} bookmark(s)${
-            createdCollectionsCount > 0 ? ` into ${createdCollectionsCount} new collection(s)` : ''
-          }!`,
+          `Imported ${importedCount} bookmark(s) from ${formatLabels[format]}${
+            createdCollectionsCount > 0 ? ` into ${createdCollectionsCount} new nested collection(s)` : ''
+          }${skippedCount > 0 ? ` • Skipped ${skippedCount} duplicate(s)` : ''}.`,
         );
         setImportInput('');
         setUploadedFileName(null);
@@ -370,7 +453,7 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
                     <input
                       type="file"
                       ref={fileInputRef}
-                      accept=".html,.htm"
+                      accept=".html,.htm,.csv,.txt"
                       onChange={handleFileUpload}
                       style={{ display: 'none' }}
                     />
@@ -395,11 +478,11 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
                           }}
                         >
                           <FileCode size={13} />
-                          <span>{uploadedFileName ? `File: ${uploadedFileName}` : 'Select bookmarks.html file...'}</span>
+                          <span>{uploadedFileName ? `File: ${uploadedFileName}` : 'Select bookmarks file...'}</span>
                         </button>
 
                         <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                          or paste HTML below:
+                          Chrome/Firefox HTML, Raindrop CSV, or Pocket export—or paste below:
                         </span>
                       </div>
 
@@ -431,7 +514,7 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
                       rows={3}
                       value={importInput}
                       onChange={(e) => setImportInput(e.target.value)}
-                      placeholder='Paste Chrome/Firefox/Safari exported HTML here (<!DOCTYPE NETSCAPE-Bookmark-file-1>...)...'
+                      placeholder='Paste Chrome/Firefox/Safari HTML (<!DOCTYPE NETSCAPE-Bookmark-file-1>...), Raindrop.io CSV, or Pocket HTML/CSV export here...'
                       style={{
                         width: '100%',
                         padding: '8px 10px',

@@ -55,7 +55,7 @@ export interface AuthState {
 const syncLibraryStateWithEngine = () => {
   const engine = getEngine();
   useLibraryStore.setState({
-    bookmarks: engine.getBookmarks(),
+    bookmarks: [...engine.getBookmarks(), ...engine.getTrashedBookmarks()],
     tags: engine.getTags(),
     collections: engine.getCollections(),
     pendingDeltasCount: engine.getPendingDeltasCount(),
