@@ -1,10 +1,13 @@
 import { Pool } from 'pg';
 import type { SyncDelta } from '@tessera/schemas';
 import type {
+  ApplyCheckpointResult,
+  CreatePendingBlobResult,
   DbDevice,
   DbEmailOtp,
   DbSession,
   DbUser,
+  DbUserBlob,
   ITesseraDatabase,
   PullDeltasResult,
   PushDeltasResult,
@@ -594,6 +597,239 @@ export class PostgresDatabase implements ITesseraDatabase {
       nextCursor,
       hasMore,
     };
+  }
+
+  public async applySyncCheckpoint(params: {
+    userId: string;
+    snapshotKey: string;
+    snapshotSeq: number;
+    keepTail?: number;
+  }): Promise<ApplyCheckpointResult> {
+    const keepTail = Math.max(0, params.keepTail ?? 200);
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const stateRes = await client.query(
+        `SELECT latest_seq FROM user_sync_state WHERE user_id = $1 FOR UPDATE`,
+        [params.userId],
+      );
+      const latestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
+      if (params.snapshotSeq > latestSeq) {
+        await client.query('ROLLBACK');
+        return { ok: false, error: 'snapshotSeq exceeds latest_seq' };
+      }
+
+      const minRetainedSeq = Math.max(0, params.snapshotSeq - keepTail);
+      await client.query(
+        `
+          UPDATE user_sync_state
+          SET snapshot_key = $2,
+              snapshot_seq = $3,
+              min_retained_seq = GREATEST(min_retained_seq, $4),
+              updated_at = NOW()
+          WHERE user_id = $1
+        `,
+        [params.userId, params.snapshotKey, params.snapshotSeq, minRetainedSeq],
+      );
+
+      const delRes = await client.query(
+        `DELETE FROM sync_changelog WHERE user_id = $1 AND seq < $2`,
+        [params.userId, minRetainedSeq],
+      );
+
+      await client.query('COMMIT');
+      return {
+        ok: true,
+        minRetainedSeq,
+        prunedCount: delRes.rowCount ?? 0,
+      };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  // --- Encrypted Blob Tracking & Quotas ---
+
+  public async createPendingBlob(params: {
+    blobKey: string;
+    userId: string;
+    sha256: string;
+    byteLength: number;
+  }): Promise<CreatePendingBlobResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const userRes = await client.query(
+        `SELECT storage_quota_bytes, storage_used_bytes FROM users WHERE id = $1 FOR UPDATE`,
+        [params.userId],
+      );
+      if (!userRes.rows[0]) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'user_not_found' };
+      }
+      const quotaBytes = Number(userRes.rows[0]['storage_quota_bytes'] ?? 10_485_760);
+      const usedBytes = Number(userRes.rows[0]['storage_used_bytes'] ?? 0);
+
+      const pendingRes = await client.query(
+        `SELECT COALESCE(SUM(byte_length), 0) AS pending_bytes FROM user_blobs WHERE user_id = $1 AND status = 'pending'`,
+        [params.userId],
+      );
+      const pendingBytes = Number(pendingRes.rows[0]?.['pending_bytes'] ?? 0);
+
+      if (usedBytes + pendingBytes + params.byteLength > quotaBytes) {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          reason: 'quota_exceeded',
+          quotaBytes,
+          usedBytes: usedBytes + pendingBytes,
+        };
+      }
+
+      await client.query(
+        `
+          INSERT INTO user_blobs (blob_key, user_id, sha256, byte_length, status)
+          VALUES ($1, $2, $3, $4, 'pending')
+        `,
+        [params.blobKey, params.userId, params.sha256, params.byteLength],
+      );
+      await client.query('COMMIT');
+      return { ok: true };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async commitBlobs(userId: string, blobKeys: string[]): Promise<number> {
+    if (blobKeys.length === 0) return 0;
+    const uniqueKeys = Array.from(new Set(blobKeys));
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const updated = await client.query(
+        `
+          UPDATE user_blobs
+          SET status = 'committed'
+          WHERE user_id = $1 AND blob_key = ANY($2::text[]) AND status = 'pending'
+          RETURNING byte_length
+        `,
+        [userId, uniqueKeys],
+      );
+      let addedBytes = 0;
+      for (const row of updated.rows) {
+        addedBytes += Number(row['byte_length'] ?? 0);
+      }
+      if (addedBytes > 0) {
+        await client.query(
+          `UPDATE users SET storage_used_bytes = storage_used_bytes + $2, updated_at = NOW() WHERE id = $1`,
+          [userId, addedBytes],
+        );
+      }
+      await client.query('COMMIT');
+      return updated.rowCount ?? 0;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async verifyOwnedBlobs(userId: string, blobKeys: string[]): Promise<string[]> {
+    if (blobKeys.length === 0) return [];
+    const uniqueKeys = Array.from(new Set(blobKeys));
+    const res = await this.pool.query(
+      `
+        SELECT blob_key FROM user_blobs
+        WHERE user_id = $1 AND blob_key = ANY($2::text[]) AND status IN ('committed', 'pending')
+      `,
+      [userId, uniqueKeys],
+    );
+    return res.rows.map((r) => String(r['blob_key']));
+  }
+
+  public async markBlobsDeleted(userId: string, blobKeys: string[]): Promise<number> {
+    if (blobKeys.length === 0) return 0;
+    const uniqueKeys = Array.from(new Set(blobKeys));
+    const res = await this.pool.query(
+      `
+        UPDATE user_blobs
+        SET status = 'deleted', deleted_at = NOW()
+        WHERE user_id = $1 AND blob_key = ANY($2::text[]) AND status != 'deleted'
+      `,
+      [userId, uniqueKeys],
+    );
+    return res.rowCount ?? 0;
+  }
+
+  public async listExpiredOrDeletedBlobs(
+    pendingCutoffIso: string,
+    deletedCutoffIso: string,
+    limit = 100,
+  ): Promise<DbUserBlob[]> {
+    const res = await this.pool.query(
+      `
+        SELECT * FROM user_blobs
+        WHERE (status = 'pending' AND created_at < $1)
+           OR (status = 'deleted' AND deleted_at < $2)
+        ORDER BY created_at ASC
+        LIMIT $3
+      `,
+      [pendingCutoffIso, deletedCutoffIso, limit],
+    );
+    return res.rows.map((r) => ({
+      blob_key: String(r['blob_key']),
+      user_id: String(r['user_id']),
+      sha256: String(r['sha256']),
+      byte_length: Number(r['byte_length']),
+      status: String(r['status']) as DbUserBlob['status'],
+      created_at: toIsoString(r['created_at']),
+      deleted_at: r['deleted_at'] != null ? toIsoString(r['deleted_at']) : null,
+    }));
+  }
+
+  public async finalizeBlobGc(blobKeys: string[]): Promise<number> {
+    if (blobKeys.length === 0) return 0;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const deleted = await client.query(
+        `
+          DELETE FROM user_blobs
+          WHERE blob_key = ANY($1::text[])
+          RETURNING user_id, byte_length, status
+        `,
+        [blobKeys],
+      );
+      const decrements = new Map<string, number>();
+      for (const row of deleted.rows) {
+        if (row['status'] === 'committed' || row['status'] === 'deleted') {
+          const uid = String(row['user_id']);
+          decrements.set(uid, (decrements.get(uid) ?? 0) + Number(row['byte_length'] ?? 0));
+        }
+      }
+      for (const [uid, bytes] of decrements.entries()) {
+        if (bytes > 0) {
+          await client.query(
+            `UPDATE users SET storage_used_bytes = GREATEST(0, storage_used_bytes - $2) WHERE id = $1`,
+            [uid, bytes],
+          );
+        }
+      }
+      await client.query('COMMIT');
+      return deleted.rowCount ?? 0;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   // --- Email OTP Verification ---

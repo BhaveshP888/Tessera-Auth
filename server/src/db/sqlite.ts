@@ -5,10 +5,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import type { SyncDelta } from '@tessera/schemas';
 import type {
+  ApplyCheckpointResult,
+  CreatePendingBlobResult,
   DbDevice,
   DbEmailOtp,
   DbSession,
   DbUser,
+  DbUserBlob,
   ITesseraDatabase,
   PullDeltasResult,
   PushDeltasResult,
@@ -104,6 +107,8 @@ export class TesseraDatabase implements ITesseraDatabase {
             totp_secret TEXT,
             totp_enabled INTEGER NOT NULL DEFAULT 0,
             backup_codes TEXT,
+            storage_quota_bytes INTEGER NOT NULL DEFAULT 10485760,
+            storage_used_bytes INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           );
@@ -178,6 +183,18 @@ export class TesseraDatabase implements ITesseraDatabase {
         await this.client.execute(
           `CREATE INDEX IF NOT EXISTS idx_email_verifications_expiry ON email_verifications(expires_at);`,
         );
+
+        await this.client.execute(`
+          CREATE TABLE IF NOT EXISTS user_blobs (
+            blob_key TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            sha256 TEXT NOT NULL,
+            byte_length INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('pending', 'committed', 'deleted')),
+            created_at TEXT NOT NULL,
+            deleted_at TEXT
+          );
+        `);
       })();
     }
     return this.initPromise;
@@ -674,6 +691,207 @@ export class TesseraDatabase implements ITesseraDatabase {
     };
   }
 
+  public async applySyncCheckpoint(params: {
+    userId: string;
+    snapshotKey: string;
+    snapshotSeq: number;
+    keepTail?: number;
+  }): Promise<ApplyCheckpointResult> {
+    await this.initTables();
+    const keepTail = Math.max(0, params.keepTail ?? 200);
+    const stateRes = await this.client.execute({
+      sql: `SELECT latest_seq, min_retained_seq FROM user_sync_state WHERE user_id = ?`,
+      args: [params.userId],
+    });
+    const latestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
+    if (params.snapshotSeq > latestSeq) {
+      return { ok: false, error: 'snapshotSeq exceeds latest_seq' };
+    }
+
+    const prevMin = Number(stateRes.rows[0]?.['min_retained_seq'] ?? 0);
+    const minRetainedSeq = Math.max(prevMin, Math.max(0, params.snapshotSeq - keepTail));
+    const now = new Date().toISOString();
+
+    await this.client.execute({
+      sql: `
+        UPDATE user_sync_state
+        SET snapshot_key = ?,
+            snapshot_seq = ?,
+            min_retained_seq = ?,
+            updated_at = ?
+        WHERE user_id = ?
+      `,
+      args: [params.snapshotKey, params.snapshotSeq, minRetainedSeq, now, params.userId],
+    });
+
+    const delRes = await this.client.execute({
+      sql: `DELETE FROM sync_changelog WHERE user_id = ? AND seq < ?`,
+      args: [params.userId, minRetainedSeq],
+    });
+
+    return {
+      ok: true,
+      minRetainedSeq,
+      prunedCount: delRes.rowsAffected ?? 0,
+    };
+  }
+
+  // --- Encrypted Blob Tracking & Quotas ---
+
+  public async createPendingBlob(params: {
+    blobKey: string;
+    userId: string;
+    sha256: string;
+    byteLength: number;
+  }): Promise<CreatePendingBlobResult> {
+    await this.initTables();
+    const userRes = await this.client.execute({
+      sql: `SELECT storage_quota_bytes, storage_used_bytes FROM users WHERE id = ?`,
+      args: [params.userId],
+    });
+    if (userRes.rows.length === 0) {
+      return { ok: false, reason: 'user_not_found' };
+    }
+    const quotaBytes = Number(userRes.rows[0]!['storage_quota_bytes'] ?? 10_485_760);
+    const usedBytes = Number(userRes.rows[0]!['storage_used_bytes'] ?? 0);
+
+    const pendingRes = await this.client.execute({
+      sql: `SELECT COALESCE(SUM(byte_length), 0) AS pending_bytes FROM user_blobs WHERE user_id = ? AND status = 'pending'`,
+      args: [params.userId],
+    });
+    const pendingBytes = Number(pendingRes.rows[0]?.['pending_bytes'] ?? 0);
+
+    if (usedBytes + pendingBytes + params.byteLength > quotaBytes) {
+      return {
+        ok: false,
+        reason: 'quota_exceeded',
+        quotaBytes,
+        usedBytes: usedBytes + pendingBytes,
+      };
+    }
+
+    await this.client.execute({
+      sql: `
+        INSERT INTO user_blobs (blob_key, user_id, sha256, byte_length, status, created_at)
+        VALUES (?, ?, ?, ?, 'pending', ?)
+      `,
+      args: [params.blobKey, params.userId, params.sha256, params.byteLength, new Date().toISOString()],
+    });
+    return { ok: true };
+  }
+
+  public async commitBlobs(userId: string, blobKeys: string[]): Promise<number> {
+    await this.initTables();
+    if (blobKeys.length === 0) return 0;
+    const uniqueKeys = Array.from(new Set(blobKeys));
+    const placeholders = uniqueKeys.map(() => '?').join(', ');
+    const pendingRes = await this.client.execute({
+      sql: `SELECT blob_key, byte_length FROM user_blobs WHERE user_id = ? AND blob_key IN (${placeholders}) AND status = 'pending'`,
+      args: [userId, ...uniqueKeys],
+    });
+    if (pendingRes.rows.length === 0) return 0;
+
+    let addedBytes = 0;
+    for (const row of pendingRes.rows) {
+      addedBytes += Number(row['byte_length'] ?? 0);
+    }
+
+    await this.client.execute({
+      sql: `UPDATE user_blobs SET status = 'committed' WHERE user_id = ? AND blob_key IN (${placeholders}) AND status = 'pending'`,
+      args: [userId, ...uniqueKeys],
+    });
+
+    if (addedBytes > 0) {
+      await this.client.execute({
+        sql: `UPDATE users SET storage_used_bytes = storage_used_bytes + ? WHERE id = ?`,
+        args: [addedBytes, userId],
+      });
+    }
+    return pendingRes.rows.length;
+  }
+
+  public async verifyOwnedBlobs(userId: string, blobKeys: string[]): Promise<string[]> {
+    await this.initTables();
+    if (blobKeys.length === 0) return [];
+    const uniqueKeys = Array.from(new Set(blobKeys));
+    const placeholders = uniqueKeys.map(() => '?').join(', ');
+    const res = await this.client.execute({
+      sql: `SELECT blob_key FROM user_blobs WHERE user_id = ? AND blob_key IN (${placeholders}) AND status IN ('committed', 'pending')`,
+      args: [userId, ...uniqueKeys],
+    });
+    return res.rows.map((r) => String(r['blob_key']));
+  }
+
+  public async markBlobsDeleted(userId: string, blobKeys: string[]): Promise<number> {
+    await this.initTables();
+    if (blobKeys.length === 0) return 0;
+    const uniqueKeys = Array.from(new Set(blobKeys));
+    const placeholders = uniqueKeys.map(() => '?').join(', ');
+    const res = await this.client.execute({
+      sql: `UPDATE user_blobs SET status = 'deleted', deleted_at = ? WHERE user_id = ? AND blob_key IN (${placeholders}) AND status != 'deleted'`,
+      args: [new Date().toISOString(), userId, ...uniqueKeys],
+    });
+    return res.rowsAffected ?? 0;
+  }
+
+  public async listExpiredOrDeletedBlobs(
+    pendingCutoffIso: string,
+    deletedCutoffIso: string,
+    limit = 100,
+  ): Promise<DbUserBlob[]> {
+    await this.initTables();
+    const res = await this.client.execute({
+      sql: `
+        SELECT * FROM user_blobs
+        WHERE (status = 'pending' AND created_at < ?)
+           OR (status = 'deleted' AND deleted_at < ?)
+        ORDER BY created_at ASC
+        LIMIT ?
+      `,
+      args: [pendingCutoffIso, deletedCutoffIso, limit],
+    });
+    return res.rows.map((r) => ({
+      blob_key: String(r['blob_key']),
+      user_id: String(r['user_id']),
+      sha256: String(r['sha256']),
+      byte_length: Number(r['byte_length']),
+      status: String(r['status']) as DbUserBlob['status'],
+      created_at: String(r['created_at']),
+      deleted_at: r['deleted_at'] != null ? String(r['deleted_at']) : null,
+    }));
+  }
+
+  public async finalizeBlobGc(blobKeys: string[]): Promise<number> {
+    await this.initTables();
+    if (blobKeys.length === 0) return 0;
+    const uniqueKeys = Array.from(new Set(blobKeys));
+    const placeholders = uniqueKeys.map(() => '?').join(', ');
+    const rowsRes = await this.client.execute({
+      sql: `SELECT user_id, byte_length, status FROM user_blobs WHERE blob_key IN (${placeholders})`,
+      args: uniqueKeys,
+    });
+    const decrements = new Map<string, number>();
+    for (const row of rowsRes.rows) {
+      if (row['status'] === 'committed' || row['status'] === 'deleted') {
+        const uid = String(row['user_id']);
+        decrements.set(uid, (decrements.get(uid) ?? 0) + Number(row['byte_length'] ?? 0));
+      }
+    }
+    const delRes = await this.client.execute({
+      sql: `DELETE FROM user_blobs WHERE blob_key IN (${placeholders})`,
+      args: uniqueKeys,
+    });
+    for (const [uid, bytes] of decrements.entries()) {
+      if (bytes > 0) {
+        await this.client.execute({
+          sql: `UPDATE users SET storage_used_bytes = MAX(0, storage_used_bytes - ?) WHERE id = ?`,
+          args: [bytes, uid],
+        });
+      }
+    }
+    return delRes.rowsAffected ?? 0;
+  }
+
   // --- Email OTP Verification ---
 
   public async upsertEmailOtp(email: string, otpCodeHash: string, expiresAt: string): Promise<void> {
@@ -728,6 +946,7 @@ export class TesseraDatabase implements ITesseraDatabase {
     await this.client.batch(
       [
         'DELETE FROM email_verifications;',
+        'DELETE FROM user_blobs;',
         'DELETE FROM sync_changelog;',
         'DELETE FROM user_sync_state;',
         'DELETE FROM devices;',

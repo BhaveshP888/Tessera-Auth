@@ -237,6 +237,116 @@ export class RelayHttpTransport implements SyncTransport {
     }
   }
 
+  public async presignUpload(params: {
+    kind?: 'blob' | 'snapshot';
+    sha256: string;
+    byteLength: number;
+    seq?: number;
+  }): Promise<{
+    success: boolean;
+    blobKey?: string;
+    uploadUrl?: string;
+    requiredHeaders?: Record<string, string>;
+    statusCode?: number;
+    error?: string;
+  }> {
+    if (!this.baseUrl) return { success: false, error: 'Server URL not configured' };
+    try {
+      const res = await this.fetchFn(`${this.baseUrl}/api/blobs/presign-upload`, {
+        method: 'POST',
+        headers: this.buildHeaders(),
+        body: JSON.stringify({
+          kind: params.kind ?? 'blob',
+          sha256: params.sha256,
+          byteLength: params.byteLength,
+          ...(params.seq !== undefined ? { seq: params.seq } : {}),
+        }),
+      });
+      if (!res.ok) {
+        return {
+          success: false,
+          statusCode: res.status,
+          error: await res.text().catch(() => `HTTP ${res.status}`),
+        };
+      }
+      const data = (await res.json()) as {
+        blobKey: string;
+        uploadUrl: string;
+        requiredHeaders?: Record<string, string>;
+      };
+      return {
+        success: true,
+        blobKey: data.blobKey,
+        uploadUrl: data.uploadUrl,
+        requiredHeaders: data.requiredHeaders,
+      };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Presign upload failed' };
+    }
+  }
+
+  public async presignDownload(blobKeys: string[]): Promise<{
+    success: boolean;
+    urls?: Record<string, string>;
+    statusCode?: number;
+    error?: string;
+  }> {
+    if (!this.baseUrl) return { success: false, error: 'Server URL not configured' };
+    try {
+      const res = await this.fetchFn(`${this.baseUrl}/api/blobs/presign-download`, {
+        method: 'POST',
+        headers: this.buildHeaders(),
+        body: JSON.stringify({ blobKeys }),
+      });
+      if (!res.ok) {
+        return {
+          success: false,
+          statusCode: res.status,
+          error: await res.text().catch(() => `HTTP ${res.status}`),
+        };
+      }
+      const data = (await res.json()) as { urls: Record<string, string> };
+      return { success: true, urls: data.urls };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Presign download failed' };
+    }
+  }
+
+  public async checkpoint(params: {
+    snapshotKey: string;
+    snapshotSeq: number;
+  }): Promise<{
+    success: boolean;
+    minRetainedSeq?: number;
+    prunedCount?: number;
+    statusCode?: number;
+    error?: string;
+  }> {
+    if (!this.baseUrl) return { success: false, error: 'Server URL not configured' };
+    try {
+      const res = await this.fetchFn(`${this.baseUrl}/api/sync/checkpoint`, {
+        method: 'POST',
+        headers: this.buildHeaders(),
+        body: JSON.stringify(params),
+      });
+      if (!res.ok) {
+        return {
+          success: false,
+          statusCode: res.status,
+          error: await res.text().catch(() => `HTTP ${res.status}`),
+        };
+      }
+      const data = (await res.json()) as { minRetainedSeq: number; prunedCount: number };
+      return {
+        success: true,
+        minRetainedSeq: data.minRetainedSeq,
+        prunedCount: data.prunedCount,
+      };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Checkpoint failed' };
+    }
+  }
+
   private normalizeUrl(url: string): string {
     if (!url) return '';
     return url.trim().replace(/\/+$/, '');

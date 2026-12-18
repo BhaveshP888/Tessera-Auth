@@ -11,11 +11,14 @@ import type {
   VaultConfig,
   User,
 } from '@tessera/schemas';
+import { sha256 } from '@noble/hashes/sha256';
 import {
   base64ToUint8Array,
   deriveRecordKey,
   generateMasterKey,
+  sealRecord,
   uint8ArrayToBase64,
+  uint8ArrayToHex,
   unsealRecord,
   deriveAuthAndEncryptionKeys,
   deriveAuthAndEncryptionKeysAsync,
@@ -2673,6 +2676,98 @@ export class LocalStoreEngine {
         error: (err as Error).message,
       };
     }
+  }
+
+  /**
+   * Builds an E2EE snapshot envelope at the current syncCursor for R2 compaction.
+   */
+  public exportEncryptedSnapshot(): {
+    ciphertext: string;
+    nonce: string;
+    sha256: string;
+    byteLength: number;
+    seq: number;
+  } {
+    const payload = {
+      version: 1,
+      seq: this.syncCursor,
+      bookmarks: this.bookmarks,
+      collections: this.collections,
+      tags: this.tags,
+      tombstones: this.mutationLog.getTombstones(),
+    };
+    const sealed = sealRecord(this.masterKey, payload);
+    const envelopeBytes = new TextEncoder().encode(JSON.stringify(sealed));
+    return {
+      ciphertext: sealed.ciphertext,
+      nonce: sealed.nonce,
+      sha256: uint8ArrayToHex(sha256(envelopeBytes)),
+      byteLength: envelopeBytes.byteLength,
+      seq: this.syncCursor,
+    };
+  }
+
+  /**
+   * Restores base state from an encrypted snapshot after changelog compaction
+   * and re-applies any unpushed local pendingDeltas on top.
+   */
+  public importEncryptedSnapshot(
+    ciphertext: string,
+    nonce: string,
+    snapshotSeq: number,
+  ): { success: boolean; error?: string } {
+    const unsealed = unsealRecord<{
+      version?: number;
+      bookmarks?: Bookmark[];
+      collections?: Collection[];
+      tags?: Tag[];
+      tombstones?: Record<string, string>;
+    }>(this.masterKey, ciphertext, nonce);
+
+    if (!unsealed.data) {
+      return { success: false, error: unsealed.error || 'Failed to decrypt snapshot' };
+    }
+
+    let nextBookmarks = Array.isArray(unsealed.data.bookmarks) ? unsealed.data.bookmarks : [];
+    let nextCollections = Array.isArray(unsealed.data.collections)
+      ? unsealed.data.collections
+      : [];
+    let nextTags = Array.isArray(unsealed.data.tags) ? unsealed.data.tags : [];
+    this.mutationLog.setTombstones(
+      unsealed.data.tombstones && typeof unsealed.data.tombstones === 'object'
+        ? unsealed.data.tombstones
+        : {},
+    );
+
+    // Re-apply unpushed local pendingDeltas using a synthetic remote deviceId so
+    // reconcileRemoteDeltas merges them on top of the snapshot state.
+    if (this.pendingDeltas.length > 0) {
+      const reapplied = this.mutationLog.reconcileRemoteDeltas({
+        deltas: this.pendingDeltas,
+        localBookmarks: nextBookmarks,
+        localCollections: nextCollections,
+        localTags: nextTags,
+        masterKey: this.masterKey,
+        vaultMasterKey: this.vaultSession.isUnlocked()
+          ? this.vaultSession.getVaultMasterKey()!
+          : null,
+        deviceId: `__snapshot_reapply__`,
+      });
+      nextBookmarks = reapplied.updatedBookmarks;
+      nextCollections = reapplied.updatedCollections;
+      nextTags = reapplied.updatedTags;
+    }
+
+    this.bookmarks = nextBookmarks;
+    this.collections = nextCollections;
+    this.tags = nextTags;
+    this.persistBookmarks();
+    this.persist('collections', this.collections);
+    this.persist('tags', this.tags);
+    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistSyncCursor(snapshotSeq);
+    this.notify();
+    return { success: true };
   }
 
   // --- GitHub Gist Backup & Restore ---

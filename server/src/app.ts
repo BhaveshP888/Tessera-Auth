@@ -3,25 +3,33 @@ import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import path from 'node:path';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import {
+  PresignDownloadRequestSchema,
+  PresignUploadRequestSchema,
   RegisteredDeviceSchema,
+  SyncCheckpointRequestSchema,
   SyncPullRequestSchema,
   SyncPushRequestSchema,
 } from '@tessera/schemas';
 import { extensionRegistry } from './registry/extensions.js';
 import { createDatabase, type ITesseraDatabase } from './db/index.js';
 import { createCacheStore, type ICacheStore } from './cache/redis.js';
+import { createBlobStorage, type IBlobStorage } from './storage/r2.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import { verifyAccessToken } from './auth/jwt.js';
 
 export interface BuildServerOptions {
   db?: ITesseraDatabase;
   cache?: ICacheStore;
+  blobStorage?: IBlobStorage | null;
 }
 
 export const buildServer = async (options: BuildServerOptions = {}) => {
   const db = options.db || createDatabase();
   const cache = options.cache || createCacheStore();
+  const blobStorage =
+    options.blobStorage !== undefined ? options.blobStorage : createBlobStorage();
   if (!process.env['DATABASE_URL']) {
     try {
       await db.initTables();
@@ -172,10 +180,138 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     const { deltas } = parsed.data;
 
     const result = await db.appendUserDeltas(principal.userId, deltas);
+    const userPrefix = `users/${principal.userId}/`;
+    const referencedBlobKeys = deltas
+      .flatMap((d) => d.blobKeys ?? [])
+      .filter((key) => key.startsWith(userPrefix));
+    if (referencedBlobKeys.length > 0) {
+      await db.commitBlobs(principal.userId, referencedBlobKeys);
+    }
+
     if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' && result.latestSeq > 0) {
       await cache.advanceSyncLatestSeq(principal.userId, result.latestSeq);
     }
     return result;
+  });
+
+  // Sync Compaction Checkpoint (authentication required)
+  app.post('/api/sync/checkpoint', async (request, reply) => {
+    const authHeader = request.headers.authorization;
+    const principal = getAuthenticatedPrincipal(authHeader);
+    if (!principal) {
+      return reply.status(401).send({ error: 'Authentication required' });
+    }
+
+    const parsed = SyncCheckpointRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.message });
+    }
+
+    const { snapshotKey, snapshotSeq } = parsed.data;
+    if (!snapshotKey.startsWith(`users/${principal.userId}/snapshots/`)) {
+      return reply.status(403).send({ error: 'Invalid snapshot key ownership' });
+    }
+
+    await db.commitBlobs(principal.userId, [snapshotKey]);
+    const checkpoint = await db.applySyncCheckpoint({
+      userId: principal.userId,
+      snapshotKey,
+      snapshotSeq,
+    });
+    if (!checkpoint.ok) {
+      return reply.status(400).send({ error: checkpoint.error });
+    }
+    return {
+      ok: true,
+      minRetainedSeq: checkpoint.minRetainedSeq,
+      prunedCount: checkpoint.prunedCount,
+    };
+  });
+
+  // Presigned R2/S3 Upload & Download (authentication required)
+  app.post('/api/blobs/presign-upload', async (request, reply) => {
+    const authHeader = request.headers.authorization;
+    const principal = getAuthenticatedPrincipal(authHeader);
+    if (!principal) {
+      return reply.status(401).send({ error: 'Authentication required' });
+    }
+    if (!blobStorage || !blobStorage.isConfigured) {
+      return reply.status(503).send({ error: 'Object storage is not configured' });
+    }
+
+    const parsed = PresignUploadRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.message });
+    }
+
+    const { kind, sha256, byteLength, seq } = parsed.data;
+    const folder = kind === 'snapshot' ? 'snapshots' : 'blobs';
+    const suffix = kind === 'snapshot' && seq !== undefined ? `${seq}-${crypto.randomUUID()}` : crypto.randomUUID();
+    const blobKey = `users/${principal.userId}/${folder}/${suffix}`;
+
+    const pending = await db.createPendingBlob({
+      blobKey,
+      userId: principal.userId,
+      sha256: sha256.toLowerCase(),
+      byteLength,
+    });
+    if (!pending.ok) {
+      if (pending.reason === 'quota_exceeded') {
+        return reply.status(413).send({
+          error: 'Storage quota exceeded',
+          quotaBytes: pending.quotaBytes,
+          usedBytes: pending.usedBytes,
+        });
+      }
+      return reply.status(404).send({ error: 'User not found' });
+    }
+
+    const { url, requiredHeaders } = blobStorage.presignPut({
+      key: blobKey,
+      contentLength: byteLength,
+      sha256Hex: sha256,
+      expiresSeconds: 300,
+    });
+
+    return {
+      blobKey,
+      uploadUrl: url,
+      expiresIn: 300,
+      requiredHeaders,
+    };
+  });
+
+  app.post('/api/blobs/presign-download', async (request, reply) => {
+    const authHeader = request.headers.authorization;
+    const principal = getAuthenticatedPrincipal(authHeader);
+    if (!principal) {
+      return reply.status(401).send({ error: 'Authentication required' });
+    }
+    if (!blobStorage || !blobStorage.isConfigured) {
+      return reply.status(503).send({ error: 'Object storage is not configured' });
+    }
+
+    const parsed = PresignDownloadRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.message });
+    }
+
+    const userPrefix = `users/${principal.userId}/`;
+    const uniqueKeys = Array.from(new Set(parsed.data.blobKeys));
+    if (uniqueKeys.some((k) => !k.startsWith(userPrefix))) {
+      return reply.status(403).send({ error: 'Forbidden blob key access' });
+    }
+
+    const owned = await db.verifyOwnedBlobs(principal.userId, uniqueKeys);
+    if (owned.length !== uniqueKeys.length) {
+      return reply.status(403).send({ error: 'One or more blobs are not owned by this user' });
+    }
+
+    const urls: Record<string, string> = {};
+    for (const key of owned) {
+      urls[key] = blobStorage.presignGet({ key, expiresSeconds: 900 });
+    }
+    return { urls, expiresIn: 900 };
   });
 
   // Sync Relay: Pull encrypted deltas by cursor (authentication required)

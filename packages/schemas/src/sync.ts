@@ -26,6 +26,7 @@ export const SyncDeltaSchema = z.object({
   ciphertext: z.string().min(1).max(524_288), // Base64-encoded encrypted payload
   nonce: z.string().min(1).max(128),       // Base64-encoded nonce (24 bytes for XChaCha20)
   authTag: z.string().max(128).optional(), // If not bundled in ciphertext
+  blobKeys: z.array(z.string().min(1).max(256)).max(10).optional(),
   createdAt: z.string().datetime(),
 });
 export type SyncDelta = z.infer<typeof SyncDeltaSchema>;
@@ -89,3 +90,24 @@ export const RegisteredDeviceSchema = z.object({
   isRevoked: z.boolean().default(false),
 });
 export type RegisteredDevice = z.infer<typeof RegisteredDeviceSchema>;
+
+export const MAX_BLOB_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB per encrypted blob
+
+export const PresignUploadRequestSchema = z.object({
+  kind: z.enum(['blob', 'snapshot']).default('blob'),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/i, 'sha256 must be a 64-char hex digest'),
+  byteLength: z.number().int().positive().max(MAX_BLOB_UPLOAD_BYTES),
+  seq: z.number().int().nonnegative().optional(),
+});
+export type PresignUploadRequest = z.infer<typeof PresignUploadRequestSchema>;
+
+export const PresignDownloadRequestSchema = z.object({
+  blobKeys: z.array(z.string().min(1).max(256)).min(1).max(50),
+});
+export type PresignDownloadRequest = z.infer<typeof PresignDownloadRequestSchema>;
+
+export const SyncCheckpointRequestSchema = z.object({
+  snapshotKey: z.string().min(1).max(256),
+  snapshotSeq: z.number().int().nonnegative(),
+});
+export type SyncCheckpointRequest = z.infer<typeof SyncCheckpointRequestSchema>;

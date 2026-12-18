@@ -46,6 +46,29 @@ export interface DbEmailOtp {
   created_at: string;
 }
 
+export interface DbUserBlob {
+  blob_key: string;
+  user_id: string;
+  sha256: string;
+  byte_length: number;
+  status: 'pending' | 'committed' | 'deleted';
+  created_at: string;
+  deleted_at: string | null;
+}
+
+export type CreatePendingBlobResult =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: 'quota_exceeded' | 'user_not_found';
+      quotaBytes?: number;
+      usedBytes?: number;
+    };
+
+export type ApplyCheckpointResult =
+  | { ok: true; minRetainedSeq: number; prunedCount: number }
+  | { ok: false; error: string };
+
 export interface PushDeltasResult {
   startSeq: number | null;
   endSeq: number | null;
@@ -140,13 +163,36 @@ export interface ITesseraDatabase {
   listDevicesForUser(userId: string): Promise<DbDevice[]>;
   deleteDevice(userId: string, deviceId: string): Promise<void>;
 
-  // Per-user Sync Changelog
+  // Per-user Sync Changelog & Compaction
   appendUserDeltas(userId: string, deltas: SyncDelta[]): Promise<PushDeltasResult>;
   getUserDeltasSince(
     userId: string,
     sinceCursor: number,
     limit?: number,
   ): Promise<PullDeltasResult>;
+  applySyncCheckpoint(params: {
+    userId: string;
+    snapshotKey: string;
+    snapshotSeq: number;
+    keepTail?: number;
+  }): Promise<ApplyCheckpointResult>;
+
+  // Encrypted Blob Tracking & Quotas (Phase 3)
+  createPendingBlob(params: {
+    blobKey: string;
+    userId: string;
+    sha256: string;
+    byteLength: number;
+  }): Promise<CreatePendingBlobResult>;
+  commitBlobs(userId: string, blobKeys: string[]): Promise<number>;
+  verifyOwnedBlobs(userId: string, blobKeys: string[]): Promise<string[]>;
+  markBlobsDeleted(userId: string, blobKeys: string[]): Promise<number>;
+  listExpiredOrDeletedBlobs(
+    pendingCutoffIso: string,
+    deletedCutoffIso: string,
+    limit?: number,
+  ): Promise<DbUserBlob[]>;
+  finalizeBlobGc(blobKeys: string[]): Promise<number>;
 
   // Email OTP Verification (DB fallback when Redis is absent)
   upsertEmailOtp(email: string, otpCodeHash: string, expiresAt: string): Promise<void>;

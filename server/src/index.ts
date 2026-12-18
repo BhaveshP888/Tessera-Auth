@@ -1,6 +1,7 @@
 import { buildServer } from './app.js';
 import { createDatabase } from './db/index.js';
 import { createCacheStore } from './cache/redis.js';
+import { createBlobStorage, runBlobGarbageCollection } from './storage/r2.js';
 
 const PORT = parseInt(process.env['PORT'] || '8787', 10);
 const HOST = process.env['HOST'] || '0.0.0.0';
@@ -9,17 +10,21 @@ const SESSION_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 const start = async () => {
   const db = createDatabase();
   const cache = createCacheStore();
+  const blobStorage = createBlobStorage();
   let pruneTimer: ReturnType<typeof setInterval> | null = null;
   let isShuttingDown = false;
 
   try {
-    const app = await buildServer({ db, cache });
+    const app = await buildServer({ db, cache, blobStorage });
     await app.listen({ port: PORT, host: HOST });
     console.info(`Tessera Sync Relay server listening at http://${HOST}:${PORT}`);
 
     pruneTimer = setInterval(() => {
       void db.pruneExpiredSessions().catch((err) => {
         console.warn('[Session Prune Warning]:', (err as Error).message);
+      });
+      void runBlobGarbageCollection(db, blobStorage).catch((err) => {
+        console.warn('[Blob GC Warning]:', (err as Error).message);
       });
     }, SESSION_PRUNE_INTERVAL_MS);
     pruneTimer.unref?.();
