@@ -295,6 +295,12 @@ export class BrowserLocalStorageAdapter implements IStorageAdapter {
   }
 }
 
+const SYNC_PUSH_MAX_COUNT = 50;
+const SYNC_PUSH_MAX_BYTES = 256 * 1024;
+const SYNC_PULL_MAX_PAGES = 500;
+const RECENT_PUSHED_IDS_LIMIT = 500;
+const SYNC_LOCK_NAME = 'tessera-sync-lock';
+
 export interface LocalStoreEngineOptions {
   storage?: IStorageAdapter;
   prefix?: string;
@@ -302,6 +308,8 @@ export interface LocalStoreEngineOptions {
   syncServerUrl?: string;
   fetchFn?: typeof fetch;
   syncTransport?: SyncTransport;
+  clientVersion?: string;
+  onSnapshotReset?: (info: { snapshotKey?: string; snapshotSeq?: number }) => Promise<void> | void;
 }
 
 export interface FullBackupPayload {
@@ -333,11 +341,14 @@ export class LocalStoreEngine {
   private collections: Collection[] = [];
   private pendingDeltas: SyncDelta[] = [];
   private syncCursor = 0;
+  private recentPushedIds: string[] = [];
+  private recentPushedSet = new Set<string>();
   private isSyncing = false;
 
   private readonly mutationLog: MutationLog;
   private readonly relayTransport: RelayHttpTransport;
   private customTransport?: SyncTransport;
+  private onSnapshotReset?: (info: { snapshotKey?: string; snapshotSeq?: number }) => Promise<void> | void;
 
   private gistConfig: GistConfig = {
     token: '',
@@ -366,8 +377,9 @@ export class LocalStoreEngine {
     this.prefix = options.prefix || 'tessera_v1_';
 
     const serverUrl = (options.syncServerUrl || 'http://127.0.0.1:8787').trim().replace(/\/+$/, '');
-    this.relayTransport = new RelayHttpTransport(serverUrl, options.fetchFn);
+    this.relayTransport = new RelayHttpTransport(serverUrl, options.fetchFn, options.clientVersion);
     this.customTransport = options.syncTransport;
+    this.onSnapshotReset = options.onSnapshotReset;
 
     // 1. Device ID
     const savedDeviceId = this.storage.getItem(`${this.prefix}deviceId`);
@@ -472,6 +484,18 @@ export class LocalStoreEngine {
     this.tags = this.safeJsonParse<Tag[]>('tags', []);
     this.collections = this.safeJsonParse<Collection[]>('collections', []);
     this.pendingDeltas = this.safeJsonParse<SyncDelta[]>('pendingDeltas', []);
+    const rawCursor = this.safeJsonParse<number>('syncCursor', 0);
+    this.syncCursor =
+      typeof rawCursor === 'number' && Number.isFinite(rawCursor) && rawCursor >= 0
+        ? Math.floor(rawCursor)
+        : 0;
+    const rawRecentIds = this.safeJsonParse<string[]>('recentPushedIds', []);
+    if (Array.isArray(rawRecentIds)) {
+      this.recentPushedIds = rawRecentIds
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .slice(-RECENT_PUSHED_IDS_LIMIT);
+      this.recentPushedSet = new Set(this.recentPushedIds);
+    }
     this.gistConfig = this.safeJsonParse<GistConfig>('gistConfig', {
       token: '',
       gistId: null,
@@ -1372,6 +1396,7 @@ export class LocalStoreEngine {
     this.setAuthToken(null);
     this.setAuthUser(null);
     this.storage.removeItem(`${this.prefix}refreshToken`);
+    this.clearSyncTrackingState();
     this.notify();
   }
 
@@ -1496,27 +1521,56 @@ export class LocalStoreEngine {
 
       const refreshToken = this.storage.getItem(`${this.prefix}refreshToken`);
       if (res.status === 401 && refreshToken) {
-        const refreshRes = await fetchFn(`${serverUrl}/api/auth/refresh`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refreshToken }),
-        });
+        const runRefresh = async (): Promise<{ success: boolean; user?: User; error?: string } | null> => {
+          // If another same-origin context already rotated the token while we waited for the lock,
+          // adopt the newly stored access token instead of replaying the old refresh token.
+          const latestAccessToken = this.storage.getItem(`${this.prefix}authToken`);
+          if (latestAccessToken && latestAccessToken !== this.authToken) {
+            this.setAuthToken(latestAccessToken);
+            const profileRes = await fetchFn(`${serverUrl}/api/auth/me`, {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${latestAccessToken}` },
+            });
+            if (profileRes.ok) {
+              const profileData = await profileRes.json();
+              this.setAuthUser(profileData.user);
+              return { success: true, user: profileData.user };
+            }
+          }
 
-        if (refreshRes.ok) {
-          const refreshData = await refreshRes.json();
-          this.setAuthToken(refreshData.accessToken);
-          if (refreshData.refreshToken) {
-            this.storage.setItem(`${this.prefix}refreshToken`, refreshData.refreshToken);
-          }
-          const profileRes = await fetchFn(`${serverUrl}/api/auth/me`, {
-            method: 'GET',
-            headers: { Authorization: `Bearer ${refreshData.accessToken}` },
+          const latestRefreshToken = this.storage.getItem(`${this.prefix}refreshToken`) || refreshToken;
+          const refreshRes = await fetchFn(`${serverUrl}/api/auth/refresh`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refreshToken: latestRefreshToken }),
           });
-          if (profileRes.ok) {
-            const profileData = await profileRes.json();
-            this.setAuthUser(profileData.user);
-            return { success: true, user: profileData.user };
+
+          if (refreshRes.ok) {
+            const refreshData = await refreshRes.json();
+            this.setAuthToken(refreshData.accessToken);
+            if (refreshData.refreshToken) {
+              this.storage.setItem(`${this.prefix}refreshToken`, refreshData.refreshToken);
+            }
+            const profileRes = await fetchFn(`${serverUrl}/api/auth/me`, {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${refreshData.accessToken}` },
+            });
+            if (profileRes.ok) {
+              const profileData = await profileRes.json();
+              this.setAuthUser(profileData.user);
+              return { success: true, user: profileData.user };
+            }
           }
+          return null;
+        };
+
+        const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+        const refreshOutcome =
+          locks && typeof locks.request === 'function'
+            ? await locks.request('tessera-refresh-lock', runRefresh)
+            : await runRefresh();
+        if (refreshOutcome) {
+          return refreshOutcome;
         }
       }
 
@@ -2328,12 +2382,95 @@ export class LocalStoreEngine {
       this.masterKeyBase64 = trimmed;
       this.masterKey = bytes;
       this.storage.setItem(`${this.prefix}masterKey`, trimmed);
-      this.syncCursor = 0;
+      this.clearSyncTrackingState();
       this.notify();
       return { success: true };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
+  }
+
+  private persistSyncCursor(cursor: number): void {
+    const safeCursor = Number.isFinite(cursor) && cursor >= 0 ? Math.floor(cursor) : 0;
+    this.syncCursor = safeCursor;
+    this.persist('syncCursor', safeCursor);
+  }
+
+  private recordRecentPushedIds(ids: Iterable<string>): void {
+    let changed = false;
+    for (const id of ids) {
+      if (!id || this.recentPushedSet.has(id)) continue;
+      this.recentPushedSet.add(id);
+      this.recentPushedIds.push(id);
+      changed = true;
+    }
+    if (this.recentPushedIds.length > RECENT_PUSHED_IDS_LIMIT) {
+      const overflow = this.recentPushedIds.length - RECENT_PUSHED_IDS_LIMIT;
+      const evicted = this.recentPushedIds.splice(0, overflow);
+      for (const id of evicted) {
+        this.recentPushedSet.delete(id);
+      }
+      changed = true;
+    }
+    if (changed) {
+      this.persist('recentPushedIds', this.recentPushedIds);
+    }
+  }
+
+  private clearSyncTrackingState(): void {
+    this.syncCursor = 0;
+    this.recentPushedIds = [];
+    this.recentPushedSet.clear();
+    this.persist('syncCursor', 0);
+    this.persist('recentPushedIds', []);
+  }
+
+  private chunkDeltasForPush(deltas: SyncDelta[]): SyncDelta[][] {
+    if (deltas.length === 0) return [];
+    const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    const measureBytes = (delta: SyncDelta): number => {
+      const serialized = JSON.stringify(delta);
+      return encoder ? encoder.encode(serialized).byteLength : serialized.length;
+    };
+
+    const chunks: SyncDelta[][] = [];
+    let currentChunk: SyncDelta[] = [];
+    let currentBytes = 0;
+
+    for (const delta of deltas) {
+      const deltaBytes = measureBytes(delta);
+      const exceedsCount = currentChunk.length >= SYNC_PUSH_MAX_COUNT;
+      const exceedsBytes = currentChunk.length > 0 && currentBytes + deltaBytes > SYNC_PUSH_MAX_BYTES;
+      if (exceedsCount || exceedsBytes) {
+        chunks.push(currentChunk);
+        currentChunk = [];
+        currentBytes = 0;
+      }
+      currentChunk.push(delta);
+      currentBytes += deltaBytes;
+    }
+
+    if (currentChunk.length > 0) {
+      chunks.push(currentChunk);
+    }
+    return chunks;
+  }
+
+  private async withCrossTabSyncLock<T>(
+    fn: () => Promise<T>,
+  ): Promise<{ acquired: boolean; value?: T }> {
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+    if (locks && typeof locks.request === 'function') {
+      let acquired = false;
+      let value: T | undefined;
+      await locks.request(SYNC_LOCK_NAME, { ifAvailable: true }, async (lock) => {
+        if (!lock) return;
+        acquired = true;
+        value = await fn();
+      });
+      return { acquired, value };
+    }
+    return { acquired: true, value: await fn() };
   }
 
   // --- Synchronization via SyncTransport Seam ---
@@ -2342,6 +2479,27 @@ export class LocalStoreEngine {
     success: boolean;
     pulledCount: number;
     pushedCount: number;
+    statusCode?: number;
+    retryAfterMs?: number;
+    upgradeRequired?: boolean;
+    error?: string;
+  }> {
+    if (this.isSyncing) return { success: false, pulledCount: 0, pushedCount: 0 };
+
+    const lockResult = await this.withCrossTabSyncLock(() => this.runSyncCycle(forceFullPush));
+    if (!lockResult.acquired || !lockResult.value) {
+      return { success: false, pulledCount: 0, pushedCount: 0 };
+    }
+    return lockResult.value;
+  }
+
+  private async runSyncCycle(forceFullPush: boolean): Promise<{
+    success: boolean;
+    pulledCount: number;
+    pushedCount: number;
+    statusCode?: number;
+    retryAfterMs?: number;
+    upgradeRequired?: boolean;
     error?: string;
   }> {
     if (this.isSyncing) return { success: false, pulledCount: 0, pushedCount: 0 };
@@ -2351,27 +2509,37 @@ export class LocalStoreEngine {
     let pushedCount = 0;
     let pulledCount = 0;
     let syncError: string | undefined;
+    let statusCode: number | undefined;
+    let retryAfterMs: number | undefined;
+    let upgradeRequired = false;
     const transport = this.customTransport || this.relayTransport;
 
     try {
-      let deltasToPush = [...this.pendingDeltas];
+      const deltasToPush = [...this.pendingDeltas];
 
       // Full push: package all local non-deleted bookmarks and collections
       if (forceFullPush && (this.bookmarks.length > 0 || this.collections.length > 0)) {
-        deltasToPush = [...this.pendingDeltas];
-        for (const b of this.bookmarks) {
-          if (b.deletedAt || this.mutationLog.isDeleted(b.id)) continue;
+        let bookmarksMutated = false;
+        const nextBookmarks = this.bookmarks.map((b) => {
+          if (b.deletedAt || this.mutationLog.isDeleted(b.id)) return b;
           const key =
             b.isVault && this.vaultSession.isUnlocked()
               ? this.vaultSession.getVaultMasterKey()!
               : this.masterKey;
 
-          const { delta } = this.mutationLog.recordBookmarkMutation({
+          const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
             bookmark: b,
             key,
             deviceId: this.deviceId,
           });
           deltasToPush.push(delta);
+          bookmarksMutated = true;
+          return updatedBookmark;
+        });
+
+        if (bookmarksMutated) {
+          this.bookmarks = nextBookmarks;
+          this.persistBookmarks();
         }
 
         for (const col of this.collections) {
@@ -2384,57 +2552,104 @@ export class LocalStoreEngine {
         }
       }
 
-      // 1. Push
+      // 1. Chunked Push with ID-based trimming and safe cursor fast-forward
       if (deltasToPush.length > 0) {
-        const pushRes = await transport.push({
-          deviceId: this.deviceId,
-          clientCursor: this.syncCursor,
-          deltas: deltasToPush,
-        });
+        const chunks = this.chunkDeltasForPush(deltasToPush);
+        for (const chunk of chunks) {
+          const pushRes = await transport.push({
+            deviceId: this.deviceId,
+            clientCursor: this.syncCursor,
+            deltas: chunk,
+          });
 
-        if (pushRes.success) {
-          pushedCount = deltasToPush.length;
-          this.pendingDeltas = [];
+          if (!pushRes.success) {
+            syncError = pushRes.error ?? 'Failed to push changes';
+            statusCode = pushRes.statusCode;
+            retryAfterMs = pushRes.retryAfterMs;
+            if (statusCode === 426) upgradeRequired = true;
+            break;
+          }
+
+          pushedCount += chunk.length;
+          const pushedIds = new Set(chunk.map((d) => d.id));
+          this.pendingDeltas = this.pendingDeltas.filter((d) => !pushedIds.has(d.id));
           this.persist('pendingDeltas', this.pendingDeltas);
-        } else {
-          syncError = (pushRes as { error?: string }).error ?? 'Failed to push changes';
+          this.recordRecentPushedIds(pushedIds);
+
+          if (
+            typeof pushRes.startSeq === 'number' &&
+            typeof pushRes.endSeq === 'number' &&
+            pushRes.startSeq === this.syncCursor + 1
+          ) {
+            this.persistSyncCursor(pushRes.endSeq);
+          }
         }
       }
 
-      // 2. Pull
-      const pullRes = await transport.pull({
-        deviceId: this.deviceId,
-        sinceCursor: this.syncCursor,
-        limit: 200,
-      });
+      // 2. Paginated Pull (loop while hasMore && deltas.length > 0)
+      const shouldSkipPullForBackpressure =
+        statusCode === 426 || statusCode === 429 || statusCode === 503;
 
-      if (!pullRes.success) {
-        syncError = syncError ?? (pullRes as { error?: string }).error ?? 'Failed to pull changes';
-      }
+      if (!shouldSkipPullForBackpressure) {
+        for (let page = 0; page < SYNC_PULL_MAX_PAGES; page++) {
+          const pullRes = await transport.pull({
+            deviceId: this.deviceId,
+            sinceCursor: this.syncCursor,
+            limit: 200,
+          });
 
-      if (pullRes.success && pullRes.deltas.length > 0) {
-        const result = this.mutationLog.reconcileRemoteDeltas({
-          deltas: pullRes.deltas,
-          localBookmarks: this.bookmarks,
-          localCollections: this.collections,
-          localTags: this.tags,
-          masterKey: this.masterKey,
-          vaultMasterKey: this.vaultSession.isUnlocked()
-            ? this.vaultSession.getVaultMasterKey()!
-            : null,
-          deviceId: this.deviceId,
-        });
+          if (!pullRes.success) {
+            syncError = syncError ?? pullRes.error ?? 'Failed to pull changes';
+            statusCode = statusCode ?? pullRes.statusCode;
+            retryAfterMs = retryAfterMs ?? pullRes.retryAfterMs;
+            if (pullRes.statusCode === 426) upgradeRequired = true;
+            break;
+          }
 
-        this.bookmarks = result.updatedBookmarks;
-        this.collections = result.updatedCollections;
-        this.tags = result.updatedTags;
-        pulledCount = result.pulledCount;
-        this.syncCursor = pullRes.nextCursor;
+          if (pullRes.resetRequired) {
+            if (this.onSnapshotReset) {
+              await this.onSnapshotReset({
+                snapshotKey: pullRes.snapshotKey,
+                snapshotSeq: pullRes.snapshotSeq,
+              });
+            }
+            this.persistSyncCursor(pullRes.snapshotSeq ?? 0);
+            break;
+          }
 
-        this.persistBookmarks();
-        this.persist('collections', this.collections);
-        this.persist('tags', this.tags);
-        this.persist('deletedTombstones', this.mutationLog.getTombstones());
+          const remoteDeltas = pullRes.deltas.filter((d) => !this.recentPushedSet.has(d.id));
+          if (remoteDeltas.length > 0) {
+            const result = this.mutationLog.reconcileRemoteDeltas({
+              deltas: remoteDeltas,
+              localBookmarks: this.bookmarks,
+              localCollections: this.collections,
+              localTags: this.tags,
+              masterKey: this.masterKey,
+              vaultMasterKey: this.vaultSession.isUnlocked()
+                ? this.vaultSession.getVaultMasterKey()!
+                : null,
+              deviceId: this.deviceId,
+            });
+
+            this.bookmarks = result.updatedBookmarks;
+            this.collections = result.updatedCollections;
+            this.tags = result.updatedTags;
+            pulledCount += result.pulledCount;
+
+            this.persistBookmarks();
+            this.persist('collections', this.collections);
+            this.persist('tags', this.tags);
+            this.persist('deletedTombstones', this.mutationLog.getTombstones());
+          }
+
+          if (pullRes.nextCursor > this.syncCursor) {
+            this.persistSyncCursor(pullRes.nextCursor);
+          }
+
+          if (!pullRes.hasMore || pullRes.deltas.length === 0) {
+            break;
+          }
+        }
       }
 
       this.isSyncing = false;
@@ -2443,6 +2658,9 @@ export class LocalStoreEngine {
         success: !syncError,
         pulledCount,
         pushedCount,
+        ...(statusCode !== undefined ? { statusCode } : {}),
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        ...(upgradeRequired ? { upgradeRequired: true } : {}),
         ...(syncError ? { error: syncError } : {}),
       };
     } catch (err) {

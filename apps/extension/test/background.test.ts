@@ -15,6 +15,7 @@ import {
   SAVE_SELECTION_MENU_ID,
   STORAGE_PREFIX,
   VAULT_AUTOLOCK_ALARM,
+  computeNextSyncDelayMinutes,
   evaluateTabSavedBadge,
   handleAlarm,
   handleCommand,
@@ -998,5 +999,59 @@ describe('background MV3 service worker', () => {
       'https://tesserabm.vercel.app/api/sync/pull',
     ]);
     expect(envAllowed.tabMessages).toEqual([{ tabId: 2, message: { type: 'TESSERA_SYNC_HINT' } }]);
+  });
+
+  it('computes jittered adaptive polling delays and handles 429 Retry-After + 426 upgrade halt', async () => {
+    expect(computeNextSyncDelayMinutes({ statusCode: 426 })).toBeNull();
+    expect(
+      computeNextSyncDelayMinutes({
+        nowMs: 1_000_000,
+        lastMutationAtMs: 950_000,
+        randomFn: () => 0.5,
+      }),
+    ).toBe(1);
+    expect(
+      computeNextSyncDelayMinutes({
+        nowMs: 1_000_000,
+        lastMutationAtMs: 0,
+        randomFn: () => 0,
+      }),
+    ).toBe(4);
+    expect(
+      computeNextSyncDelayMinutes({
+        statusCode: 429,
+        retryAfterMs: 180_000,
+        consecutiveFailures: 0,
+        randomFn: () => 1,
+      }),
+    ).toBe(3);
+
+    const env426 = installMockChrome({
+      localInitial: {
+        [EXTENSION_SERVER_URL_KEY]: 'https://tesserabm.vercel.app',
+        [`${STORAGE_PREFIX}authToken`]: 'jwt-426',
+        [`${STORAGE_PREFIX}authUser`]: JSON.stringify({
+          id: 'u-1',
+          email: 'user@example.com',
+          totpEnabled: false,
+        }),
+      },
+    });
+    env426.alarms.set(PERIODIC_SYNC_ALARM, { name: PERIODIC_SYNC_ALARM, periodInMinutes: 5 });
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/me')) {
+        return jsonResponse({ user: { id: 'u-1', email: 'user@example.com', totpEnabled: false } });
+      }
+      if (url.endsWith('/api/sync/pull')) {
+        return new Response('Upgrade Required', { status: 426 });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    await handleAlarm({ name: PERIODIC_SYNC_ALARM, scheduledTime: Date.now() });
+    expect(env426.alarms.has(PERIODIC_SYNC_ALARM)).toBe(false);
+    expect(env426.badgeHistory).toContainEqual({ tabId: undefined, text: 'UPD' });
   });
 });

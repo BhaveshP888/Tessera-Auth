@@ -112,6 +112,7 @@ export const sendVerificationEmail = async (options: SendOtpOptions): Promise<Se
           text: textBody,
           html: htmlBody,
         }),
+        signal: AbortSignal.timeout(5000),
       });
 
       if (!response.ok) {

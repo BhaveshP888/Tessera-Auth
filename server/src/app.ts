@@ -8,30 +8,33 @@ import {
   SyncPullRequestSchema,
   SyncPushRequestSchema,
 } from '@tessera/schemas';
-import {
-  getAuthenticationOptions,
-  getRegistrationOptions,
-  verifyAuthentication,
-  verifyRegistration,
-} from './auth/passkeys.js';
 import { extensionRegistry } from './registry/extensions.js';
-import { TesseraDatabase } from './db/sqlite.js';
+import { createDatabase, type ITesseraDatabase } from './db/index.js';
+import { createCacheStore, type ICacheStore } from './cache/redis.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import { verifyAccessToken } from './auth/jwt.js';
 
 export interface BuildServerOptions {
-  db?: TesseraDatabase;
+  db?: ITesseraDatabase;
+  cache?: ICacheStore;
 }
 
 export const buildServer = async (options: BuildServerOptions = {}) => {
-  const db = options.db || new TesseraDatabase();
-  try {
-    await db.initTables();
-  } catch (err) {
-    console.warn('[Tessera DB Warning] Table initialization deferred:', (err as Error).message);
+  const db = options.db || createDatabase();
+  const cache = options.cache || createCacheStore();
+  if (!process.env['DATABASE_URL']) {
+    try {
+      await db.initTables();
+    } catch (err) {
+      console.warn('[Tessera DB Warning] Table initialization deferred:', (err as Error).message);
+    }
   }
   const app = Fastify({
     logger: false,
+    bodyLimit: 512 * 1024,
+    connectionTimeout: 10_000,
+    requestTimeout: 15_000,
+    trustProxy: true,
   });
 
   app.setErrorHandler((error: unknown, request, reply) => {
@@ -41,8 +44,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       : undefined;
     const statusCode = rawStatusCode && rawStatusCode >= 400 && rawStatusCode < 600 ? rawStatusCode : 500;
     console.error(`[Fastify Route Error] [${request.method} ${request.url}]:`, err.message);
+    const isProd = process.env['NODE_ENV'] === 'production';
     reply.status(statusCode).send({
-      error: err.message || 'Internal Server Error',
+      error: isProd && statusCode >= 500 ? 'Internal Server Error' : err.message || 'Internal Server Error',
     });
   });
 
@@ -119,7 +123,17 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     }
   }
 
-  // Health check
+  // Health & Readiness checks
+  app.get('/healthz', async () => ({ status: 'ok' }));
+
+  app.get('/readyz', async (_request, reply) => {
+    const dbOk = await db.ping();
+    if (!dbOk) {
+      return reply.status(503).send({ status: 'unavailable', db: false });
+    }
+    return { status: 'ok', db: true };
+  });
+
   app.get('/api/health', async () => ({
     status: 'ok',
     version: '0.1.0',
@@ -127,7 +141,7 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   }));
 
   // Register Auth Routes
-  registerAuthRoutes(app, db);
+  registerAuthRoutes(app, db, cache);
 
   // Principal authentication helper for sync endpoints
   const getAuthenticatedPrincipal = (authHeader: string | undefined): { userId: string } | null => {
@@ -158,6 +172,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     const { deltas } = parsed.data;
 
     const result = await db.appendUserDeltas(principal.userId, deltas);
+    if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' && result.latestSeq > 0) {
+      await cache.advanceSyncLatestSeq(principal.userId, result.latestSeq);
+    }
     return result;
   });
 
@@ -176,7 +193,21 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
 
     const { sinceCursor, limit } = parsed.data;
 
+    if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true') {
+      const cachedSeq = await cache.getSyncLatestSeq(principal.userId);
+      if (cachedSeq !== null && sinceCursor >= cachedSeq) {
+        return { deltas: [], nextCursor: sinceCursor, hasMore: false };
+      }
+    }
+
     const result = await db.getUserDeltasSince(principal.userId, sinceCursor, limit);
+    if (
+      process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' &&
+      !result.hasMore &&
+      !result.resetRequired
+    ) {
+      await cache.advanceSyncLatestSeq(principal.userId, result.nextCursor);
+    }
     return result;
   });
 
@@ -216,38 +247,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   // Extension Registry
   app.get('/api/registry/extensions', async () => {
     return { extensions: extensionRegistry.listExtensions() };
-  });
-
-  // Passkey / WebAuthn Endpoints
-  app.post('/api/auth/register-options', async (request, reply) => {
-    const body = request.body as { userId: string; username: string };
-    if (!body.userId || !body.username) {
-      return reply.status(400).send({ error: 'userId and username are required' });
-    }
-    const options = await getRegistrationOptions(body.userId, body.username);
-    return options;
-  });
-
-  app.post('/api/auth/verify-registration', async (request, reply) => {
-    const body = request.body as { userId: string; response: unknown };
-    const result = await verifyRegistration(body.userId, body.response);
-    return result;
-  });
-
-  app.post('/api/auth/auth-options', async (request, reply) => {
-    const body = request.body as { userId: string };
-    try {
-      const options = await getAuthenticationOptions(body.userId);
-      return options;
-    } catch (err) {
-      return reply.status(400).send({ error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/auth/verify-authentication', async (request, reply) => {
-    const body = request.body as { userId: string; response: unknown };
-    const result = await verifyAuthentication(body.userId, body.response);
-    return result;
   });
 
   return app;

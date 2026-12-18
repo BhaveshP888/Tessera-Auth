@@ -2,20 +2,7 @@
   "version": 2,
   "buildCommand": "bun run vercel-build",
   "outputDirectory": "dist",
-  "functions": {
-    "api/**": {
-      "maxDuration": 15
-    }
-  },
   "rewrites": [
-    {
-      "source": "/api",
-      "destination": "/api/[...path]"
-    },
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/[...path]"
-    },
     {
       "source": "/(.*)",
       "destination": "/index.html"

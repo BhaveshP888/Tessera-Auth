@@ -40,6 +40,10 @@ const safeJsonParse = <T>(key: string, fallback: T): T => {
 };
 
 const getInitialServerUrl = (): string => {
+  const envApiUrl = (import.meta as { env?: Record<string, string | undefined> }).env?.['VITE_API_URL'];
+  if (envApiUrl && envApiUrl.trim()) {
+    return envApiUrl.trim().replace(/\/+$/, '');
+  }
   if (typeof window !== 'undefined') {
     if (window.location.port === '3000' || window.location.port === '5173') {
       return 'http://localhost:8787';

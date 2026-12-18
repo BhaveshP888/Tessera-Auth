@@ -37,8 +37,91 @@ export const SAVE_ALL_TABS_COMMAND = 'save-all-tabs';
 export const OPEN_SIDE_PANEL_COMMAND = 'open-side-panel';
 
 const PERIODIC_SYNC_MINUTES = 5;
+const ACTIVE_MUTATION_SYNC_MINUTES = 1;
+const ACTIVE_MUTATION_WINDOW_MS = 5 * 60 * 1000;
+const MAX_BACKOFF_MINUTES = 30;
+const SYNC_SCHEDULER_STATE_KEY = 'tessera_sync_scheduler_state';
 const BADGE_RESET_DELAY_MINUTES = 0.05;
 const DEFAULT_VAULT_AUTOLOCK_MINUTES = 5;
+
+export interface SyncSchedulerState {
+  consecutiveFailures: number;
+  upgradeRequired: boolean;
+  nextAllowedAtMs: number;
+  lastMutationAtMs: number;
+}
+
+const DEFAULT_SCHEDULER_STATE: SyncSchedulerState = {
+  consecutiveFailures: 0,
+  upgradeRequired: false,
+  nextAllowedAtMs: 0,
+  lastMutationAtMs: 0,
+};
+
+export function computeNextSyncDelayMinutes(params: {
+  nowMs?: number;
+  statusCode?: number;
+  retryAfterMs?: number;
+  consecutiveFailures?: number;
+  lastMutationAtMs?: number;
+  randomFn?: () => number;
+}): number | null {
+  const nowMs = params.nowMs ?? Date.now();
+  const rand = params.randomFn ?? Math.random;
+
+  if (params.statusCode === 426) {
+    return null;
+  }
+
+  if (params.statusCode === 429 || params.statusCode === 503) {
+    const expMinutes = Math.min(
+      MAX_BACKOFF_MINUTES,
+      Math.pow(2, Math.min(params.consecutiveFailures ?? 0, 5)),
+    );
+    const retryAfterMinutes =
+      typeof params.retryAfterMs === 'number' && params.retryAfterMs > 0
+        ? Math.min(MAX_BACKOFF_MINUTES, params.retryAfterMs / 60_000)
+        : 0;
+    const ceiling = Math.max(expMinutes, retryAfterMinutes);
+    // Full jitter in [0.5 * ceiling, ceiling] bounded to >= 0.5 min (30s)
+    return Math.max(0.5, ceiling * (0.5 + rand() * 0.5));
+  }
+
+  const inActiveWindow =
+    typeof params.lastMutationAtMs === 'number' &&
+    params.lastMutationAtMs > 0 &&
+    nowMs - params.lastMutationAtMs <= ACTIVE_MUTATION_WINDOW_MS;
+  const baseMinutes = inActiveWindow ? ACTIVE_MUTATION_SYNC_MINUTES : PERIODIC_SYNC_MINUTES;
+  // +/- 20% jitter
+  const jitterFactor = 0.8 + rand() * 0.4;
+  return Math.max(0.5, Math.round(baseMinutes * jitterFactor * 100) / 100);
+}
+
+async function getSyncSchedulerState(): Promise<SyncSchedulerState> {
+  if (!chrome.storage?.local) return { ...DEFAULT_SCHEDULER_STATE };
+  try {
+    const res = await chrome.storage.local.get(SYNC_SCHEDULER_STATE_KEY);
+    const raw = res[SYNC_SCHEDULER_STATE_KEY] as Partial<SyncSchedulerState> | undefined;
+    if (!raw || typeof raw !== 'object') return { ...DEFAULT_SCHEDULER_STATE };
+    return {
+      consecutiveFailures: Number(raw.consecutiveFailures) || 0,
+      upgradeRequired: Boolean(raw.upgradeRequired),
+      nextAllowedAtMs: Number(raw.nextAllowedAtMs) || 0,
+      lastMutationAtMs: Number(raw.lastMutationAtMs) || 0,
+    };
+  } catch {
+    return { ...DEFAULT_SCHEDULER_STATE };
+  }
+}
+
+async function saveSyncSchedulerState(state: SyncSchedulerState): Promise<void> {
+  if (!chrome.storage?.local) return;
+  try {
+    await chrome.storage.local.set({ [SYNC_SCHEDULER_STATE_KEY]: state });
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 const BADGE_SAVED_COLOR = '#38bdf8';
 const BADGE_ERROR_COLOR = '#ef4444';
@@ -618,18 +701,68 @@ export async function handleOmniboxEntered(text: string): Promise<void> {
 }
 
 async function runAuthenticatedSyncCycle(broadcastIfChanged: boolean): Promise<void> {
+  const schedulerState = await getSyncSchedulerState();
+  const nowMs = Date.now();
+  if (schedulerState.upgradeRequired) {
+    await setActionBadge('UPD', BADGE_ERROR_COLOR);
+    return;
+  }
+  if (schedulerState.nextAllowedAtMs > nowMs) {
+    return;
+  }
+
   const context = await hydrateBackgroundEngine();
   try {
     if (context.engine.getAuthToken()) {
       await context.engine.checkAuthSession();
       if (context.engine.getAuthToken()) {
         const syncResult = await context.engine.sync();
-        if (
-          broadcastIfChanged &&
-          syncResult.success &&
-          (syncResult.pulledCount > 0 || syncResult.pushedCount > 0)
-        ) {
-          await broadcastSyncHintToTabs();
+        if (syncResult.upgradeRequired || syncResult.statusCode === 426) {
+          await saveSyncSchedulerState({
+            ...schedulerState,
+            upgradeRequired: true,
+          });
+          if (chrome.alarms?.clear) {
+            await chrome.alarms.clear(PERIODIC_SYNC_ALARM);
+          }
+          await setActionBadge('UPD', BADGE_ERROR_COLOR);
+          return;
+        }
+
+        if (syncResult.statusCode === 429 || syncResult.statusCode === 503) {
+          const nextFailures = schedulerState.consecutiveFailures + 1;
+          const delayMinutes =
+            computeNextSyncDelayMinutes({
+              nowMs,
+              statusCode: syncResult.statusCode,
+              retryAfterMs: syncResult.retryAfterMs,
+              consecutiveFailures: nextFailures,
+            }) ?? PERIODIC_SYNC_MINUTES;
+          await saveSyncSchedulerState({
+            ...schedulerState,
+            consecutiveFailures: nextFailures,
+            nextAllowedAtMs: nowMs + delayMinutes * 60_000,
+          });
+          if (chrome.alarms?.create) {
+            await chrome.alarms.create(PERIODIC_SYNC_ALARM, {
+              delayInMinutes: delayMinutes,
+              periodInMinutes: PERIODIC_SYNC_MINUTES,
+            });
+          }
+        } else if (syncResult.success) {
+          if (schedulerState.consecutiveFailures > 0 || schedulerState.nextAllowedAtMs > 0) {
+            await saveSyncSchedulerState({
+              ...schedulerState,
+              consecutiveFailures: 0,
+              nextAllowedAtMs: 0,
+            });
+          }
+          if (
+            broadcastIfChanged &&
+            (syncResult.pulledCount > 0 || syncResult.pushedCount > 0)
+          ) {
+            await broadcastSyncHintToTabs();
+          }
         }
       }
       await context.adapter.flush();

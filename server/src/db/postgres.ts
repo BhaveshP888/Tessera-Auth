@@ -1,0 +1,656 @@
+import { Pool } from 'pg';
+import type { SyncDelta } from '@tessera/schemas';
+import type {
+  DbDevice,
+  DbEmailOtp,
+  DbSession,
+  DbUser,
+  ITesseraDatabase,
+  PullDeltasResult,
+  PushDeltasResult,
+  RotateSessionResult,
+} from './types.js';
+
+const DEFAULT_GRACE_WINDOW_MS = 15_000;
+const DEFAULT_MAX_SESSIONS_PER_USER = 20;
+
+function toIsoString(val: unknown): string {
+  if (val instanceof Date) return val.toISOString();
+  return String(val);
+}
+
+function mapUserRow(row: Record<string, unknown>): DbUser {
+  return {
+    id: String(row['id']),
+    email: String(row['email']),
+    auth_key_hash: String(row['auth_key_hash']),
+    auth_key_salt: String(row['auth_key_salt'] ?? ''),
+    wrapped_master_key: String(row['wrapped_master_key']),
+    wrapped_master_key_nonce: String(row['wrapped_master_key_nonce']),
+    totp_secret: row['totp_secret'] != null ? String(row['totp_secret']) : null,
+    totp_enabled: Boolean(row['totp_enabled']) ? 1 : 0,
+    backup_codes: row['backup_codes'] != null ? String(row['backup_codes']) : null,
+    storage_quota_bytes:
+      row['storage_quota_bytes'] !== undefined ? Number(row['storage_quota_bytes']) : undefined,
+    storage_used_bytes:
+      row['storage_used_bytes'] !== undefined ? Number(row['storage_used_bytes']) : undefined,
+    created_at: toIsoString(row['created_at']),
+    updated_at: toIsoString(row['updated_at']),
+  };
+}
+
+function mapSessionRow(row: Record<string, unknown>): DbSession {
+  return {
+    id: String(row['id']),
+    user_id: String(row['user_id']),
+    device_id: String(row['device_id']),
+    refresh_token_hash: String(row['refresh_token_hash']),
+    previous_token_hash:
+      row['previous_token_hash'] != null ? String(row['previous_token_hash']) : null,
+    rotated_at: row['rotated_at'] != null ? toIsoString(row['rotated_at']) : null,
+    expires_at: toIsoString(row['expires_at']),
+    revoked_at: row['revoked_at'] != null ? toIsoString(row['revoked_at']) : null,
+    created_at: toIsoString(row['created_at']),
+  };
+}
+
+export class PostgresDatabase implements ITesseraDatabase {
+  private readonly pool: Pool;
+
+  constructor(connectionString?: string) {
+    const url = connectionString || process.env['DATABASE_URL'];
+    if (!url) {
+      throw new Error('DATABASE_URL is required for PostgresDatabase.');
+    }
+
+    this.pool = new Pool({
+      connectionString: url,
+      max: Number(process.env['PG_POOL_MAX'] || 5),
+      idleTimeoutMillis: 20_000,
+      connectionTimeoutMillis: 10_000,
+      ssl: url.includes('sslmode=disable') ? false : { rejectUnauthorized: false },
+    });
+
+    this.pool.on('error', (err) => {
+      console.error('[PostgresDatabase Pool Error]:', err.message);
+    });
+  }
+
+  public async initTables(): Promise<void> {
+    // Migrations are executed explicitly via `db:migrate` before boot.
+    await this.ping();
+  }
+
+  public async ping(): Promise<boolean> {
+    try {
+      await this.pool.query('SELECT 1');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // --- Users ---
+
+  public async createUser(user: {
+    id: string;
+    email: string;
+    authKeyHash: string;
+    authKeySalt: string;
+    wrappedMasterKey: string;
+    wrappedMasterKeyNonce: string;
+  }): Promise<DbUser> {
+    const res = await this.pool.query(
+      `
+        INSERT INTO users (
+          id, email, auth_key_hash, auth_key_salt,
+          wrapped_master_key, wrapped_master_key_nonce
+        ) VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING *
+      `,
+      [
+        user.id,
+        user.email.toLowerCase().trim(),
+        user.authKeyHash,
+        user.authKeySalt,
+        user.wrappedMasterKey,
+        user.wrappedMasterKeyNonce,
+      ],
+    );
+    return mapUserRow(res.rows[0]!);
+  }
+
+  public async getUserByEmail(email: string): Promise<DbUser | null> {
+    const res = await this.pool.query(`SELECT * FROM users WHERE email = $1`, [
+      email.toLowerCase().trim(),
+    ]);
+    return res.rows[0] ? mapUserRow(res.rows[0]) : null;
+  }
+
+  public async getUserById(id: string): Promise<DbUser | null> {
+    const res = await this.pool.query(`SELECT * FROM users WHERE id = $1`, [id]);
+    return res.rows[0] ? mapUserRow(res.rows[0]) : null;
+  }
+
+  public async updateUser(
+    id: string,
+    updates: {
+      auth_key_hash?: string;
+      auth_key_salt?: string;
+      wrapped_master_key?: string;
+      wrapped_master_key_nonce?: string;
+      totp_secret?: string | null;
+      totp_enabled?: number | boolean;
+      backup_codes?: string | null;
+    },
+  ): Promise<void> {
+    const existing = await this.getUserById(id);
+    if (!existing) return;
+
+    const merged = {
+      auth_key_hash: updates.auth_key_hash ?? existing.auth_key_hash,
+      auth_key_salt: updates.auth_key_salt ?? existing.auth_key_salt,
+      wrapped_master_key: updates.wrapped_master_key ?? existing.wrapped_master_key,
+      wrapped_master_key_nonce:
+        updates.wrapped_master_key_nonce ?? existing.wrapped_master_key_nonce,
+      totp_secret: updates.totp_secret !== undefined ? updates.totp_secret : existing.totp_secret,
+      totp_enabled:
+        updates.totp_enabled !== undefined
+          ? Boolean(updates.totp_enabled)
+          : Boolean(existing.totp_enabled),
+      backup_codes:
+        updates.backup_codes !== undefined ? updates.backup_codes : existing.backup_codes,
+    };
+
+    await this.pool.query(
+      `
+        UPDATE users SET
+          auth_key_hash = $1,
+          auth_key_salt = $2,
+          wrapped_master_key = $3,
+          wrapped_master_key_nonce = $4,
+          totp_secret = $5,
+          totp_enabled = $6,
+          backup_codes = $7,
+          updated_at = NOW()
+        WHERE id = $8
+      `,
+      [
+        merged.auth_key_hash,
+        merged.auth_key_salt,
+        merged.wrapped_master_key,
+        merged.wrapped_master_key_nonce,
+        merged.totp_secret,
+        merged.totp_enabled,
+        merged.backup_codes,
+        id,
+      ],
+    );
+  }
+
+  public async deleteUser(id: string): Promise<void> {
+    await this.pool.query(`DELETE FROM users WHERE id = $1`, [id]);
+  }
+
+  // --- Sessions ---
+
+  public async createSession(session: {
+    id: string;
+    userId: string;
+    deviceId: string;
+    refreshTokenHash: string;
+    expiresAt: string;
+    maxActivePerUser?: number;
+  }): Promise<DbSession> {
+    const maxActive = session.maxActivePerUser ?? DEFAULT_MAX_SESSIONS_PER_USER;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const inserted = await client.query(
+        `
+          INSERT INTO sessions (id, user_id, device_id, refresh_token_hash, expires_at)
+          VALUES ($1, $2, $3, $4, $5)
+          RETURNING *
+        `,
+        [
+          session.id,
+          session.userId,
+          session.deviceId,
+          session.refreshTokenHash,
+          session.expiresAt,
+        ],
+      );
+
+      // Cap active sessions per user, evicting oldest beyond limit
+      await client.query(
+        `
+          DELETE FROM sessions
+          WHERE id IN (
+            SELECT id FROM sessions
+            WHERE user_id = $1 AND revoked_at IS NULL
+            ORDER BY created_at DESC
+            OFFSET $2
+          )
+        `,
+        [session.userId, maxActive],
+      );
+
+      await client.query('COMMIT');
+      return mapSessionRow(inserted.rows[0]!);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async getSessionByTokenHash(tokenHash: string): Promise<DbSession | null> {
+    const res = await this.pool.query(
+      `SELECT * FROM sessions WHERE refresh_token_hash = $1 AND revoked_at IS NULL`,
+      [tokenHash],
+    );
+    return res.rows[0] ? mapSessionRow(res.rows[0]) : null;
+  }
+
+  public async rotateSession(params: {
+    presentedTokenHash: string;
+    newRefreshTokenHash: string;
+    newExpiresAt: string;
+    graceWindowMs?: number;
+  }): Promise<RotateSessionResult> {
+    const graceWindowMs = params.graceWindowMs ?? DEFAULT_GRACE_WINDOW_MS;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      // 1. Check active token match
+      const activeRes = await client.query(
+        `SELECT * FROM sessions WHERE refresh_token_hash = $1 FOR UPDATE`,
+        [params.presentedTokenHash],
+      );
+
+      if (activeRes.rows[0]) {
+        const session = mapSessionRow(activeRes.rows[0]);
+        if (session.revoked_at) {
+          await client.query('COMMIT');
+          return { status: 'invalid' };
+        }
+        if (new Date(session.expires_at).getTime() < Date.now()) {
+          await client.query(`DELETE FROM sessions WHERE id = $1`, [session.id]);
+          await client.query('COMMIT');
+          return { status: 'expired' };
+        }
+
+        await client.query(
+          `
+            UPDATE sessions
+            SET previous_token_hash = refresh_token_hash,
+                refresh_token_hash = $1,
+                rotated_at = NOW(),
+                expires_at = $2
+            WHERE id = $3
+          `,
+          [params.newRefreshTokenHash, params.newExpiresAt, session.id],
+        );
+        await client.query('COMMIT');
+        return {
+          status: 'rotated',
+          userId: session.user_id,
+          deviceId: session.device_id,
+          withinGraceWindow: false,
+        };
+      }
+
+      // 2. Check previous_token_hash for concurrent same-origin race vs replay theft
+      const prevRes = await client.query(
+        `SELECT * FROM sessions WHERE previous_token_hash = $1 FOR UPDATE`,
+        [params.presentedTokenHash],
+      );
+      if (!prevRes.rows[0]) {
+        await client.query('COMMIT');
+        return { status: 'invalid' };
+      }
+
+      const prevSession = mapSessionRow(prevRes.rows[0]);
+      const rotatedAtMs = prevSession.rotated_at ? new Date(prevSession.rotated_at).getTime() : 0;
+      const withinGrace = rotatedAtMs > 0 && Date.now() - rotatedAtMs <= graceWindowMs;
+
+      if (withinGrace && !prevSession.revoked_at) {
+        await client.query(
+          `
+            UPDATE sessions
+            SET refresh_token_hash = $1,
+                expires_at = $2
+            WHERE id = $3
+          `,
+          [params.newRefreshTokenHash, params.newExpiresAt, prevSession.id],
+        );
+        await client.query('COMMIT');
+        return {
+          status: 'rotated',
+          userId: prevSession.user_id,
+          deviceId: prevSession.device_id,
+          withinGraceWindow: true,
+        };
+      }
+
+      // Replay outside grace window -> revoke entire session family for this user
+      await client.query(
+        `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+        [prevSession.user_id],
+      );
+      await client.query('COMMIT');
+      return { status: 'reused', userId: prevSession.user_id };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async deleteSessionByTokenHash(tokenHash: string): Promise<void> {
+    await this.pool.query(
+      `DELETE FROM sessions WHERE refresh_token_hash = $1 OR previous_token_hash = $1`,
+      [tokenHash],
+    );
+  }
+
+  public async deleteSessionForDevice(userId: string, deviceId: string): Promise<void> {
+    await this.pool.query(
+      `DELETE FROM sessions WHERE user_id = $1 AND device_id = $2`,
+      [userId, deviceId],
+    );
+  }
+
+  public async deleteSessionsForUser(userId: string): Promise<void> {
+    await this.pool.query(`DELETE FROM sessions WHERE user_id = $1`, [userId]);
+  }
+
+  public async pruneExpiredSessions(): Promise<number> {
+    const res = await this.pool.query(
+      `DELETE FROM sessions WHERE expires_at < NOW() - INTERVAL '1 day' OR revoked_at < NOW() - INTERVAL '1 day'`,
+    );
+    return res.rowCount ?? 0;
+  }
+
+  // --- Devices ---
+
+  public async upsertDevice(device: {
+    id: string;
+    userId: string;
+    name: string;
+    publicKeyHex?: string | null;
+  }): Promise<void> {
+    await this.pool.query(
+      `
+        INSERT INTO devices (user_id, id, name, public_key_hex, last_seen_at)
+        VALUES ($1, $2, $3, $4, NOW())
+        ON CONFLICT (user_id, id) DO UPDATE SET
+          name = EXCLUDED.name,
+          public_key_hex = COALESCE(EXCLUDED.public_key_hex, devices.public_key_hex),
+          last_seen_at = NOW()
+      `,
+      [device.userId, device.id, device.name, device.publicKeyHex || null],
+    );
+  }
+
+  public async listDevicesForUser(userId: string): Promise<DbDevice[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM devices WHERE user_id = $1 ORDER BY last_seen_at DESC`,
+      [userId],
+    );
+    return res.rows.map((row) => ({
+      id: String(row['id']),
+      user_id: String(row['user_id']),
+      name: String(row['name']),
+      public_key_hex: row['public_key_hex'] != null ? String(row['public_key_hex']) : null,
+      last_seen_at: toIsoString(row['last_seen_at']),
+      created_at: toIsoString(row['created_at']),
+    }));
+  }
+
+  public async deleteDevice(userId: string, deviceId: string): Promise<void> {
+    await this.pool.query(`DELETE FROM devices WHERE user_id = $1 AND id = $2`, [
+      userId,
+      deviceId,
+    ]);
+  }
+
+  // --- Atomic Per-User Sync Changelog ---
+
+  public async appendUserDeltas(
+    userId: string,
+    deltas: SyncDelta[],
+  ): Promise<PushDeltasResult> {
+    if (deltas.length === 0) {
+      return {
+        startSeq: null,
+        endSeq: null,
+        latestSeq: 0,
+        accepted: 0,
+        duplicates: 0,
+        nextCursor: 0,
+        count: 0,
+      };
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      await client.query(
+        `
+          INSERT INTO user_sync_state (user_id, latest_seq)
+          VALUES ($1, 0)
+          ON CONFLICT (user_id) DO NOTHING
+        `,
+        [userId],
+      );
+
+      const stateRes = await client.query(
+        `SELECT latest_seq FROM user_sync_state WHERE user_id = $1 FOR UPDATE`,
+        [userId],
+      );
+      const currentLatestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
+
+      // Deduplicate within batch and against existing delta_ids for this user
+      const uniqueBatch: SyncDelta[] = [];
+      const seenBatchIds = new Set<string>();
+      for (const d of deltas) {
+        if (seenBatchIds.has(d.id)) continue;
+        seenBatchIds.add(d.id);
+        uniqueBatch.push(d);
+      }
+
+      const existingRes = await client.query(
+        `SELECT delta_id FROM sync_changelog WHERE user_id = $1 AND delta_id = ANY($2::text[])`,
+        [userId, uniqueBatch.map((d) => d.id)],
+      );
+      const existingIds = new Set(existingRes.rows.map((r) => String(r['delta_id'])));
+
+      const newDeltas = uniqueBatch.filter((d) => !existingIds.has(d.id));
+      const duplicates = deltas.length - newDeltas.length;
+
+      if (newDeltas.length === 0) {
+        await client.query('COMMIT');
+        return {
+          startSeq: null,
+          endSeq: null,
+          latestSeq: currentLatestSeq,
+          accepted: 0,
+          duplicates,
+          nextCursor: currentLatestSeq,
+          count: 0,
+        };
+      }
+
+      const startSeq = currentLatestSeq + 1;
+      const endSeq = currentLatestSeq + newDeltas.length;
+
+      const seqs: number[] = [];
+      const deltaIds: string[] = [];
+      const deviceIds: string[] = [];
+      const payloads: Buffer[] = [];
+      const byteLengths: number[] = [];
+
+      for (let i = 0; i < newDeltas.length; i++) {
+        const delta = newDeltas[i]!;
+        const buf = Buffer.from(JSON.stringify(delta), 'utf-8');
+        seqs.push(startSeq + i);
+        deltaIds.push(delta.id);
+        deviceIds.push(delta.deviceId);
+        payloads.push(buf);
+        byteLengths.push(buf.byteLength);
+      }
+
+      await client.query(
+        `
+          INSERT INTO sync_changelog (user_id, seq, delta_id, device_id, payload, byte_length)
+          SELECT $1, u.seq, u.delta_id, u.device_id, u.payload, u.byte_length
+          FROM UNNEST($2::bigint[], $3::text[], $4::text[], $5::bytea[], $6::int[])
+            AS u(seq, delta_id, device_id, payload, byte_length)
+          ON CONFLICT (user_id, delta_id) DO NOTHING
+        `,
+        [userId, seqs, deltaIds, deviceIds, payloads, byteLengths],
+      );
+
+      await client.query(
+        `
+          UPDATE user_sync_state
+          SET latest_seq = $2, updated_at = NOW()
+          WHERE user_id = $1
+        `,
+        [userId, endSeq],
+      );
+
+      await client.query('COMMIT');
+      return {
+        startSeq,
+        endSeq,
+        latestSeq: endSeq,
+        accepted: newDeltas.length,
+        duplicates,
+        nextCursor: endSeq,
+        count: newDeltas.length,
+      };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async getUserDeltasSince(
+    userId: string,
+    sinceCursor: number,
+    limit = 100,
+  ): Promise<PullDeltasResult> {
+    const stateRes = await this.pool.query(
+      `SELECT min_retained_seq, snapshot_key, snapshot_seq FROM user_sync_state WHERE user_id = $1`,
+      [userId],
+    );
+    const stateRow = stateRes.rows[0];
+    if (stateRow) {
+      const minRetainedSeq = Number(stateRow['min_retained_seq'] ?? 0);
+      if (minRetainedSeq > 0 && sinceCursor < minRetainedSeq) {
+        return {
+          deltas: [],
+          nextCursor: Number(stateRow['snapshot_seq'] ?? minRetainedSeq),
+          hasMore: false,
+          resetRequired: true,
+          ...(stateRow['snapshot_key'] != null
+            ? { snapshotKey: String(stateRow['snapshot_key']) }
+            : {}),
+          snapshotSeq: Number(stateRow['snapshot_seq'] ?? minRetainedSeq),
+        };
+      }
+    }
+
+    const res = await this.pool.query(
+      `
+        SELECT seq, payload FROM sync_changelog
+        WHERE user_id = $1 AND seq > $2
+        ORDER BY seq ASC
+        LIMIT $3
+      `,
+      [userId, sinceCursor, limit + 1],
+    );
+
+    const hasMore = res.rows.length > limit;
+    const sliced = res.rows.slice(0, limit);
+    const nextCursor =
+      sliced.length > 0 ? Number(sliced[sliced.length - 1]!['seq']) : sinceCursor;
+
+    const deltas = sliced.map((row) => {
+      const buf = row['payload'] as Buffer;
+      return JSON.parse(buf.toString('utf-8')) as SyncDelta;
+    });
+
+    return {
+      deltas,
+      nextCursor,
+      hasMore,
+    };
+  }
+
+  // --- Email OTP Verification ---
+
+  public async upsertEmailOtp(email: string, otpCodeHash: string, expiresAt: string): Promise<void> {
+    const normalized = email.toLowerCase().trim();
+    await this.pool.query(
+      `
+        INSERT INTO email_verifications (email, otp_code_hash, attempts, expires_at, last_sent_at)
+        VALUES ($1, $2, 0, $3, NOW())
+        ON CONFLICT (email) DO UPDATE SET
+          otp_code_hash = EXCLUDED.otp_code_hash,
+          attempts = 0,
+          expires_at = EXCLUDED.expires_at,
+          last_sent_at = NOW()
+      `,
+      [normalized, otpCodeHash, expiresAt],
+    );
+  }
+
+  public async getEmailOtp(email: string): Promise<DbEmailOtp | null> {
+    const res = await this.pool.query(`SELECT * FROM email_verifications WHERE email = $1`, [
+      email.toLowerCase().trim(),
+    ]);
+    if (!res.rows[0]) return null;
+    const r = res.rows[0];
+    return {
+      email: String(r['email']),
+      otp_code_hash: String(r['otp_code_hash']),
+      attempts: Number(r['attempts']),
+      expires_at: toIsoString(r['expires_at']),
+      last_sent_at: toIsoString(r['last_sent_at']),
+      created_at: toIsoString(r['created_at']),
+    };
+  }
+
+  public async incrementOtpAttempts(email: string): Promise<number> {
+    const res = await this.pool.query(
+      `UPDATE email_verifications SET attempts = attempts + 1 WHERE email = $1 RETURNING attempts`,
+      [email.toLowerCase().trim()],
+    );
+    return res.rows[0] ? Number(res.rows[0]['attempts']) : 0;
+  }
+
+  public async deleteEmailOtp(email: string): Promise<void> {
+    await this.pool.query(`DELETE FROM email_verifications WHERE email = $1`, [
+      email.toLowerCase().trim(),
+    ]);
+  }
+
+  public async wipeAllData(): Promise<void> {
+    await this.pool.query(
+      `TRUNCATE TABLE email_verifications, sync_changelog, user_sync_state, devices, sessions, users CASCADE`,
+    );
+  }
+
+  public async close(): Promise<void> {
+    await this.pool.end();
+  }
+}

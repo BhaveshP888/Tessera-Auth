@@ -4,40 +4,22 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import type { SyncDelta } from '@tessera/schemas';
+import type {
+  DbDevice,
+  DbEmailOtp,
+  DbSession,
+  DbUser,
+  ITesseraDatabase,
+  PullDeltasResult,
+  PushDeltasResult,
+  RotateSessionResult,
+} from './types.js';
+
+export type { DbDevice, DbEmailOtp, DbSession, DbUser };
 
 const require = createRequire(import.meta.url);
-
-export interface DbUser {
-  id: string;
-  email: string;
-  auth_key_hash: string;
-  auth_key_salt: string;
-  wrapped_master_key: string;
-  wrapped_master_key_nonce: string;
-  totp_secret: string | null;
-  totp_enabled: number; // 0 or 1
-  backup_codes: string | null; // JSON array of hashed codes
-  created_at: string;
-  updated_at: string;
-}
-
-export interface DbSession {
-  id: string;
-  user_id: string;
-  device_id: string;
-  refresh_token_hash: string;
-  expires_at: string;
-  created_at: string;
-}
-
-export interface DbDevice {
-  id: string;
-  user_id: string;
-  name: string;
-  public_key_hex: string | null;
-  last_seen_at: string;
-  created_at: string;
-}
+const DEFAULT_GRACE_WINDOW_MS = 15_000;
+const DEFAULT_MAX_SESSIONS_PER_USER = 20;
 
 export interface StoredUserDeltaEntry {
   cursor: number;
@@ -46,16 +28,7 @@ export interface StoredUserDeltaEntry {
   receivedAt: string;
 }
 
-export interface DbEmailOtp {
-  email: string;
-  otp_code_hash: string;
-  attempts: number;
-  expires_at: string;
-  last_sent_at: string;
-  created_at: string;
-}
-
-export class TesseraDatabase {
+export class TesseraDatabase implements ITesseraDatabase {
   private client: Client;
   private initPromise: Promise<void> | null = null;
 
@@ -143,8 +116,11 @@ export class TesseraDatabase {
             id TEXT PRIMARY KEY,
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             device_id TEXT NOT NULL,
-            refresh_token_hash TEXT NOT NULL,
+            refresh_token_hash TEXT NOT NULL UNIQUE,
+            previous_token_hash TEXT,
+            rotated_at TEXT,
             expires_at TEXT NOT NULL,
+            revoked_at TEXT,
             created_at TEXT NOT NULL
           );
         `);
@@ -165,17 +141,28 @@ export class TesseraDatabase {
         `);
 
         await this.client.execute(`
-          CREATE TABLE IF NOT EXISTS sync_changelog (
-            cursor INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            delta TEXT NOT NULL,
-            received_at TEXT NOT NULL
+          CREATE TABLE IF NOT EXISTS user_sync_state (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            latest_seq INTEGER NOT NULL DEFAULT 0,
+            min_retained_seq INTEGER NOT NULL DEFAULT 0,
+            snapshot_key TEXT,
+            snapshot_seq INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
           );
         `);
 
-        await this.client.execute(
-          `CREATE INDEX IF NOT EXISTS idx_changelog_user_cursor ON sync_changelog(user_id, cursor);`,
-        );
+        await this.client.execute(`
+          CREATE TABLE IF NOT EXISTS sync_changelog (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL,
+            delta_id TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            delta TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            PRIMARY KEY (user_id, seq),
+            UNIQUE (user_id, delta_id)
+          );
+        `);
 
         await this.client.execute(`
           CREATE TABLE IF NOT EXISTS email_verifications (
@@ -194,6 +181,16 @@ export class TesseraDatabase {
       })();
     }
     return this.initPromise;
+  }
+
+  public async ping(): Promise<boolean> {
+    try {
+      await this.initTables();
+      await this.client.execute('SELECT 1');
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // --- Users ---
@@ -262,7 +259,7 @@ export class TesseraDatabase {
       wrapped_master_key?: string;
       wrapped_master_key_nonce?: string;
       totp_secret?: string | null;
-      totp_enabled?: number;
+      totp_enabled?: number | boolean;
       backup_codes?: string | null;
     },
   ): Promise<void> {
@@ -273,6 +270,10 @@ export class TesseraDatabase {
     const merged = {
       ...existing,
       ...updates,
+      totp_enabled:
+        updates.totp_enabled !== undefined
+          ? Number(Boolean(updates.totp_enabled))
+          : Number(Boolean(existing.totp_enabled)),
       updated_at: new Date().toISOString(),
     };
 
@@ -319,8 +320,10 @@ export class TesseraDatabase {
     deviceId: string;
     refreshTokenHash: string;
     expiresAt: string;
+    maxActivePerUser?: number;
   }): Promise<DbSession> {
     await this.initTables();
+    const maxActive = session.maxActivePerUser ?? DEFAULT_MAX_SESSIONS_PER_USER;
     const now = new Date().toISOString();
     await this.client.execute({
       sql: `
@@ -340,6 +343,19 @@ export class TesseraDatabase {
       ],
     });
 
+    await this.client.execute({
+      sql: `
+        DELETE FROM sessions
+        WHERE id IN (
+          SELECT id FROM sessions
+          WHERE user_id = ? AND revoked_at IS NULL
+          ORDER BY created_at DESC
+          LIMIT -1 OFFSET ?
+        )
+      `,
+      args: [session.userId, maxActive],
+    });
+
     return {
       id: session.id,
       user_id: session.userId,
@@ -353,18 +369,103 @@ export class TesseraDatabase {
   public async getSessionByTokenHash(tokenHash: string): Promise<DbSession | null> {
     await this.initTables();
     const res = await this.client.execute({
-      sql: `SELECT * FROM sessions WHERE refresh_token_hash = ?`,
+      sql: `SELECT * FROM sessions WHERE refresh_token_hash = ? AND revoked_at IS NULL`,
       args: [tokenHash],
     });
     if (res.rows.length === 0) return null;
     return res.rows[0] as unknown as DbSession;
   }
 
+  public async rotateSession(params: {
+    presentedTokenHash: string;
+    newRefreshTokenHash: string;
+    newExpiresAt: string;
+    graceWindowMs?: number;
+  }): Promise<RotateSessionResult> {
+    await this.initTables();
+    const graceWindowMs = params.graceWindowMs ?? DEFAULT_GRACE_WINDOW_MS;
+    const nowIso = new Date().toISOString();
+
+    const activeRes = await this.client.execute({
+      sql: `SELECT * FROM sessions WHERE refresh_token_hash = ?`,
+      args: [params.presentedTokenHash],
+    });
+
+    if (activeRes.rows.length > 0) {
+      const session = activeRes.rows[0] as unknown as DbSession;
+      if (session.revoked_at) {
+        return { status: 'invalid' };
+      }
+      if (new Date(session.expires_at).getTime() < Date.now()) {
+        await this.client.execute({ sql: `DELETE FROM sessions WHERE id = ?`, args: [session.id] });
+        return { status: 'expired' };
+      }
+
+      await this.client.execute({
+        sql: `
+          UPDATE sessions
+          SET previous_token_hash = refresh_token_hash,
+              refresh_token_hash = ?,
+              rotated_at = ?,
+              expires_at = ?
+          WHERE id = ?
+        `,
+        args: [params.newRefreshTokenHash, nowIso, params.newExpiresAt, session.id],
+      });
+
+      return {
+        status: 'rotated',
+        userId: session.user_id,
+        deviceId: session.device_id,
+        withinGraceWindow: false,
+      };
+    }
+
+    const prevRes = await this.client.execute({
+      sql: `SELECT * FROM sessions WHERE previous_token_hash = ?`,
+      args: [params.presentedTokenHash],
+    });
+    if (prevRes.rows.length === 0) {
+      return { status: 'invalid' };
+    }
+
+    const prevSession = prevRes.rows[0] as unknown as DbSession;
+    const rotatedAtMs = prevSession.rotated_at ? new Date(prevSession.rotated_at).getTime() : 0;
+    const withinGrace = rotatedAtMs > 0 && Date.now() - rotatedAtMs <= graceWindowMs;
+
+    if (withinGrace && !prevSession.revoked_at) {
+      await this.client.execute({
+        sql: `UPDATE sessions SET refresh_token_hash = ?, expires_at = ? WHERE id = ?`,
+        args: [params.newRefreshTokenHash, params.newExpiresAt, prevSession.id],
+      });
+      return {
+        status: 'rotated',
+        userId: prevSession.user_id,
+        deviceId: prevSession.device_id,
+        withinGraceWindow: true,
+      };
+    }
+
+    await this.client.execute({
+      sql: `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+      args: [nowIso, prevSession.user_id],
+    });
+    return { status: 'reused', userId: prevSession.user_id };
+  }
+
   public async deleteSessionByTokenHash(tokenHash: string): Promise<void> {
     await this.initTables();
     await this.client.execute({
-      sql: `DELETE FROM sessions WHERE refresh_token_hash = ?`,
-      args: [tokenHash],
+      sql: `DELETE FROM sessions WHERE refresh_token_hash = ? OR previous_token_hash = ?`,
+      args: [tokenHash, tokenHash],
+    });
+  }
+
+  public async deleteSessionForDevice(userId: string, deviceId: string): Promise<void> {
+    await this.initTables();
+    await this.client.execute({
+      sql: `DELETE FROM sessions WHERE user_id = ? AND device_id = ?`,
+      args: [userId, deviceId],
     });
   }
 
@@ -374,6 +475,16 @@ export class TesseraDatabase {
       sql: `DELETE FROM sessions WHERE user_id = ?`,
       args: [userId],
     });
+  }
+
+  public async pruneExpiredSessions(): Promise<number> {
+    await this.initTables();
+    const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const res = await this.client.execute({
+      sql: `DELETE FROM sessions WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)`,
+      args: [cutoff, cutoff],
+    });
+    return res.rowsAffected ?? 0;
   }
 
   // --- Devices ---
@@ -422,33 +533,93 @@ export class TesseraDatabase {
     });
   }
 
-  // --- User-Scoped Sync Changelog ---
+  // --- User-Scoped Sync Changelog (Per-User Monotonic seq + delta_id Idempotency) ---
 
   public async appendUserDeltas(
     userId: string,
     deltas: SyncDelta[],
-  ): Promise<{ nextCursor: number; count: number }> {
+  ): Promise<PushDeltasResult> {
     await this.initTables();
     if (deltas.length === 0) {
-      return { nextCursor: 0, count: 0 };
+      return {
+        startSeq: null,
+        endSeq: null,
+        latestSeq: 0,
+        accepted: 0,
+        duplicates: 0,
+        nextCursor: 0,
+        count: 0,
+      };
     }
 
     const now = new Date().toISOString();
-    const stmts = deltas.map((d) => ({
-      sql: `INSERT INTO sync_changelog (user_id, delta, received_at) VALUES (?, ?, ?)`,
-      args: [userId, JSON.stringify(d), now],
-    }));
+    await this.client.execute({
+      sql: `
+        INSERT INTO user_sync_state (user_id, latest_seq, updated_at)
+        VALUES (?, 0, ?)
+        ON CONFLICT(user_id) DO NOTHING
+      `,
+      args: [userId, now],
+    });
 
-    const batchResults = await this.client.batch(stmts, 'write');
-    const lastResult = batchResults[batchResults.length - 1];
-    const lastInsertedCursor =
-      lastResult && lastResult.lastInsertRowid !== undefined
-        ? Number(lastResult.lastInsertRowid)
-        : 0;
+    const stateRes = await this.client.execute({
+      sql: `SELECT latest_seq FROM user_sync_state WHERE user_id = ?`,
+      args: [userId],
+    });
+    const currentLatestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
+
+    const uniqueBatch: SyncDelta[] = [];
+    const seenBatchIds = new Set<string>();
+    for (const d of deltas) {
+      if (seenBatchIds.has(d.id)) continue;
+      seenBatchIds.add(d.id);
+      uniqueBatch.push(d);
+    }
+
+    const placeholders = uniqueBatch.map(() => '?').join(', ');
+    const existingRes = await this.client.execute({
+      sql: `SELECT delta_id FROM sync_changelog WHERE user_id = ? AND delta_id IN (${placeholders})`,
+      args: [userId, ...uniqueBatch.map((d) => d.id)],
+    });
+    const existingIds = new Set(existingRes.rows.map((r) => String(r['delta_id'])));
+
+    const newDeltas = uniqueBatch.filter((d) => !existingIds.has(d.id));
+    const duplicates = deltas.length - newDeltas.length;
+
+    if (newDeltas.length === 0) {
+      return {
+        startSeq: null,
+        endSeq: null,
+        latestSeq: currentLatestSeq,
+        accepted: 0,
+        duplicates,
+        nextCursor: currentLatestSeq,
+        count: 0,
+      };
+    }
+
+    const startSeq = currentLatestSeq + 1;
+    const endSeq = currentLatestSeq + newDeltas.length;
+
+    const stmts = newDeltas.map((d, idx) => ({
+      sql: `INSERT INTO sync_changelog (user_id, seq, delta_id, device_id, delta, received_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, delta_id) DO NOTHING`,
+      args: [userId, startSeq + idx, d.id, d.deviceId, JSON.stringify(d), now],
+    }));
+    stmts.push({
+      sql: `UPDATE user_sync_state SET latest_seq = ?, updated_at = ? WHERE user_id = ?`,
+      args: [endSeq, now, userId],
+    });
+
+    await this.client.batch(stmts, 'write');
 
     return {
-      nextCursor: lastInsertedCursor,
-      count: deltas.length,
+      startSeq,
+      endSeq,
+      latestSeq: endSeq,
+      accepted: newDeltas.length,
+      duplicates,
+      nextCursor: endSeq,
+      count: newDeltas.length,
     };
   }
 
@@ -456,22 +627,43 @@ export class TesseraDatabase {
     userId: string,
     sinceCursor: number,
     limit = 100,
-  ): Promise<{ deltas: SyncDelta[]; nextCursor: number; hasMore: boolean }> {
+  ): Promise<PullDeltasResult> {
     await this.initTables();
+    const stateRes = await this.client.execute({
+      sql: `SELECT min_retained_seq, snapshot_key, snapshot_seq FROM user_sync_state WHERE user_id = ?`,
+      args: [userId],
+    });
+    const stateRow = stateRes.rows[0];
+    if (stateRow) {
+      const minRetainedSeq = Number(stateRow['min_retained_seq'] ?? 0);
+      if (minRetainedSeq > 0 && sinceCursor < minRetainedSeq) {
+        return {
+          deltas: [],
+          nextCursor: Number(stateRow['snapshot_seq'] ?? minRetainedSeq),
+          hasMore: false,
+          resetRequired: true,
+          ...(stateRow['snapshot_key'] != null
+            ? { snapshotKey: String(stateRow['snapshot_key']) }
+            : {}),
+          snapshotSeq: Number(stateRow['snapshot_seq'] ?? minRetainedSeq),
+        };
+      }
+    }
+
     const res = await this.client.execute({
       sql: `
-        SELECT cursor, delta FROM sync_changelog
-        WHERE user_id = ? AND cursor > ?
-        ORDER BY cursor ASC
+        SELECT seq, delta FROM sync_changelog
+        WHERE user_id = ? AND seq > ?
+        ORDER BY seq ASC
         LIMIT ?
       `,
       args: [userId, sinceCursor, limit + 1],
     });
 
-    const rows = res.rows as unknown as Array<{ cursor: number; delta: string }>;
+    const rows = res.rows as unknown as Array<{ seq: number; delta: string }>;
     const hasMore = rows.length > limit;
     const sliced = rows.slice(0, limit);
-    const nextCursor = sliced.length > 0 ? sliced[sliced.length - 1]!.cursor : sinceCursor;
+    const nextCursor = sliced.length > 0 ? Number(sliced[sliced.length - 1]!.seq) : sinceCursor;
 
     const parsedDeltas = sliced.map((row) => JSON.parse(row.delta) as SyncDelta);
 
@@ -537,6 +729,7 @@ export class TesseraDatabase {
       [
         'DELETE FROM email_verifications;',
         'DELETE FROM sync_changelog;',
+        'DELETE FROM user_sync_state;',
         'DELETE FROM devices;',
         'DELETE FROM sessions;',
         'DELETE FROM users;',
