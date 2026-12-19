@@ -9,11 +9,14 @@ const __dirname = path.dirname(__filename);
 export async function runPostgresMigrations(connectionString?: string): Promise<string[]> {
   const url =
     connectionString ||
+    process.env['DATABASE_URL_UNPOOLED'] ||
     process.env['DIRECT_DATABASE_URL'] ||
     process.env['DATABASE_URL'];
 
   if (!url) {
-    throw new Error('DIRECT_DATABASE_URL or DATABASE_URL is required to run migrations.');
+    throw new Error(
+      'DATABASE_URL_UNPOOLED, DIRECT_DATABASE_URL, or DATABASE_URL is required to run migrations.',
+    );
   }
 
   const pool = new Pool({

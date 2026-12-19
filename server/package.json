@@ -19,6 +19,7 @@
     "@simplewebauthn/server": "^13.1.1",
     "@tessera/core": "workspace:*",
     "@tessera/schemas": "workspace:*",
+    "@upstash/redis": "^1.41.1",
     "fastify": "^5.2.1",
     "nodemailer": "^6.9.16",
     "pg": "^8.23.1",

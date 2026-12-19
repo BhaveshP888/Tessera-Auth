@@ -12,3 +12,5 @@ data/
 *.sqlite-journal
 *.db
 .worktrees/
+apps/extension/release/
+.neon
