@@ -146,7 +146,15 @@ export class UpstashRestCacheStore implements ICacheStore {
       key,
       windowSeconds,
     ]);
-    return typeof result === 'number' ? result : 0;
+    if (typeof result === 'number') {
+      return result;
+    }
+    // Fail closed in production so a Redis outage cannot bypass brute-force
+    // or email-bombing rate limits.
+    if (process.env['NODE_ENV'] === 'production') {
+      return Number.MAX_SAFE_INTEGER;
+    }
+    return 0;
   }
 
   public async getJson<T>(key: string): Promise<T | null> {
@@ -200,11 +208,40 @@ export class UpstashRestCacheStore implements ICacheStore {
   }
 }
 
+export class FailClosedCacheStore implements ICacheStore {
+  public readonly isRemote = false;
+
+  public async incrementRateLimit(): Promise<number> {
+    return Number.MAX_SAFE_INTEGER;
+  }
+
+  public async getJson<T>(): Promise<T | null> {
+    return null;
+  }
+
+  public async setJson(): Promise<void> {}
+
+  public async del(): Promise<void> {}
+
+  public async getSyncLatestSeq(): Promise<number | null> {
+    return null;
+  }
+
+  public async advanceSyncLatestSeq(): Promise<number | null> {
+    return null;
+  }
+
+  public async invalidateSyncLatestSeq(): Promise<void> {}
+}
+
 export function createCacheStore(): ICacheStore {
   const url = process.env['UPSTASH_REDIS_REST_URL'];
   const token = process.env['UPSTASH_REDIS_REST_TOKEN'];
   if (url && token) {
     return new UpstashRestCacheStore(url, token);
+  }
+  if (process.env['NODE_ENV'] === 'production') {
+    return new FailClosedCacheStore();
   }
   return new MemoryCacheStore();
 }
