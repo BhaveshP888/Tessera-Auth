@@ -16,7 +16,7 @@ export type User = z.infer<typeof UserSchema>;
  */
 export const SendOtpRequestSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
-  purpose: z.enum(['registration', 'password_reset']).default('registration'),
+  purpose: z.enum(['registration']).default('registration'),
 });
 export type SendOtpRequest = z.infer<typeof SendOtpRequestSchema>;
 
@@ -24,12 +24,17 @@ export type SendOtpRequest = z.infer<typeof SendOtpRequestSchema>;
  * Account registration request.
  * Contains client-derived authKeyHash, the wrapped Master Key, and the verified email OTP.
  */
+const AuthKeyHashSchema = z
+  .string()
+  .trim()
+  .regex(/^[0-9a-f]{64}$/i, 'authKeyHash must be a 64-character hex SHA-256 digest');
+
 export const RegisterRequestSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
-  authKeyHash: z.string().min(32), // SHA-256 of client authKey in hex/base64
+  authKeyHash: AuthKeyHashSchema, // SHA-256 of client authKey in hex
   wrappedMasterKey: z.string().min(1), // XChaCha20-Poly1305 encrypted masterKey
   wrappedMasterKeyNonce: z.string().min(1), // 24-byte nonce
-  deviceId: z.string().min(1),
+  deviceId: z.string().min(1).max(128),
   deviceName: z.string().min(1).max(100).optional(),
   otpCode: z.string().length(6), // 6-digit numeric email verification code
 });
@@ -40,8 +45,8 @@ export type RegisterRequest = z.infer<typeof RegisterRequestSchema>;
  */
 export const LoginRequestSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
-  authKeyHash: z.string().min(32),
-  deviceId: z.string().min(1),
+  authKeyHash: AuthKeyHashSchema,
+  deviceId: z.string().min(1).max(128),
   deviceName: z.string().min(1).max(100).optional(),
 });
 
@@ -119,9 +124,15 @@ export type RefreshTokenRequest = z.infer<typeof RefreshTokenRequestSchema>;
  * Change password / re-wrap master key request.
  */
 export const ChangePasswordRequestSchema = z.object({
-  oldAuthKeyHash: z.string().min(32),
-  newAuthKeyHash: z.string().min(32),
+  oldAuthKeyHash: AuthKeyHashSchema,
+  newAuthKeyHash: AuthKeyHashSchema,
   newWrappedMasterKey: z.string().min(1),
   newWrappedMasterKeyNonce: z.string().min(1),
 });
 export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequestSchema>;
+
+export const LogoutRequestSchema = z.object({
+  refreshToken: z.string().min(1).optional(),
+  allDevices: z.boolean().optional(),
+});
+export type LogoutRequest = z.infer<typeof LogoutRequestSchema>;

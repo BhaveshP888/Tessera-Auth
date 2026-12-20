@@ -355,12 +355,23 @@ function getEngineSnapshot(targetEngine: LocalStoreEngine) {
 }
 
 function buildEngine(storageAdapter: ExtensionStorageAdapter, serverUrl: string): LocalStoreEngine {
-  return new LocalStoreEngine({
+  let nextEngine!: LocalStoreEngine;
+  nextEngine = new LocalStoreEngine({
     storage: storageAdapter,
     prefix: STORAGE_PREFIX,
     syncServerUrl: serverUrl,
     fetchFn: activeFetchFn,
+    onSnapshotReset: async ({ snapshotKey, snapshotSeq }) => {
+      if (!snapshotKey || snapshotSeq === undefined) {
+        throw new Error('Server requested a snapshot reset without a snapshot reference.');
+      }
+      const result = await nextEngine.restoreEncryptedSnapshot(snapshotKey, snapshotSeq);
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to restore encrypted snapshot.');
+      }
+    },
   });
+  return nextEngine;
 }
 
 function attachEngine(nextEngine: LocalStoreEngine): void {

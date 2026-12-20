@@ -1,6 +1,13 @@
 import type { IStorageAdapter } from '@tessera/core';
 
-export const DEFAULT_SERVER_URL = 'https://tesserabm.vercel.app';
+const FALLBACK_SERVER_URL = 'https://tesserabm.vercel.app';
+const envServerUrl = (import.meta as { env?: Record<string, string | undefined> }).env?.[
+  'VITE_API_URL'
+];
+export const DEFAULT_SERVER_URL =
+  envServerUrl && envServerUrl.trim()
+    ? envServerUrl.trim().replace(/\/+$/, '')
+    : FALLBACK_SERVER_URL;
 export const EXTENSION_SERVER_URL_KEY = 'tessera_ext_server_url';
 const DEFAULT_STORAGE_PREFIX = 'tessera_v1_';
 

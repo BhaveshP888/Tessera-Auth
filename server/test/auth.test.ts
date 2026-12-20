@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { buildServer } from '../src/app.js';
 import { TesseraDatabase } from '../src/db/sqlite.js';
+import { MemoryCacheStore } from '../src/cache/redis.js';
 import {
   deriveAuthAndEncryptionKeys,
   wrapMasterKey,
@@ -12,7 +13,7 @@ describe('Server Authentication & User-Scoped Sync', () => {
   it('registers, logs in, manages 2FA, and isolates user sync deltas', async () => {
     // In-memory test database
     const db = new TesseraDatabase(':memory:');
-    const app = await buildServer({ db });
+    const app = await buildServer({ db, cache: new MemoryCacheStore() });
 
     // 1. Client-side key derivation for User A
     const userAEmail = 'userA@example.com';

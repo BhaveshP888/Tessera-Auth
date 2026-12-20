@@ -11,7 +11,8 @@ Chrome Web Store and Firefox Add-ons listings.
 - **Tagline:** Save pages, notes, and tags to your local-first, end-to-end encrypted library.
 - **Category:** Productivity
 - **Homepage:** https://tesserabm.vercel.app
-- **Support:** https://github.com/tessera-community/tessera/issues
+- **Support:** https://github.com/BhaveshP888/Tessera-Auth/issues
+- **Privacy Policy:** `apps/extension/PRIVACY_POLICY.md` (publish publicly before submitting)
 
 ### Short Description (132 chars max)
 
@@ -76,9 +77,11 @@ Features:
 
 ## Packaging Checklist
 
-1. Run `bun run build` from the repository root (or `bun run build` inside `apps/extension`).
-2. Confirm `apps/extension/dist/` contains `manifest.json`, `background.js`,
-   `popup.html`, `sidepanel.html`, `content-bridge.js`, and the `icon-*.png` assets.
-3. Zip the contents of `apps/extension/dist/` (not the `dist` folder itself) for upload.
-4. Add screenshots (1280×800) and the 128px store icon from the built package.
-5. Paste the copy and permission justifications above into the listing form.
+1. Run `bun run --cwd apps/extension build` (or `bun run build` from the repository root).
+2. Run `bun run --cwd apps/extension package` to generate store-specific archives with contents at the zip root:
+   - **Chrome Web Store:** `apps/extension/release/tessera-chrome-v2.0.0.zip` (removes `browser_specific_settings`)
+   - **Firefox Add-ons (AMO):** `apps/extension/release/tessera-firefox-v2.0.0.zip` (uses `background.scripts` + `sidebar_action` and removes `minimum_chrome_version`, `sidePanel`, and `side_panel`)
+3. Upload the matching `.zip` file to each store dashboard.
+4. Publish `apps/extension/PRIVACY_POLICY.md` at a public URL and link it in both store listings.
+5. Add screenshots (1280×800) and the 128px store icon (`apps/extension/public/icon-128.png`).
+6. Paste the copy and permission justifications above into each listing form.

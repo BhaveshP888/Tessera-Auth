@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 
 import { validateHttpUrl, validateServerUrl } from '../shared/url-match.js';
+import { DEFAULT_SERVER_URL } from '../shared/storage-adapter.js';
 import { useExtensionStore } from '../shared/useExtensionStore.js';
 
 export interface AccountMenuProps {
@@ -335,7 +336,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
               type="url"
               value={draftServerUrl}
               onChange={(e) => setDraftServerUrl(e.target.value)}
-              placeholder="https://tesserabm.vercel.app"
+              placeholder={DEFAULT_SERVER_URL}
               className="tessera-input"
               style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px' }}
             />

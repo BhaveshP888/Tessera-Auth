@@ -111,6 +111,17 @@ export const LinkHealthSchema = z.object({
 export type LinkHealth = z.infer<typeof LinkHealthSchema>;
 
 /**
+ * Pointer to an encrypted reader/archive blob stored in R2/S3 object storage.
+ */
+export const EncryptedBlobRefSchema = z.object({
+  blobKey: z.string().min(1).max(256),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/i),
+  byteLength: z.number().int().positive(),
+  nonce: z.string().min(1).max(128),
+});
+export type EncryptedBlobRef = z.infer<typeof EncryptedBlobRefSchema>;
+
+/**
  * Core Bookmark entity schema.
  */
 export const BookmarkSchema = z.object({
@@ -135,6 +146,8 @@ export const BookmarkSchema = z.object({
   highlights: z.array(HighlightSchema).optional(),
   archiveSnapshot: ArchiveSnapshotSchema.optional(),
   linkHealth: LinkHealthSchema.optional(),
+  readerBlob: EncryptedBlobRefSchema.optional(),
+  archiveBlob: EncryptedBlobRefSchema.optional(),
 });
 export type Bookmark = z.infer<typeof BookmarkSchema>;
 

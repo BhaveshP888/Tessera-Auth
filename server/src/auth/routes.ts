@@ -9,6 +9,7 @@ import {
   Disable2FARequestSchema,
   RefreshTokenRequestSchema,
   ChangePasswordRequestSchema,
+  LogoutRequestSchema,
 } from '@tessera/schemas';
 import {
   generateTotpSecret,
@@ -16,7 +17,8 @@ import {
   verifyTotpCode,
   generateBackupCodes,
 } from '@tessera/core';
-import type { TesseraDatabase } from '../db/sqlite.js';
+import type { ITesseraDatabase } from '../db/types.js';
+import type { ICacheStore } from '../cache/redis.js';
 import {
   signAccessToken,
   verifyAccessToken,
@@ -25,7 +27,8 @@ import {
   generateRefreshToken,
   hashRefreshToken,
 } from './jwt.js';
-import { hashAuthKey, verifyAuthKey } from './hash.js';
+import { hashAuthKey, verifyAuthKey, hashOtpCode, timingSafeHexEqual } from './hash.js';
+import { verifyActiveAccessToken } from './session.js';
 import { sendVerificationEmail } from './mailer.js';
 import { encryptDatabaseSecret, decryptDatabaseSecret } from './secret-crypto.js';
 
@@ -41,35 +44,84 @@ declare module 'fastify' {
   }
 }
 
-interface FailedLoginTracker {
-  attempts: number;
-  lockedUntil: number;
-}
-const loginAttempts = new Map<string, FailedLoginTracker>();
-const twoFactorAttempts = new Map<string, number>();
-
 const MAX_LOGIN_ATTEMPTS = 5;
-const LOGIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes lockout
+const LOGIN_LOCKOUT_SECONDS = 15 * 60; // 15 minutes lockout
 const MAX_2FA_ATTEMPTS = 5;
+const TWO_FACTOR_WINDOW_SECONDS = 10 * 60;
+const OTP_TTL_SECONDS = 10 * 60;
+const MAX_OTP_ATTEMPTS = 5;
 
-export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): void => {
-  // Authentication middleware helper
+interface CachedOtpRecord {
+  otpCodeHash: string;
+  attempts: number;
+  expiresAt: string;
+  lastSentAt: string;
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function hashBackupCode(code: string): string {
+  return crypto.createHash('sha256').update(code.trim().toLowerCase()).digest('hex');
+}
+
+/**
+ * Constant-time backup code lookup. Scans all stored hashes so timing does not
+ * leak the index of a matching code.
+ */
+function matchBackupCode(
+  storedJson: string,
+  code: string,
+): { matched: boolean; remaining: string[] } {
+  let stored: unknown;
+  try {
+    stored = JSON.parse(storedJson);
+  } catch {
+    return { matched: false, remaining: [] };
+  }
+  if (!Array.isArray(stored)) {
+    return { matched: false, remaining: [] };
+  }
+  const hashes = stored.map((entry) => String(entry));
+  const inputHash = hashBackupCode(code);
+  let matchedIndex = -1;
+  for (let i = 0; i < hashes.length; i++) {
+    if (timingSafeHexEqual(inputHash, hashes[i]!)) {
+      if (matchedIndex === -1) matchedIndex = i;
+    }
+  }
+  if (matchedIndex === -1) {
+    return { matched: false, remaining: hashes };
+  }
+  const remaining = hashes.filter((_, idx) => idx !== matchedIndex);
+  return { matched: true, remaining };
+}
+
+export const registerAuthRoutes = (
+  app: FastifyInstance,
+  db: ITesseraDatabase,
+  cache: ICacheStore,
+): void => {
+  // Checks that every request to a protected route carries a valid, unexpired
+  // access token whose `token_version` still matches the user's current version
+  // (bumping `token_version` logs out all old access tokens immediately).
   const requireAuth = async (request: FastifyRequest, reply: FastifyReply) => {
     const authHeader = request.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return reply.status(401).send({ error: 'Authorization header missing or invalid' });
     }
 
-    const token = authHeader.slice(7).trim();
-    const payload = verifyAccessToken(token);
-    if (!payload) {
+    const bearerToken = authHeader.slice(7).trim();
+    const tokenPayload = await verifyActiveAccessToken(db, bearerToken);
+    if (!tokenPayload) {
       return reply.status(401).send({ error: 'Access token is invalid or expired' });
     }
 
     request.authContext = {
-      userId: payload.sub,
-      email: payload.email,
-      deviceId: payload.deviceId,
+      userId: tokenPayload.sub,
+      email: tokenPayload.email,
+      deviceId: tokenPayload.deviceId,
     };
   };
 
@@ -82,32 +134,86 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
       }
 
       const { email, purpose } = parsed.data;
+      const emailKey = sha256Hex(email.toLowerCase().trim());
 
-      // Check existing email
-      const existing = await db.getUserByEmail(email);
-      if (existing) {
-        return reply.status(409).send({ error: 'An account with this email already exists.' });
+      const requestsFromThisIp = await cache.incrementRateLimit(
+        `rl:otp:ip:${request.ip}`,
+        15 * 60,
+      );
+      if (requestsFromThisIp > 10) {
+        reply.header('Retry-After', '900');
+        return reply.status(429).send({
+          error: 'Too many verification code requests from this IP. Please try again later.',
+        });
+      }
+
+      const genericSentResponse = {
+        success: true,
+        message: 'If this email is eligible, a verification code has been sent.',
+        expiresIn: OTP_TTL_SECONDS,
+      };
+
+      // Return the same response whether or not the account exists so callers
+      // cannot guess which email addresses are already registered.
+      const existingUser = await db.getUserByEmail(email);
+      if (existingUser) {
+        return reply.send(genericSentResponse);
+      }
+
+      const dailyRequestsForThisEmail = await cache.incrementRateLimit(
+        `rl:otp:day:${emailKey}`,
+        24 * 60 * 60,
+      );
+      if (dailyRequestsForThisEmail > 5) {
+        reply.header('Retry-After', '3600');
+        return reply.status(429).send({
+          error: 'Daily verification code limit reached for this email.',
+        });
       }
 
       // Rate-limit resend cooldown (60 seconds)
-      const existingOtp = await db.getEmailOtp(email);
-      if (existingOtp) {
-        const elapsedMs = Date.now() - new Date(existingOtp.last_sent_at).getTime();
-        const cooldownMs = 60 * 1000;
-        if (elapsedMs < cooldownMs) {
-          const remainingSec = Math.ceil((cooldownMs - elapsedMs) / 1000);
-          return reply.status(429).send({
-            error: `Please wait ${remainingSec} seconds before requesting another verification code.`,
-          });
+      if (cache.isRemote) {
+        const cachedOtp = await cache.getJson<CachedOtpRecord>(`otp:${emailKey}`);
+        if (cachedOtp) {
+          const elapsedMs = Date.now() - new Date(cachedOtp.lastSentAt).getTime();
+          if (elapsedMs < 60_000) {
+            const remainingSec = Math.ceil((60_000 - elapsedMs) / 1000);
+            reply.header('Retry-After', String(remainingSec));
+            return reply.status(429).send({
+              error: `Please wait ${remainingSec} seconds before requesting another verification code.`,
+            });
+          }
+        }
+      } else {
+        const existingOtp = await db.getEmailOtp(email);
+        if (existingOtp) {
+          const elapsedMs = Date.now() - new Date(existingOtp.last_sent_at).getTime();
+          const cooldownMs = 60 * 1000;
+          if (elapsedMs < cooldownMs) {
+            const remainingSec = Math.ceil((cooldownMs - elapsedMs) / 1000);
+            reply.header('Retry-After', String(remainingSec));
+            return reply.status(429).send({
+              error: `Please wait ${remainingSec} seconds before requesting another verification code.`,
+            });
+          }
         }
       }
 
       // Generate cryptographically secure 6-digit numeric code (100000 - 999999)
       const code = crypto.randomInt(100000, 1000000).toString();
-      const otpCodeHash = crypto.createHash('sha256').update(code).digest('hex');
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      const otpCodeHash = hashOtpCode(code);
+      const nowIso = new Date().toISOString();
+      const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000).toISOString();
 
-      await db.upsertEmailOtp(email, otpCodeHash, expiresAt);
+      if (cache.isRemote) {
+        await cache.setJson(
+          `otp:${emailKey}`,
+          { otpCodeHash, attempts: 0, expiresAt, lastSentAt: nowIso } satisfies CachedOtpRecord,
+          OTP_TTL_SECONDS,
+        );
+      } else {
+        await db.upsertEmailOtp(email, otpCodeHash, expiresAt);
+      }
 
       const mailRes = await sendVerificationEmail({
         to: email,
@@ -130,7 +236,7 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
       const message = err instanceof Error ? err.message : String(err);
       console.error('[Send OTP Error]:', message);
       return reply.status(500).send({
-        error: `Authentication service error: ${message}`,
+        error: 'Authentication service error.',
       });
     }
   });
@@ -159,59 +265,119 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
     }
 
     // Verify Email OTP
-    const otpRecord = await db.getEmailOtp(email);
-    if (!otpRecord) {
-      return reply.status(400).send({
-        error: 'No verification code found. Please request a verification code first.',
-      });
-    }
+    const emailKey = sha256Hex(email.toLowerCase().trim());
+    const cachedOtp = cache.isRemote
+      ? await cache.getJson<CachedOtpRecord>(`otp:${emailKey}`)
+      : null;
 
-    if (new Date(otpRecord.expires_at) < new Date()) {
+    if (cache.isRemote) {
+      if (!cachedOtp) {
+        return reply.status(400).send({
+          error: 'No verification code found. Please request a verification code first.',
+        });
+      }
+      if (new Date(cachedOtp.expiresAt) < new Date()) {
+        await cache.del(`otp:${emailKey}`);
+        return reply.status(400).send({
+          error: 'Verification code has expired. Please request a new code.',
+        });
+      }
+      if (cachedOtp.attempts >= MAX_OTP_ATTEMPTS) {
+        await cache.del(`otp:${emailKey}`);
+        return reply.status(429).send({
+          error: 'Too many incorrect attempts. This code has been invalidated. Please request a new code.',
+        });
+      }
+
+      const inputHash = hashOtpCode(otpCode);
+      const isMatch = timingSafeHexEqual(inputHash, cachedOtp.otpCodeHash);
+      if (!isMatch) {
+        const nextAttempts = cachedOtp.attempts + 1;
+        const remainingTtl = Math.max(
+          1,
+          Math.floor((new Date(cachedOtp.expiresAt).getTime() - Date.now()) / 1000),
+        );
+        await cache.setJson(
+          `otp:${emailKey}`,
+          { ...cachedOtp, attempts: nextAttempts } satisfies CachedOtpRecord,
+          remainingTtl,
+        );
+        const remaining = MAX_OTP_ATTEMPTS - nextAttempts;
+        return reply.status(400).send({
+          error:
+            remaining > 0
+              ? `Invalid verification code. ${remaining} attempts remaining.`
+              : 'Too many incorrect attempts. Please request a new code.',
+        });
+      }
+      await cache.del(`otp:${emailKey}`);
+    } else {
+      const otpRecord = await db.getEmailOtp(email);
+      if (!otpRecord) {
+        return reply.status(400).send({
+          error: 'No verification code found. Please request a verification code first.',
+        });
+      }
+
+      if (new Date(otpRecord.expires_at) < new Date()) {
+        await db.deleteEmailOtp(email);
+        return reply.status(400).send({
+          error: 'Verification code has expired. Please request a new code.',
+        });
+      }
+
+      if (otpRecord.attempts >= MAX_OTP_ATTEMPTS) {
+        await db.deleteEmailOtp(email);
+        return reply.status(429).send({
+          error: 'Too many incorrect attempts. This code has been invalidated. Please request a new code.',
+        });
+      }
+
+      const inputHash = hashOtpCode(otpCode);
+      const isMatch = timingSafeHexEqual(inputHash, otpRecord.otp_code_hash);
+
+      if (!isMatch) {
+        const attempts = await db.incrementOtpAttempts(email);
+        const remaining = MAX_OTP_ATTEMPTS - attempts;
+        return reply.status(400).send({
+          error:
+            remaining > 0
+              ? `Invalid verification code. ${remaining} attempts remaining.`
+              : 'Too many incorrect attempts. Please request a new code.',
+        });
+      }
+
+      // OTP verified successfully -> Burn OTP immediately
       await db.deleteEmailOtp(email);
-      return reply.status(400).send({
-        error: 'Verification code has expired. Please request a new code.',
-      });
     }
 
-    if (otpRecord.attempts >= 5) {
-      await db.deleteEmailOtp(email);
-      return reply.status(429).send({
-        error: 'Too many incorrect attempts. This code has been invalidated. Please request a new code.',
-      });
-    }
-
-    const inputHash = crypto.createHash('sha256').update(otpCode.trim()).digest('hex');
-    const isMatch = crypto.timingSafeEqual(
-      Buffer.from(inputHash, 'hex'),
-      Buffer.from(otpRecord.otp_code_hash, 'hex'),
-    );
-
-    if (!isMatch) {
-      const attempts = await db.incrementOtpAttempts(email);
-      const remaining = 5 - attempts;
-      return reply.status(400).send({
-        error:
-          remaining > 0
-            ? `Invalid verification code. ${remaining} attempts remaining.`
-            : 'Too many incorrect attempts. Please request a new code.',
-      });
-    }
-
-    // OTP verified successfully -> Burn OTP immediately
-    await db.deleteEmailOtp(email);
-
-    // Hash authKeyHash using Argon2id
+    // Hash authKeyHash using constant-memory HMAC-SHA256 verifier
     const { hashHex, saltHex } = hashAuthKey(authKeyHash);
     const userId = crypto.randomUUID();
 
-    const user = await db.createUser({
-      id: userId,
-      email,
-      authKeyHash: hashHex,
-      authKeySalt: saltHex,
-      wrappedMasterKey,
-      wrappedMasterKeyNonce,
-    });
+    let user: Awaited<ReturnType<ITesseraDatabase['createUser']>>;
+    try {
+      user = await db.createUser({
+        id: userId,
+        email,
+        authKeyHash: hashHex,
+        authKeySalt: saltHex,
+        wrappedMasterKey,
+        wrappedMasterKeyNonce,
+      });
+    } catch (err: unknown) {
+      const code = (err as { code?: unknown })?.code;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        code === '23505' ||
+        code === 'SQLITE_CONSTRAINT' ||
+        code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+        /unique constraint|duplicate key/i.test(msg)
+      ) {
+        return reply.status(409).send({ error: 'An account with this email already exists.' });
+      }
+      throw err;
+    }
 
     // Register initial device
     await db.upsertDevice({
@@ -221,7 +387,12 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
     });
 
     // Issue tokens
-    const accessToken = signAccessToken(user.id, user.email, deviceId);
+    const accessToken = signAccessToken(
+      user.id,
+      user.email,
+      deviceId,
+      Number(user.token_version ?? 0),
+    );
     const refreshToken = generateRefreshToken();
     const refreshTokenHash = hashRefreshToken(refreshToken);
 
@@ -258,34 +429,40 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
 
     const { email, authKeyHash, deviceId, deviceName } = parsed.data;
     const normalizedEmail = email.trim().toLowerCase();
-    const now = Date.now();
-    const tracker = loginAttempts.get(normalizedEmail);
+    const emailLimitKey = `rl:login:email:${sha256Hex(normalizedEmail)}`;
 
-    if (tracker && tracker.lockedUntil > now) {
-      const remainingMinutes = Math.ceil((tracker.lockedUntil - now) / 60000);
+    const ipHits = await cache.incrementRateLimit(`rl:login:ip:${request.ip}`, LOGIN_LOCKOUT_SECONDS);
+    if (ipHits > 20) {
+      reply.header('Retry-After', String(LOGIN_LOCKOUT_SECONDS));
       return reply.status(429).send({
-        error: `Too many failed login attempts. Please wait ${remainingMinutes} minute(s) before trying again.`,
+        error: 'Too many login attempts from this IP. Please try again later.',
+      });
+    }
+
+    const priorEmailFailures = (await cache.getJson<number>(emailLimitKey)) ?? 0;
+    if (priorEmailFailures >= MAX_LOGIN_ATTEMPTS) {
+      reply.header('Retry-After', String(LOGIN_LOCKOUT_SECONDS));
+      return reply.status(429).send({
+        error: 'Too many failed login attempts. Please wait 15 minute(s) before trying again.',
       });
     }
 
     const user = await db.getUserByEmail(email);
     if (!user) {
-      const attempts = (tracker?.attempts || 0) + 1;
-      const lockedUntil = attempts >= MAX_LOGIN_ATTEMPTS ? now + LOGIN_LOCKOUT_MS : 0;
-      loginAttempts.set(normalizedEmail, { attempts, lockedUntil });
+      await cache.incrementRateLimit(emailLimitKey, LOGIN_LOCKOUT_SECONDS);
       return reply.status(401).send({ error: 'Invalid email or password.' });
     }
 
     const isValid = verifyAuthKey(authKeyHash, user.auth_key_hash, user.auth_key_salt);
     if (!isValid) {
-      const attempts = (tracker?.attempts || 0) + 1;
-      const lockedUntil = attempts >= MAX_LOGIN_ATTEMPTS ? now + LOGIN_LOCKOUT_MS : 0;
-      loginAttempts.set(normalizedEmail, { attempts, lockedUntil });
+      await cache.incrementRateLimit(emailLimitKey, LOGIN_LOCKOUT_SECONDS);
       return reply.status(401).send({ error: 'Invalid email or password.' });
     }
 
-    // Clear failed login attempts on success
-    loginAttempts.delete(normalizedEmail);
+    // Clear failed login attempts on success (skip Redis DEL when none recorded)
+    if (priorEmailFailures > 0) {
+      await cache.del(emailLimitKey);
+    }
 
     // Check if 2FA is required
     if (user.totp_enabled === 1 && user.totp_secret) {
@@ -304,7 +481,12 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
     });
 
     // Issue tokens
-    const accessToken = signAccessToken(user.id, user.email, deviceId);
+    const accessToken = signAccessToken(
+      user.id,
+      user.email,
+      deviceId,
+      Number(user.token_version ?? 0),
+    );
     const refreshToken = generateRefreshToken();
     const refreshTokenHash = hashRefreshToken(refreshToken);
 
@@ -339,17 +521,25 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
       return reply.status(400).send({ error: parsed.error.message });
     }
 
-    const { challengeToken, code, deviceId } = parsed.data;
+    const { challengeToken, code } = parsed.data;
 
     const challenge = verify2FAChallengeToken(challengeToken);
     if (!challenge) {
       return reply.status(401).send({ error: '2FA session has expired. Please log in again.' });
     }
 
-    const currentAttempts = twoFactorAttempts.get(challenge.sub) || 0;
+    // Bind the issued session to the device recorded in the signed challenge token.
+    if (parsed.data.deviceId !== challenge.deviceId) {
+      return reply.status(400).send({ error: 'Device mismatch for 2FA challenge.' });
+    }
+    const deviceId = challenge.deviceId;
+
+    const twoFactorKey = `rl:2fa:${challenge.sub}`;
+    const currentAttempts = (await cache.getJson<number>(twoFactorKey)) ?? 0;
     if (currentAttempts >= MAX_2FA_ATTEMPTS) {
-      twoFactorAttempts.delete(challenge.sub);
-      return reply.status(429).send({ error: 'Too many invalid 2FA verification attempts. Please log in again.' });
+      return reply.status(429).send({
+        error: 'Too many invalid 2FA verification attempts. Please log in again.',
+      });
     }
 
     const user = await db.getUserById(challenge.sub);
@@ -357,28 +547,27 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
       return reply.status(401).send({ error: 'User account not found.' });
     }
 
-    const decryptedTotpSecret = decryptDatabaseSecret(user.totp_secret);
+    let decryptedTotpSecret: string;
+    try {
+      decryptedTotpSecret = decryptDatabaseSecret(user.totp_secret);
+    } catch (err) {
+      console.error('[2FA Verify] Failed to decrypt TOTP secret:', (err as Error).message);
+      return reply.status(500).send({ error: 'Two-factor authentication is unavailable.' });
+    }
     let isCodeValid = verifyTotpCode(decryptedTotpSecret, code);
 
     // If TOTP failed, check backup codes
     if (!isCodeValid && user.backup_codes) {
-      try {
-        const storedHashedCodes = JSON.parse(user.backup_codes) as string[];
-        const inputHashed = crypto.createHash('sha256').update(code.toLowerCase()).digest('hex');
-        const codeIndex = storedHashedCodes.indexOf(inputHashed);
-
-        if (codeIndex !== -1) {
-          isCodeValid = true;
-          // Burn the used backup code
-          storedHashedCodes.splice(codeIndex, 1);
-          await db.updateUser(user.id, { backup_codes: JSON.stringify(storedHashedCodes) });
-        }
-      } catch {}
+      const match = matchBackupCode(user.backup_codes, code);
+      if (match.matched) {
+        isCodeValid = true;
+        // Burn the used backup code
+        await db.updateUser(user.id, { backup_codes: JSON.stringify(match.remaining) });
+      }
     }
 
     if (!isCodeValid) {
-      const nextAttempts = currentAttempts + 1;
-      twoFactorAttempts.set(challenge.sub, nextAttempts);
+      const nextAttempts = await cache.incrementRateLimit(twoFactorKey, TWO_FACTOR_WINDOW_SECONDS);
       const remaining = MAX_2FA_ATTEMPTS - nextAttempts;
       if (remaining <= 0) {
         return reply.status(429).send({ error: 'Too many invalid 2FA verification attempts. Please log in again.' });
@@ -387,7 +576,7 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
     }
 
     // Clear 2FA failed attempts on success
-    twoFactorAttempts.delete(challenge.sub);
+    await cache.del(twoFactorKey);
 
     // Register device
     await db.upsertDevice({
@@ -397,7 +586,12 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
     });
 
     // Issue tokens
-    const accessToken = signAccessToken(user.id, user.email, deviceId);
+    const accessToken = signAccessToken(
+      user.id,
+      user.email,
+      deviceId,
+      Number(user.token_version ?? 0),
+    );
     const refreshToken = generateRefreshToken();
     const refreshTokenHash = hashRefreshToken(refreshToken);
 
@@ -463,9 +657,7 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
       }
 
       // Hash backup codes before storing
-      const hashedBackupCodes = backupCodes.map((c) =>
-        crypto.createHash('sha256').update(c.toLowerCase().trim()).digest('hex'),
-      );
+      const hashedBackupCodes = backupCodes.map((c) => hashBackupCode(c));
 
       await db.updateUser(userId, {
         totp_secret: encryptDatabaseSecret(secret),
@@ -489,27 +681,50 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
 
       const { code } = parsed.data;
       const { userId } = request.authContext!;
+      const rateLimitKey = `rl:2fa-disable:${userId}`;
+      const priorAttempts = (await cache.getJson<number>(rateLimitKey)) ?? 0;
+      if (priorAttempts >= MAX_2FA_ATTEMPTS) {
+        return reply.status(429).send({
+          error: 'Too many invalid 2FA confirmation attempts. Please try again later.',
+        });
+      }
+
       const user = await db.getUserById(userId);
 
       if (!user || !user.totp_secret) {
         return reply.status(400).send({ error: '2FA is not enabled on this account.' });
       }
 
-      const decryptedSecret = decryptDatabaseSecret(user.totp_secret);
+      let decryptedSecret: string;
+      try {
+        decryptedSecret = decryptDatabaseSecret(user.totp_secret);
+      } catch (err) {
+        console.error('[2FA Disable] Failed to decrypt TOTP secret:', (err as Error).message);
+        return reply.status(500).send({ error: 'Two-factor authentication is unavailable.' });
+      }
+
       let isCodeValid = verifyTotpCode(decryptedSecret, code);
       if (!isCodeValid && user.backup_codes) {
-        try {
-          const storedHashedCodes = JSON.parse(user.backup_codes) as string[];
-          const inputHashed = crypto.createHash('sha256').update(code.toLowerCase()).digest('hex');
-          if (storedHashedCodes.includes(inputHashed)) {
-            isCodeValid = true;
-          }
-        } catch {}
+        const match = matchBackupCode(user.backup_codes, code);
+        if (match.matched) {
+          isCodeValid = true;
+          // Burn the used backup code before clearing 2FA state.
+          await db.updateUser(userId, { backup_codes: JSON.stringify(match.remaining) });
+        }
       }
 
       if (!isCodeValid) {
-        return reply.status(400).send({ error: 'Invalid 2FA confirmation code.' });
+        const attempts = await cache.incrementRateLimit(rateLimitKey, TWO_FACTOR_WINDOW_SECONDS);
+        const remaining = MAX_2FA_ATTEMPTS - attempts;
+        if (remaining <= 0) {
+          return reply.status(429).send({
+            error: 'Too many invalid 2FA confirmation attempts. Please try again later.',
+          });
+        }
+        return reply.status(400).send({ error: `Invalid 2FA confirmation code. ${remaining} attempt(s) remaining.` });
       }
+
+      await cache.del(rateLimitKey);
 
       await db.updateUser(userId, {
         totp_secret: null,
@@ -530,39 +745,85 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
 
     const { refreshToken } = parsed.data;
     const tokenHash = hashRefreshToken(refreshToken);
-    const session = await db.getSessionByTokenHash(tokenHash);
-
-    if (!session) {
-      return reply.status(401).send({ error: 'Invalid or revoked refresh token.' });
-    }
-
-    if (new Date(session.expires_at) < new Date()) {
-      await db.deleteSessionByTokenHash(tokenHash);
-      return reply.status(401).send({ error: 'Refresh token has expired. Please log in again.' });
-    }
-
-    const user = await db.getUserById(session.user_id);
-    if (!user) {
-      await db.deleteSessionByTokenHash(tokenHash);
-      return reply.status(401).send({ error: 'User not found.' });
-    }
-
-    // Rotate refresh token
-    await db.deleteSessionByTokenHash(tokenHash);
     const newRefreshToken = generateRefreshToken();
     const newRefreshTokenHash = hashRefreshToken(newRefreshToken);
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
 
-    await db.createSession({
-      id: crypto.randomUUID(),
-      userId: user.id,
-      deviceId: session.device_id,
-      refreshTokenHash: newRefreshTokenHash,
-      expiresAt,
+    // Pre-compute the rotated token pair so a concurrent request within the
+    // grace window can be served the exact same pair from DB-backed state.
+    let precomputedUser: Awaited<ReturnType<ITesseraDatabase['getUserById']>> = null;
+    let graceRefreshTokenEnc: string | null = null;
+    const existingSession = await db.getSessionByTokenHash(tokenHash);
+    if (existingSession) {
+      precomputedUser = await db.getUserById(existingSession.user_id);
+      if (precomputedUser) {
+        const accessToken = signAccessToken(
+          precomputedUser.id,
+          precomputedUser.email,
+          existingSession.device_id,
+          Number(precomputedUser.token_version ?? 0),
+        );
+        graceRefreshTokenEnc = encryptDatabaseSecret(
+          JSON.stringify({
+            accessToken,
+            refreshToken: newRefreshToken,
+            expiresIn: 900,
+          }),
+        );
+      }
+    }
+
+    const rotated = await db.rotateSession({
+      presentedTokenHash: tokenHash,
+      newRefreshTokenHash,
+      newExpiresAt: expiresAt,
+      graceRefreshTokenEnc,
     });
 
-    const accessToken = signAccessToken(user.id, user.email, session.device_id);
+    if (rotated.status === 'grace') {
+      if (rotated.graceRefreshTokenEnc) {
+        try {
+          const payload = JSON.parse(
+            decryptDatabaseSecret(rotated.graceRefreshTokenEnc),
+          ) as { accessToken?: unknown; refreshToken?: unknown; expiresIn?: unknown };
+          if (
+            typeof payload.accessToken === 'string' &&
+            typeof payload.refreshToken === 'string' &&
+            typeof payload.expiresIn === 'number'
+          ) {
+            return reply.send({
+              accessToken: payload.accessToken,
+              refreshToken: payload.refreshToken,
+              expiresIn: payload.expiresIn,
+            });
+          }
+        } catch (err) {
+          console.error('[Refresh] Failed to decrypt grace payload:', (err as Error).message);
+        }
+      }
+      return reply.status(409).send({
+        error: 'Refresh token was just rotated; please retry with the active session token.',
+      });
+    }
+    if (rotated.status === 'expired') {
+      return reply.status(401).send({ error: 'Refresh token has expired. Please log in again.' });
+    }
+    if (rotated.status !== 'rotated') {
+      return reply.status(401).send({ error: 'Invalid or revoked refresh token.' });
+    }
 
+    const user = precomputedUser ?? (await db.getUserById(rotated.userId));
+    if (!user) {
+      await db.deleteSessionByTokenHash(newRefreshTokenHash);
+      return reply.status(401).send({ error: 'User not found.' });
+    }
+
+    const accessToken = signAccessToken(
+      user.id,
+      user.email,
+      rotated.deviceId,
+      Number(user.token_version ?? 0),
+    );
     return reply.send({
       accessToken,
       refreshToken: newRefreshToken,
@@ -574,17 +835,33 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
   app.post(
     '/api/auth/logout',
     async (request: FastifyRequest, reply: FastifyReply) => {
-      const body = (request.body || {}) as { refreshToken?: string };
-      if (body.refreshToken) {
-        await db.deleteSessionByTokenHash(hashRefreshToken(body.refreshToken));
+      const parsed = LogoutRequestSchema.safeParse(request.body || {});
+      const { refreshToken, allDevices } = parsed.success ? parsed.data : {};
+
+      let userIdToRevoke: string | null = null;
+
+      if (refreshToken) {
+        const tokenHash = hashRefreshToken(refreshToken);
+        const session = await db.getSessionByTokenHash(tokenHash);
+        if (session) userIdToRevoke = session.user_id;
+        await db.deleteSessionByTokenHash(tokenHash);
       }
 
       const authHeader = request.headers.authorization;
       if (authHeader && authHeader.startsWith('Bearer ')) {
         const payload = verifyAccessToken(authHeader.slice(7).trim());
         if (payload) {
-          await db.deleteSessionsForUser(payload.sub);
+          userIdToRevoke = payload.sub;
+          if (allDevices) {
+            await db.deleteSessionsForUser(payload.sub);
+          } else {
+            await db.deleteSessionForDevice(payload.sub, payload.deviceId);
+          }
         }
+      }
+
+      if (userIdToRevoke) {
+        await db.incrementTokenVersion(userIdToRevoke);
       }
 
       return reply.send({ success: true });
@@ -599,7 +876,7 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
       const { userId } = request.authContext!;
       const user = await db.getUserById(userId);
       if (!user) {
-        return reply.status(404).send({ error: 'User not found' });
+        return reply.status(404).send({ error: 'User not found.' });
       }
 
       return reply.send({
@@ -629,7 +906,7 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
       const user = await db.getUserById(userId);
 
       if (!user) {
-        return reply.status(404).send({ error: 'User not found' });
+        return reply.status(404).send({ error: 'User not found.' });
       }
 
       const isOldValid = verifyAuthKey(oldAuthKeyHash, user.auth_key_hash, user.auth_key_salt);
@@ -646,7 +923,8 @@ export const registerAuthRoutes = (app: FastifyInstance, db: TesseraDatabase): v
         wrapped_master_key_nonce: newWrappedMasterKeyNonce,
       });
 
-      // Revoke all sessions to enforce re-login with new password
+      // Revoke all sessions and bump token_version to invalidate access tokens.
+      await db.incrementTokenVersion(user.id);
       await db.deleteSessionsForUser(user.id);
 
       return reply.send({ success: true });

@@ -71,7 +71,7 @@ Tessera is an offline-capable, local-first bookmark manager engineered for speed
                                        │
                                        ▼
                     ┌──────────────────────────────────────────────┐
-                    │             Turso Cloud LibSQL               │
+                    │             PostgreSQL (Neon/Self-hosted)               │
                     │                                              │
                     │   • Encrypted Sync Changelog (Deltas)        │
                     │   • User Accounts & Device Sessions          │
@@ -158,44 +158,54 @@ Compiled extension artifacts are generated in `apps/extension/dist/`.
 
 ## Deployment
 
-### Option A: Vercel + Turso (Serverless Cloud)
+### Option A: Vercel + Neon Postgres (Serverless Cloud)
 
 Deploy Tessera 24/7 without managing infrastructure:
 
 1. Push to your GitHub repository and import the project into [Vercel](https://vercel.com).
-2. Configure the following Environment Variables in **Project Settings -> Environment Variables**:
+2. Create a Neon Postgres project and run the migrations against it (`DATABASE_URL_UNPOOLED=... bun run db:migrate`).
+3. Configure the following Environment Variables in **Project Settings -> Environment Variables**:
    ```env
-   TURSO_DATABASE_URL=libsql://your-db-name.turso.io
-   TURSO_AUTH_TOKEN=your-turso-auth-token
+   DATABASE_URL=postgresql://user:password@host/dbname?sslmode=require
+   DATABASE_URL_UNPOOLED=postgresql://user:password@host/dbname?sslmode=require
+   UPSTASH_REDIS_REST_URL=https://your-redis.upstash.io
+   UPSTASH_REDIS_REST_TOKEN=your-upstash-token
+   JWT_SECRET=your-random-64-character-hex-secret
+   AUTH_PEPPER=your-distinct-random-64-character-hex-pepper
+   TOTP_ENCRYPTION_KEY=your-random-64-character-hex-key
+   CORS_ORIGIN=https://your-web-app.vercel.app
    RESEND_API_KEY=re_your_resend_api_key
    SMTP_FROM=Tessera <onboarding@resend.dev>
-   JWT_SECRET=your-random-32-character-secret
    ```
-3. Deploy. Vercel automatically runs `bun run vercel-build` to build the React client and compile the serverless API.
+4. Deploy. Vercel automatically runs `bun run vercel-build` to build the React client and server, and the catch-all `api/[...path].js` handler forwards `/api/*` to the Fastify relay.
 
 > [!TIP]
 > For production email delivery directly to users' primary inboxes, configure a custom domain in Resend and update `SMTP_FROM` to `Tessera <auth@yourdomain.com>`.
 
 ### Option B: Docker / Self-Hosted
 
-Tessera ships with a multi-stage Docker image serving both the Fastify Relay API and the static React web bundle on a single port:
+Tessera ships with a multi-stage Docker image serving both the Fastify Relay API and the static React web bundle on a single port, backed by PostgreSQL. The container applies pending migrations on startup.
 
 ```bash
-# Start with Docker Compose
-docker compose up -d
+# Create a .env with POSTGRES_PASSWORD, JWT_SECRET, AUTH_PEPPER, TOTP_ENCRYPTION_KEY, etc.
+docker compose up -d --build
 ```
 
-Or using Docker CLI directly:
+Or using Docker CLI directly against an external PostgreSQL database:
 
 ```bash
 # Build image
 docker build -t tessera .
 
-# Run with persistent storage volume
+# Run (requires a reachable PostgreSQL database and all production secrets)
 docker run -d \
   --name tessera \
   -p 8787:8787 \
-  -v tessera-data:/app/data \
+  -e DATABASE_URL='postgresql://user:password@host:5432/tessera?sslmode=require' \
+  -e JWT_SECRET=... \
+  -e AUTH_PEPPER=... \
+  -e TOTP_ENCRYPTION_KEY=... \
+  -e CORS_ORIGIN='http://localhost:8787' \
   --restart unless-stopped \
   tessera
 ```

@@ -5,10 +5,11 @@ import type { SyncDelta } from '@tessera/schemas';
 import { buildServer } from '../src/app.js';
 import { signAccessToken } from '../src/auth/jwt.js';
 import { TesseraDatabase } from '../src/db/sqlite.js';
+import { MemoryCacheStore } from '../src/cache/redis.js';
 
 describe('Server Relay', () => {
   it('returns health check status', async () => {
-    const app = await buildServer();
+    const app = await buildServer({ db: new TesseraDatabase(':memory:'), cache: new MemoryCacheStore() });
     const res = await app.inject({
       method: 'GET',
       url: '/api/health',
@@ -29,7 +30,7 @@ describe('Server Relay', () => {
       wrappedMasterKey: 'dummywrapped',
       wrappedMasterKeyNonce: 'dummynonce',
     });
-    const app = await buildServer({ db });
+    const app = await buildServer({ db, cache: new MemoryCacheStore() });
 
     const sampleDelta: SyncDelta = {
       id: 'd9b2d63d-a23d-4c3e-9f37-123456789abc',
@@ -92,7 +93,7 @@ describe('Server Relay', () => {
   });
 
   it('lists registered extensions in registry', async () => {
-    const app = await buildServer();
+    const app = await buildServer({ db: new TesseraDatabase(':memory:'), cache: new MemoryCacheStore() });
     const res = await app.inject({
       method: 'GET',
       url: '/api/registry/extensions',
@@ -105,7 +106,7 @@ describe('Server Relay', () => {
   });
 
   it('does not expose a server-side metadata proxy endpoint', async () => {
-    const app = await buildServer();
+    const app = await buildServer({ db: new TesseraDatabase(':memory:'), cache: new MemoryCacheStore() });
 
     const getRes = await app.inject({
       method: 'GET',
@@ -135,7 +136,7 @@ describe('Server Relay', () => {
     }
 
     try {
-      const app = await buildServer();
+      const app = await buildServer({ db: new TesseraDatabase(':memory:'), cache: new MemoryCacheStore() });
       const files = fs.readdirSync(assetsDir);
       const jsFile = files.find((f) => f.endsWith('.js')) || 'index-bundle.js';
       const sampleJsPath = `/assets/${jsFile}`;

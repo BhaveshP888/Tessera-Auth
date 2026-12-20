@@ -1,25 +1,30 @@
 import crypto from 'node:crypto';
 
 // Multi-tiered Secret Resolution per secure coding guidelines:
-// Environment -> Ephemeral cryptographically random secret with warning
+// Environment (validated minimum entropy in production) -> Ephemeral cryptographically random secret in dev
 let cachedJwtSecret: string | null = null;
+const MIN_JWT_SECRET_LENGTH = 32;
 
 export const getJwtSecret = (): string => {
   if (cachedJwtSecret) return cachedJwtSecret;
 
-  if (process.env['JWT_SECRET']) {
-    cachedJwtSecret = process.env['JWT_SECRET'];
+  const isProduction = process.env['NODE_ENV'] === 'production';
+  const secret = isProduction
+    ? process.env['JWT_SECRET']
+    : process.env['JWT_SECRET'] || process.env['AUTH_SECRET'];
+  if (secret) {
+    if (isProduction && secret.length < MIN_JWT_SECRET_LENGTH) {
+      throw new Error(
+        `CRITICAL SECURITY CONFIGURATION ERROR: JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters in production.`,
+      );
+    }
+    cachedJwtSecret = secret;
     return cachedJwtSecret;
   }
 
-  if (process.env['AUTH_SECRET']) {
-    cachedJwtSecret = process.env['AUTH_SECRET'];
-    return cachedJwtSecret;
-  }
-
-  if (process.env['NODE_ENV'] === 'production') {
+  if (isProduction) {
     throw new Error(
-      'CRITICAL SECURITY CONFIGURATION ERROR: JWT_SECRET or AUTH_SECRET environment variable is not defined in production mode. Refusing to generate an insecure ephemeral secret.',
+      'CRITICAL SECURITY CONFIGURATION ERROR: JWT_SECRET environment variable is not defined in production mode. Refusing to generate an insecure ephemeral secret.',
     );
   }
 
@@ -34,6 +39,7 @@ export interface AccessTokenPayload {
   sub: string; // userId
   email: string;
   deviceId: string;
+  ver?: number; // user token_version at issuance
   purpose: 'access';
   iat: number;
   exp: number;
@@ -137,18 +143,20 @@ const verifyJwt = <T extends { exp: number }>(token: string): T | null => {
 };
 
 /**
- * Signs a 15-minute access token.
+ * Signs a 15-minute access token bound to the user's current token_version.
  */
 export const signAccessToken = (
   userId: string,
   email: string,
   deviceId: string,
+  tokenVersion = 0,
 ): string => {
   return signJwt(
     {
       sub: userId,
       email,
       deviceId,
+      ver: tokenVersion,
       purpose: 'access',
     },
     15 * 60, // 15 minutes
@@ -156,7 +164,7 @@ export const signAccessToken = (
 };
 
 /**
- * Verifies an access token.
+ * Verifies an access token's signature and expiry.
  */
 export const verifyAccessToken = (token: string): AccessTokenPayload | null => {
   const payload = verifyJwt<AccessTokenPayload>(token);
