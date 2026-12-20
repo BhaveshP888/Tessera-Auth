@@ -48,11 +48,11 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     }
   }
   const rawProxyHops = process.env['TRUST_PROXY_HOPS'];
-  let trustProxy: boolean | number = false;
+  let trustProxy: boolean | ((address: string, hop: number) => boolean) = false;
   if (rawProxyHops !== undefined && rawProxyHops.trim() !== '') {
     const parsedProxyHops = Number.parseInt(rawProxyHops, 10);
     if (Number.isFinite(parsedProxyHops) && parsedProxyHops >= 0) {
-      trustProxy = parsedProxyHops;
+      trustProxy = parsedProxyHops === 0 ? false : (_address: string, hop: number) => hop < parsedProxyHops;
     } else {
       console.warn(
         `[Tessera] Ignoring invalid TRUST_PROXY_HOPS=${rawProxyHops}; defaulting to no trusted proxy hops.`,
