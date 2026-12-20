@@ -6,14 +6,14 @@ FROM oven/bun:1.2-alpine AS builder
 WORKDIR /app
 
 # Copy root configs and all workspace sources
-COPY package.json turbo.json tsconfig.base.json ./
+COPY package.json bun.lock turbo.json tsconfig.base.json ./
 COPY packages/ ./packages/
 COPY server/ ./server/
 COPY apps/ ./apps/
 COPY extensions/ ./extensions/
 
 # Install dependencies and build only the API server + its workspace deps
-RUN bun install
+RUN bun install --frozen-lockfile
 RUN bunx turbo run build --filter=@tessera/server
 
 # ===================================================
