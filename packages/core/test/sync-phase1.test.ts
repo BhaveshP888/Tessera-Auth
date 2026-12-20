@@ -288,4 +288,49 @@ describe('Phase 1 Client Sync Resilience', () => {
 
     engine.destroy();
   });
+
+  it('fails closed without advancing syncCursor when resetRequired has no handler or handler fails', async () => {
+    let resetShouldFail = false;
+    const makeTransport = (): SyncTransport => ({
+      name: 'ResetTransport',
+      async push(): Promise<TransportPushResult> {
+        return { success: true, pushedCount: 0 };
+      },
+      async pull(payload: TransportPullPayload): Promise<TransportPullResult> {
+        return {
+          success: true,
+          deltas: [],
+          nextCursor: payload.sinceCursor,
+          hasMore: false,
+          resetRequired: true,
+          snapshotKey: 'users/u1/snapshots/500',
+          snapshotSeq: 500,
+        };
+      },
+    });
+
+    const noHandlerEngine = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      deviceId: 'dev-no-handler',
+      syncTransport: makeTransport(),
+    });
+    const noHandlerResult = await noHandlerEngine.sync();
+    expect(noHandlerResult.success).toBe(false);
+    expect(noHandlerEngine.getSyncCursor()).toBe(0);
+    noHandlerEngine.destroy();
+
+    const failingHandlerEngine = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      deviceId: 'dev-failing-handler',
+      onSnapshotReset() {
+        if (resetShouldFail) throw new Error('snapshot download failed');
+      },
+      syncTransport: makeTransport(),
+    });
+    resetShouldFail = true;
+    const failedResult = await failingHandlerEngine.sync();
+    expect(failedResult.success).toBe(false);
+    expect(failingHandlerEngine.getSyncCursor()).toBe(0);
+    failingHandlerEngine.destroy();
+  });
 });

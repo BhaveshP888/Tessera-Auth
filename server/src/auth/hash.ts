@@ -88,3 +88,31 @@ export const verifyAuthKey = (
     return false;
   }
 };
+
+/**
+ * Compares two hex strings in constant time so attackers cannot guess a secret
+ * byte-by-byte by measuring how fast the comparison fails.
+ */
+export const timingSafeHexEqual = (firstHex: string, secondHex: string): boolean => {
+  try {
+    const firstBuffer = Buffer.from(firstHex, 'hex');
+    const secondBuffer = Buffer.from(secondHex, 'hex');
+    if (firstBuffer.length === 0 || firstBuffer.length !== secondBuffer.length) {
+      return false;
+    }
+    return crypto.timingSafeEqual(firstBuffer, secondBuffer);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Hashes a 6-digit email verification code using the server secret pepper so
+ * a leaked database or cache snapshot cannot reveal active verification codes.
+ */
+export const hashOtpCode = (otpCode: string): string => {
+  return crypto
+    .createHmac('sha256', getAuthPepper())
+    .update(otpCode.trim())
+    .digest('hex');
+};

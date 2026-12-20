@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import type { SyncDelta } from '@tessera/schemas';
 import { argon2id, uint8ArrayToHex } from '@tessera/core';
 import { buildServer } from '../src/app.js';
-import { hashAuthKey, verifyAuthKey } from '../src/auth/hash.js';
+import { hashAuthKey, verifyAuthKey, hashOtpCode } from '../src/auth/hash.js';
 import { signAccessToken } from '../src/auth/jwt.js';
 import { MemoryCacheStore } from '../src/cache/redis.js';
 import { TesseraDatabase } from '../src/db/sqlite.js';
@@ -222,14 +222,16 @@ describe('Phase 2 Server Scaling & Hardening', () => {
     });
     expect(r1).toMatchObject({ status: 'rotated', userId, deviceId: 'dev-1', withinGraceWindow: false });
 
-    // Concurrent replay of hash-v1 within grace window succeeds
+    // Concurrent replay of hash-v1 within grace window returns grace without overwriting hash-v2
     const rGrace = await db.rotateSession({
       presentedTokenHash: 'hash-v1',
       newRefreshTokenHash: 'hash-v3',
       newExpiresAt: new Date(Date.now() + 60_000).toISOString(),
       graceWindowMs: 15_000,
     });
-    expect(rGrace).toMatchObject({ status: 'rotated', userId, deviceId: 'dev-1', withinGraceWindow: true });
+    expect(rGrace).toEqual({ status: 'grace', userId, deviceId: 'dev-1' });
+    expect(await db.getSessionByTokenHash('hash-v2')).not.toBeNull();
+    expect(await db.getSessionByTokenHash('hash-v3')).toBeNull();
 
     // Replay outside grace window (0ms) revokes all sessions for user
     const rReuse = await db.rotateSession({
@@ -264,5 +266,127 @@ describe('Phase 2 Server Scaling & Hardening', () => {
     const readyRes = await app.inject({ method: 'GET', url: '/readyz' });
     expect(readyRes.statusCode).toBe(200);
     expect(JSON.parse(readyRes.body)).toEqual({ status: 'ok', db: true });
+  });
+
+  it('returns 409 Conflict instead of 500 on concurrent duplicate email registration', async () => {
+    const db = new TesseraDatabase(':memory:');
+    const otpHash = hashOtpCode('123456');
+    await db.upsertEmailOtp(
+      'race@example.com',
+      otpHash,
+      new Date(Date.now() + 10 * 60_000).toISOString(),
+    );
+
+    // Simulate another request inserting the same email between getUserByEmail and createUser
+    const origCreateUser = db.createUser.bind(db);
+    db.createUser = async () => {
+      const err = new Error('duplicate key value violates unique constraint "users_email_key"') as Error & {
+        code: string;
+      };
+      err.code = '23505';
+      throw err;
+    };
+
+    const app = await buildServer({ db, cache: new MemoryCacheStore() });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: {
+        email: 'race@example.com',
+        authKeyHash: 'a'.repeat(64),
+        wrappedMasterKey: 'wmk',
+        wrappedMasterKeyNonce: 'nonce',
+        deviceId: 'dev-race',
+        otpCode: '123456',
+      },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).error).toContain('already exists');
+    db.createUser = origCreateUser;
+  });
+
+  it('returns the same rotated token pair during the 15s grace window via cache without invalidating Tab A', async () => {
+    const db = new TesseraDatabase(':memory:');
+    const userId = '55555555-5555-4555-8555-555555555555';
+    await db.createUser({
+      id: userId,
+      email: 'grace@example.com',
+      authKeyHash: 'a'.repeat(64),
+      authKeySalt: '',
+      wrappedMasterKey: 'wmk',
+      wrappedMasterKeyNonce: 'nonce',
+    });
+
+    const tokenV1 = 'refresh-token-v1';
+    const hashV1 = new Bun.CryptoHasher('sha256').update(tokenV1).digest('hex');
+    await db.createSession({
+      id: 'sess-grace-1',
+      userId,
+      deviceId: 'dev-1',
+      refreshTokenHash: hashV1,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    const app = await buildServer({ db, cache: new MemoryCacheStore() });
+
+    const tabA = await app.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      payload: { refreshToken: tokenV1 },
+    });
+    expect(tabA.statusCode).toBe(200);
+    const bodyA = JSON.parse(tabA.body);
+
+    const tabB = await app.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      payload: { refreshToken: tokenV1 },
+    });
+    expect(tabB.statusCode).toBe(200);
+    const bodyB = JSON.parse(tabB.body);
+
+    expect(bodyB.refreshToken).toBe(bodyA.refreshToken);
+    expect(bodyB.accessToken).toBe(bodyA.accessToken);
+
+    // Tab A's new token still rotates cleanly afterward
+    const nextRefresh = await app.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      payload: { refreshToken: bodyA.refreshToken },
+    });
+    expect(nextRefresh.statusCode).toBe(200);
+  });
+
+  it('enforces strict CORS allowlist in production mode', async () => {
+    const prevEnv = process.env['NODE_ENV'];
+    const prevCors = process.env['CORS_ORIGIN'];
+    process.env['NODE_ENV'] = 'production';
+    process.env['CORS_ORIGIN'] = 'https://app.tessera.example';
+
+    try {
+      const db = new TesseraDatabase(':memory:');
+      const app = await buildServer({ db, cache: new MemoryCacheStore() });
+
+      const allowed = await app.inject({
+        method: 'GET',
+        url: '/healthz',
+        headers: { origin: 'https://app.tessera.example' },
+      });
+      expect(allowed.statusCode).toBe(200);
+      expect(allowed.headers['access-control-allow-origin']).toBe('https://app.tessera.example');
+
+      const evilVercel = await app.inject({
+        method: 'GET',
+        url: '/healthz',
+        headers: { origin: 'https://evil-phishing.vercel.app' },
+      });
+      expect(evilVercel.headers['access-control-allow-origin']).toBeUndefined();
+      expect(evilVercel.statusCode).toBe(200);
+    } finally {
+      if (prevEnv === undefined) delete process.env['NODE_ENV'];
+      else process.env['NODE_ENV'] = prevEnv;
+      if (prevCors === undefined) delete process.env['CORS_ORIGIN'];
+      else process.env['CORS_ORIGIN'] = prevCors;
+    }
   });
 });

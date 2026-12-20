@@ -312,6 +312,27 @@ export class RelayHttpTransport implements SyncTransport {
     }
   }
 
+  public async downloadFromUrl(url: string): Promise<{
+    success: boolean;
+    body?: string;
+    statusCode?: number;
+    error?: string;
+  }> {
+    try {
+      const res = await this.fetchFn(url, { method: 'GET' });
+      if (!res.ok) {
+        return {
+          success: false,
+          statusCode: res.status,
+          error: `Snapshot download failed with status ${res.status}`,
+        };
+      }
+      return { success: true, body: await res.text() };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Snapshot download failed' };
+    }
+  }
+
   public async checkpoint(params: {
     snapshotKey: string;
     snapshotSeq: number;

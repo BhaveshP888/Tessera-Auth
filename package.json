@@ -12,6 +12,7 @@
   "scripts": {
     "build": "turbo run build && bun -e \"import fs from 'node:fs'; if (fs.existsSync('apps/web/dist')) fs.cpSync('apps/web/dist', 'dist', { recursive: true });\"",
     "db:migrate": "bun server/src/db/migrate.ts",
+    "db:migrate:sqlite": "bun scripts/migrate-sqlite-to-postgres.ts",
     "vercel-build": "turbo run build && bun -e \"import fs from 'node:fs'; if (fs.existsSync('apps/web/dist')) fs.cpSync('apps/web/dist', 'dist', { recursive: true });\"",
     "dev": "turbo run dev",
     "test": "bun test",

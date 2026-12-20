@@ -2610,13 +2610,22 @@ export class LocalStoreEngine {
           }
 
           if (pullRes.resetRequired) {
-            if (this.onSnapshotReset) {
+            if (!this.onSnapshotReset) {
+              syncError = 'Sync history was compacted and no snapshot restore handler is configured.';
+              break;
+            }
+            try {
               await this.onSnapshotReset({
                 snapshotKey: pullRes.snapshotKey,
                 snapshotSeq: pullRes.snapshotSeq,
               });
+            } catch (err) {
+              syncError = `Snapshot restore failed: ${(err as Error).message || String(err)}`;
+              break;
             }
-            this.persistSyncCursor(pullRes.snapshotSeq ?? 0);
+            if (pullRes.snapshotSeq !== undefined) {
+              this.persistSyncCursor(pullRes.snapshotSeq);
+            }
             break;
           }
 
@@ -2768,6 +2777,37 @@ export class LocalStoreEngine {
     this.persistSyncCursor(snapshotSeq);
     this.notify();
     return { success: true };
+  }
+
+  /**
+   * Downloads the compacted encrypted snapshot referenced by a resetRequired
+   * pull response and restores local state from it.
+   */
+  public async restoreEncryptedSnapshot(
+    snapshotKey: string,
+    snapshotSeq: number,
+  ): Promise<{ success: boolean; error?: string }> {
+    if (!snapshotKey) {
+      return { success: false, error: 'Missing snapshotKey for sync reset' };
+    }
+    const presigned = await this.relayTransport.presignDownload([snapshotKey]);
+    if (!presigned.success || !presigned.urls?.[snapshotKey]) {
+      return { success: false, error: presigned.error || 'Failed to presign snapshot download' };
+    }
+    const download = await this.relayTransport.downloadFromUrl(presigned.urls[snapshotKey]);
+    if (!download.success || !download.body) {
+      return { success: false, error: download.error || 'Failed to download snapshot' };
+    }
+    let envelope: { ciphertext?: unknown; nonce?: unknown };
+    try {
+      envelope = JSON.parse(download.body) as { ciphertext?: unknown; nonce?: unknown };
+    } catch {
+      return { success: false, error: 'Snapshot payload is not valid JSON' };
+    }
+    if (typeof envelope.ciphertext !== 'string' || typeof envelope.nonce !== 'string') {
+      return { success: false, error: 'Snapshot payload is missing ciphertext or nonce' };
+    }
+    return this.importEncryptedSnapshot(envelope.ciphertext, envelope.nonce, snapshotSeq);
   }
 
   // --- GitHub Gist Backup & Restore ---

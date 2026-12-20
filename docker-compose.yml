@@ -1,10 +1,29 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tessera-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-tessera}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      - POSTGRES_DB=${POSTGRES_DB:-tessera}
+    volumes:
+      - tessera-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tessera} -d ${POSTGRES_DB:-tessera}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   tessera:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: tessera-app
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8787:8787"
     environment:
@@ -12,15 +31,33 @@ services:
       - PORT=8787
       - HOST=0.0.0.0
       - WEB_DIST_PATH=/app/web-dist
-    volumes:
-      - tessera-data:/app/data
+      - DATABASE_URL=postgres://${POSTGRES_USER:-tessera}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tessera}?sslmode=disable
+      - DATABASE_URL_UNPOOLED=postgres://${POSTGRES_USER:-tessera}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tessera}?sslmode=disable
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required}
+      - AUTH_PEPPER=${AUTH_PEPPER:?AUTH_PEPPER is required}
+      - TOTP_ENCRYPTION_KEY=${TOTP_ENCRYPTION_KEY:?TOTP_ENCRYPTION_KEY is required}
+      - CORS_ORIGIN=${CORS_ORIGIN:-http://localhost:3000}
+      - UPSTASH_REDIS_REST_URL=${UPSTASH_REDIS_REST_URL:-}
+      - UPSTASH_REDIS_REST_TOKEN=${UPSTASH_REDIS_REST_TOKEN:-}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASS=${SMTP_PASS:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - R2_ENDPOINT=${R2_ENDPOINT:-}
+      - R2_ACCOUNT_ID=${R2_ACCOUNT_ID:-}
+      - R2_BUCKET_NAME=${R2_BUCKET_NAME:-}
+      - R2_ACCESS_KEY_ID=${R2_ACCESS_KEY_ID:-}
+      - R2_SECRET_ACCESS_KEY=${R2_SECRET_ACCESS_KEY:-}
+      - TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-0}
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8787/api/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8787/readyz"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 5s
+      start_period: 10s
 
 volumes:
-  tessera-data:
+  tessera-pgdata:
     driver: local

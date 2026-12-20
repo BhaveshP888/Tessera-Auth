@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { buildServer } from '../../../server/src/app.js';
 import { TesseraDatabase } from '../../../server/src/db/sqlite.js';
+import { MemoryCacheStore } from '../../../server/src/cache/redis.js';
 import { LocalStoreEngine } from '../src/store/engine.js';
 import { MemoryStorageAdapter } from '../src/store/engine.js';
 
@@ -8,7 +9,7 @@ describe('End-to-End Zero-Knowledge E2EE Auth & Cross-Device Sync', () => {
   it('registers on Device A, creates bookmarks, logs in on Device B, unwraps master key, and syncs data', async () => {
     // 1. Start Server with test DB
     const db = new TesseraDatabase(':memory:');
-    const app = await buildServer({ db });
+    const app = await buildServer({ db, cache: new MemoryCacheStore() });
     await app.ready();
 
     // Mock fetch pointing to in-memory Fastify inject

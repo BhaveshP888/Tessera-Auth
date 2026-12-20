@@ -2,17 +2,39 @@ import { z } from 'zod';
 
 export const BRIDGE_CHANNEL = 'tessera-bridge' as const;
 
-export const ALLOWED_BRIDGE_ORIGIN_PATTERNS = [
-  'http://localhost',
-  'http://127.0.0.1',
+const DEFAULT_ALLOWED_HTTPS_ORIGINS = [
   'https://tesserabm.vercel.app',
   'https://tessera-auth.vercel.app',
 ] as const;
 
-const ALLOWED_HTTPS_ORIGINS = new Set<string>([
-  'https://tesserabm.vercel.app',
-  'https://tessera-auth.vercel.app',
-]);
+function configuredHttpsOrigins(): string[] {
+  const raw = (
+    import.meta as { env?: Record<string, string | undefined> }
+  ).env?.['VITE_ALLOWED_BRIDGE_ORIGINS'];
+  if (!raw || !raw.trim()) return [...DEFAULT_ALLOWED_HTTPS_ORIGINS];
+  const parsed: string[] = [];
+  for (const entry of raw.split(',')) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    try {
+      const url = new URL(trimmed);
+      if (url.protocol === 'https:' && url.origin === trimmed) {
+        parsed.push(url.origin);
+      }
+    } catch {
+      // Ignore malformed origins
+    }
+  }
+  return parsed.length > 0 ? Array.from(new Set(parsed)) : [...DEFAULT_ALLOWED_HTTPS_ORIGINS];
+}
+
+const ALLOWED_HTTPS_ORIGINS = new Set<string>(configuredHttpsOrigins());
+
+export const ALLOWED_BRIDGE_ORIGIN_PATTERNS: readonly string[] = [
+  'http://localhost',
+  'http://127.0.0.1',
+  ...Array.from(ALLOWED_HTTPS_ORIGINS),
+];
 
 const ALLOWED_LOCAL_HTTP_HOSTNAMES = new Set<string>(['localhost', '127.0.0.1']);
 

@@ -16,7 +16,7 @@ export type User = z.infer<typeof UserSchema>;
  */
 export const SendOtpRequestSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
-  purpose: z.enum(['registration', 'password_reset']).default('registration'),
+  purpose: z.enum(['registration']).default('registration'),
 });
 export type SendOtpRequest = z.infer<typeof SendOtpRequestSchema>;
 

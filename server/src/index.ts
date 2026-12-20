@@ -2,12 +2,34 @@ import { buildServer } from './app.js';
 import { createDatabase } from './db/index.js';
 import { createCacheStore } from './cache/redis.js';
 import { createBlobStorage, runBlobGarbageCollection } from './storage/r2.js';
+import { getJwtSecret } from './auth/jwt.js';
+import { hashAuthKey } from './auth/hash.js';
+import { encryptDatabaseSecret } from './auth/secret-crypto.js';
 
 const PORT = parseInt(process.env['PORT'] || '8787', 10);
 const HOST = process.env['HOST'] || '0.0.0.0';
 const SESSION_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
+function validateProductionConfig(): void {
+  if (process.env['NODE_ENV'] !== 'production') return;
+  // Fail fast at boot when required production secrets are missing or weak.
+  getJwtSecret();
+  hashAuthKey('startup-validation');
+  encryptDatabaseSecret('startup-validation');
+  if (!process.env['RESEND_API_KEY'] && !process.env['SMTP_HOST']) {
+    console.warn(
+      '[Tessera] No email provider configured (RESEND_API_KEY/SMTP_HOST); OTP delivery will fail in production.',
+    );
+  }
+  if (!process.env['UPSTASH_REDIS_REST_URL'] || !process.env['UPSTASH_REDIS_REST_TOKEN']) {
+    console.warn(
+      '[Tessera] Upstash Redis is not configured; rate limiting will fail closed in production.',
+    );
+  }
+}
+
 const start = async () => {
+  validateProductionConfig();
   const db = createDatabase();
   const cache = createCacheStore();
   const blobStorage = createBlobStorage();

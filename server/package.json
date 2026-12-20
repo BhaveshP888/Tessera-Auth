@@ -4,10 +4,10 @@
   "type": "module",
   "main": "./src/index.ts",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && bun -e \"import fs from 'node:fs'; fs.mkdirSync('dist/db/migrations', { recursive: true }); for (const f of fs.readdirSync('src/db/migrations')) if (f.endsWith('.sql')) fs.copyFileSync('src/db/migrations/' + f, 'dist/db/migrations/' + f);\"",
     "db:migrate": "bun src/db/migrate.ts",
-    "dev": "bun --watch src/index.ts",
-    "start": "bun src/index.ts",
+    "dev": "bun --watch --env-file=../.env src/index.ts",
+    "start": "bun --env-file=../.env src/index.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

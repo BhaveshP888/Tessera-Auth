@@ -43,9 +43,20 @@ export async function prepareWebStorage(): Promise<void> {
 }
 
 export function createWebEngine(syncServerUrl: string, fetchFn?: typeof fetch): LocalStoreEngine {
-  return new LocalStoreEngine({
+  let engine!: LocalStoreEngine;
+  engine = new LocalStoreEngine({
     ...(preparedAdapter ? { storage: preparedAdapter } : {}),
     syncServerUrl,
     fetchFn,
+    onSnapshotReset: async ({ snapshotKey, snapshotSeq }) => {
+      if (!snapshotKey || snapshotSeq === undefined) {
+        throw new Error('Server requested a snapshot reset without a snapshot reference.');
+      }
+      const result = await engine.restoreEncryptedSnapshot(snapshotKey, snapshotSeq);
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to restore encrypted snapshot.');
+      }
+    },
   });
+  return engine;
 }

@@ -109,10 +109,24 @@ export class TesseraDatabase implements ITesseraDatabase {
             backup_codes TEXT,
             storage_quota_bytes INTEGER NOT NULL DEFAULT 10485760,
             storage_used_bytes INTEGER NOT NULL DEFAULT 0,
+            token_version INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           );
         `);
+
+        // Best-effort upgrades for pre-existing local SQLite databases.
+        const ensureColumn = async (table: string, column: string, definition: string) => {
+          try {
+            await this.client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+          } catch {
+            // Column already exists
+          }
+        };
+        await ensureColumn('users', 'token_version', 'INTEGER NOT NULL DEFAULT 0');
+        await ensureColumn('sessions', 'grace_refresh_token', 'TEXT');
+        await ensureColumn('sessions', 'grace_expires_at', 'TEXT');
+        await ensureColumn('sync_changelog', 'byte_length', 'INTEGER NOT NULL DEFAULT 0');
 
         await this.client.execute(`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);`);
 
@@ -124,6 +138,8 @@ export class TesseraDatabase implements ITesseraDatabase {
             refresh_token_hash TEXT NOT NULL UNIQUE,
             previous_token_hash TEXT,
             rotated_at TEXT,
+            grace_refresh_token TEXT,
+            grace_expires_at TEXT,
             expires_at TEXT NOT NULL,
             revoked_at TEXT,
             created_at TEXT NOT NULL
@@ -132,6 +148,21 @@ export class TesseraDatabase implements ITesseraDatabase {
 
         await this.client.execute(`CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(refresh_token_hash);`);
         await this.client.execute(`CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);`);
+
+        await this.client.execute(`
+          CREATE TABLE IF NOT EXISTS session_token_history (
+            token_hash TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            rotated_at TEXT NOT NULL
+          );
+        `);
+        await this.client.execute(
+          `CREATE INDEX IF NOT EXISTS idx_session_token_history_user ON session_token_history(user_id);`,
+        );
+        await this.client.execute(
+          `CREATE INDEX IF NOT EXISTS idx_session_token_history_session ON session_token_history(session_id);`,
+        );
 
         await this.client.execute(`
           CREATE TABLE IF NOT EXISTS devices (
@@ -163,6 +194,7 @@ export class TesseraDatabase implements ITesseraDatabase {
             delta_id TEXT NOT NULL,
             device_id TEXT NOT NULL,
             delta TEXT NOT NULL,
+            byte_length INTEGER NOT NULL DEFAULT 0,
             received_at TEXT NOT NULL,
             PRIMARY KEY (user_id, seq),
             UNIQUE (user_id, delta_id)
@@ -187,7 +219,7 @@ export class TesseraDatabase implements ITesseraDatabase {
         await this.client.execute(`
           CREATE TABLE IF NOT EXISTS user_blobs (
             blob_key TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
             sha256 TEXT NOT NULL,
             byte_length INTEGER NOT NULL,
             status TEXT NOT NULL CHECK (status IN ('pending', 'committed', 'deleted')),
@@ -205,6 +237,28 @@ export class TesseraDatabase implements ITesseraDatabase {
       await this.initTables();
       await this.client.execute('SELECT 1');
       return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async isSchemaReady(): Promise<boolean> {
+    try {
+      await this.initTables();
+      const res = await this.client.execute({
+        sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          'users',
+          'sessions',
+          'session_token_history',
+          'devices',
+          'user_sync_state',
+          'sync_changelog',
+          'email_verifications',
+          'user_blobs',
+        ],
+      });
+      return res.rows.length >= 8;
     } catch {
       return false;
     }
@@ -281,52 +335,74 @@ export class TesseraDatabase implements ITesseraDatabase {
     },
   ): Promise<void> {
     await this.initTables();
-    const existing = await this.getUserById(id);
-    if (!existing) return;
+    const fields: string[] = [];
+    const args: Array<string | number | null> = [];
 
-    const merged = {
-      ...existing,
-      ...updates,
-      totp_enabled:
-        updates.totp_enabled !== undefined
-          ? Number(Boolean(updates.totp_enabled))
-          : Number(Boolean(existing.totp_enabled)),
-      updated_at: new Date().toISOString(),
-    };
+    if (updates.auth_key_hash !== undefined) {
+      fields.push('auth_key_hash = ?');
+      args.push(updates.auth_key_hash);
+    }
+    if (updates.auth_key_salt !== undefined) {
+      fields.push('auth_key_salt = ?');
+      args.push(updates.auth_key_salt);
+    }
+    if (updates.wrapped_master_key !== undefined) {
+      fields.push('wrapped_master_key = ?');
+      args.push(updates.wrapped_master_key);
+    }
+    if (updates.wrapped_master_key_nonce !== undefined) {
+      fields.push('wrapped_master_key_nonce = ?');
+      args.push(updates.wrapped_master_key_nonce);
+    }
+    if (updates.totp_secret !== undefined) {
+      fields.push('totp_secret = ?');
+      args.push(updates.totp_secret);
+    }
+    if (updates.totp_enabled !== undefined) {
+      fields.push('totp_enabled = ?');
+      args.push(Number(Boolean(updates.totp_enabled)));
+    }
+    if (updates.backup_codes !== undefined) {
+      fields.push('backup_codes = ?');
+      args.push(updates.backup_codes);
+    }
+    if (fields.length === 0) return;
+
+    fields.push('updated_at = ?');
+    args.push(new Date().toISOString());
+    args.push(id);
 
     await this.client.execute({
-      sql: `
-        UPDATE users SET
-          auth_key_hash = ?,
-          auth_key_salt = ?,
-          wrapped_master_key = ?,
-          wrapped_master_key_nonce = ?,
-          totp_secret = ?,
-          totp_enabled = ?,
-          backup_codes = ?,
-          updated_at = ?
-        WHERE id = ?
-      `,
-      args: [
-        merged.auth_key_hash,
-        merged.auth_key_salt,
-        merged.wrapped_master_key,
-        merged.wrapped_master_key_nonce,
-        merged.totp_secret,
-        merged.totp_enabled,
-        merged.backup_codes,
-        merged.updated_at,
-        id,
-      ],
+      sql: `UPDATE users SET ${fields.join(', ')} WHERE id = ?`,
+      args,
     });
   }
 
   public async deleteUser(id: string): Promise<void> {
     await this.initTables();
+    try {
+      // Soft-delete blobs and detach from the user so R2 GC can remove orphaned objects.
+      await this.client.execute({
+        sql: `UPDATE user_blobs SET status = 'deleted', deleted_at = ?, user_id = NULL WHERE user_id = ?`,
+        args: [new Date().toISOString(), id],
+      });
+    } catch {
+      // Older SQLite schemas may have NOT NULL user_id; fall back to cascade delete.
+    }
     await this.client.execute({
       sql: `DELETE FROM users WHERE id = ?`,
       args: [id],
     });
+  }
+
+  public async incrementTokenVersion(id: string): Promise<number> {
+    await this.initTables();
+    const res = await this.client.execute({
+      sql: `UPDATE users SET token_version = token_version + 1, updated_at = ? WHERE id = ? RETURNING token_version`,
+      args: [new Date().toISOString(), id],
+    });
+    if (res.rows.length === 0) return 0;
+    return Number(res.rows[0]!['token_version'] || 0);
   }
 
   // --- Sessions ---
@@ -397,11 +473,13 @@ export class TesseraDatabase implements ITesseraDatabase {
     presentedTokenHash: string;
     newRefreshTokenHash: string;
     newExpiresAt: string;
+    graceRefreshTokenEnc?: string | null;
     graceWindowMs?: number;
   }): Promise<RotateSessionResult> {
     await this.initTables();
     const graceWindowMs = params.graceWindowMs ?? DEFAULT_GRACE_WINDOW_MS;
     const nowIso = new Date().toISOString();
+    const graceExpiresAt = new Date(Date.now() + Math.max(0, graceWindowMs)).toISOString();
 
     const activeRes = await this.client.execute({
       sql: `SELECT * FROM sessions WHERE refresh_token_hash = ?`,
@@ -420,14 +498,31 @@ export class TesseraDatabase implements ITesseraDatabase {
 
       await this.client.execute({
         sql: `
+          INSERT INTO session_token_history (token_hash, session_id, user_id, rotated_at)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(token_hash) DO NOTHING
+        `,
+        args: [params.presentedTokenHash, session.id, session.user_id, nowIso],
+      });
+      await this.client.execute({
+        sql: `
           UPDATE sessions
           SET previous_token_hash = refresh_token_hash,
               refresh_token_hash = ?,
               rotated_at = ?,
-              expires_at = ?
+              expires_at = ?,
+              grace_refresh_token = ?,
+              grace_expires_at = ?
           WHERE id = ?
         `,
-        args: [params.newRefreshTokenHash, nowIso, params.newExpiresAt, session.id],
+        args: [
+          params.newRefreshTokenHash,
+          nowIso,
+          params.newExpiresAt,
+          params.graceRefreshTokenEnc ?? null,
+          graceExpiresAt,
+          session.id,
+        ],
       });
 
       return {
@@ -442,32 +537,44 @@ export class TesseraDatabase implements ITesseraDatabase {
       sql: `SELECT * FROM sessions WHERE previous_token_hash = ?`,
       args: [params.presentedTokenHash],
     });
-    if (prevRes.rows.length === 0) {
-      return { status: 'invalid' };
-    }
+    if (prevRes.rows.length > 0) {
+      const prevSession = prevRes.rows[0] as unknown as DbSession;
+      const rotatedAtMs = prevSession.rotated_at ? new Date(prevSession.rotated_at).getTime() : 0;
+      const withinGrace = rotatedAtMs > 0 && Date.now() - rotatedAtMs <= graceWindowMs;
 
-    const prevSession = prevRes.rows[0] as unknown as DbSession;
-    const rotatedAtMs = prevSession.rotated_at ? new Date(prevSession.rotated_at).getTime() : 0;
-    const withinGrace = rotatedAtMs > 0 && Date.now() - rotatedAtMs <= graceWindowMs;
+      if (withinGrace && !prevSession.revoked_at) {
+        return {
+          status: 'grace',
+          userId: prevSession.user_id,
+          deviceId: prevSession.device_id,
+          ...(prevSession.grace_refresh_token
+            ? { graceRefreshTokenEnc: prevSession.grace_refresh_token }
+            : {}),
+        };
+      }
 
-    if (withinGrace && !prevSession.revoked_at) {
       await this.client.execute({
-        sql: `UPDATE sessions SET refresh_token_hash = ?, expires_at = ? WHERE id = ?`,
-        args: [params.newRefreshTokenHash, params.newExpiresAt, prevSession.id],
+        sql: `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+        args: [nowIso, prevSession.user_id],
       });
-      return {
-        status: 'rotated',
-        userId: prevSession.user_id,
-        deviceId: prevSession.device_id,
-        withinGraceWindow: true,
-      };
+      return { status: 'reused', userId: prevSession.user_id };
     }
 
-    await this.client.execute({
-      sql: `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
-      args: [nowIso, prevSession.user_id],
+    // Older historical token replay -> revoke entire session family for this user
+    const historyRes = await this.client.execute({
+      sql: `SELECT user_id FROM session_token_history WHERE token_hash = ?`,
+      args: [params.presentedTokenHash],
     });
-    return { status: 'reused', userId: prevSession.user_id };
+    if (historyRes.rows.length > 0) {
+      const userId = String(historyRes.rows[0]!['user_id']);
+      await this.client.execute({
+        sql: `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+        args: [nowIso, userId],
+      });
+      return { status: 'reused', userId };
+    }
+
+    return { status: 'invalid' };
   }
 
   public async deleteSessionByTokenHash(tokenHash: string): Promise<void> {
@@ -497,6 +604,15 @@ export class TesseraDatabase implements ITesseraDatabase {
   public async pruneExpiredSessions(): Promise<number> {
     await this.initTables();
     const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const historyCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    await this.client.execute({
+      sql: `UPDATE sessions SET grace_refresh_token = NULL, grace_expires_at = NULL WHERE grace_expires_at IS NOT NULL AND grace_expires_at < ?`,
+      args: [cutoff],
+    });
+    await this.client.execute({
+      sql: `DELETE FROM session_token_history WHERE rotated_at < ?`,
+      args: [historyCutoff],
+    });
     const res = await this.client.execute({
       sql: `DELETE FROM sessions WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)`,
       args: [cutoff, cutoff],
@@ -618,9 +734,40 @@ export class TesseraDatabase implements ITesseraDatabase {
     const startSeq = currentLatestSeq + 1;
     const endSeq = currentLatestSeq + newDeltas.length;
 
+    const serialized = newDeltas.map((d) => JSON.stringify(d));
+    const quotaBytes = Number(process.env['SYNC_CHANGELOG_QUOTA_BYTES'] || 50 * 1024 * 1024);
+    const usageRes = await this.client.execute({
+      sql: `SELECT COALESCE(SUM(byte_length), 0) AS used FROM sync_changelog WHERE user_id = ?`,
+      args: [userId],
+    });
+    const usedBytes = Number(usageRes.rows[0]?.['used'] ?? 0);
+    const incomingBytes = serialized.reduce((sum, s) => sum + Buffer.byteLength(s, 'utf8'), 0);
+    if (usedBytes + incomingBytes > quotaBytes) {
+      return {
+        startSeq: null,
+        endSeq: null,
+        latestSeq: currentLatestSeq,
+        accepted: 0,
+        duplicates,
+        nextCursor: currentLatestSeq,
+        count: 0,
+        quotaExceeded: true,
+        quotaBytes,
+        usedBytes,
+      };
+    }
+
     const stmts = newDeltas.map((d, idx) => ({
-      sql: `INSERT INTO sync_changelog (user_id, seq, delta_id, device_id, delta, received_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, delta_id) DO NOTHING`,
-      args: [userId, startSeq + idx, d.id, d.deviceId, JSON.stringify(d), now],
+      sql: `INSERT INTO sync_changelog (user_id, seq, delta_id, device_id, delta, byte_length, received_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, delta_id) DO NOTHING`,
+      args: [
+        userId,
+        startSeq + idx,
+        d.id,
+        d.deviceId,
+        serialized[idx]!,
+        Buffer.byteLength(serialized[idx]!, 'utf8'),
+        now,
+      ],
     }));
     stmts.push({
       sql: `UPDATE user_sync_state SET latest_seq = ?, updated_at = ? WHERE user_id = ?`,
@@ -700,12 +847,16 @@ export class TesseraDatabase implements ITesseraDatabase {
     await this.initTables();
     const keepTail = Math.max(0, params.keepTail ?? 200);
     const stateRes = await this.client.execute({
-      sql: `SELECT latest_seq, min_retained_seq FROM user_sync_state WHERE user_id = ?`,
+      sql: `SELECT latest_seq, min_retained_seq, snapshot_seq FROM user_sync_state WHERE user_id = ?`,
       args: [params.userId],
     });
     const latestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
+    const currentSnapshotSeq = Number(stateRes.rows[0]?.['snapshot_seq'] ?? 0);
     if (params.snapshotSeq > latestSeq) {
       return { ok: false, error: 'snapshotSeq exceeds latest_seq' };
+    }
+    if (params.snapshotSeq < currentSnapshotSeq) {
+      return { ok: false, error: 'snapshotSeq is older than the current checkpoint' };
     }
 
     const prevMin = Number(stateRes.rows[0]?.['min_retained_seq'] ?? 0);
@@ -822,6 +973,26 @@ export class TesseraDatabase implements ITesseraDatabase {
     return res.rows.map((r) => String(r['blob_key']));
   }
 
+  public async getBlobsByKeys(userId: string, blobKeys: string[]): Promise<DbUserBlob[]> {
+    await this.initTables();
+    if (blobKeys.length === 0) return [];
+    const uniqueKeys = Array.from(new Set(blobKeys));
+    const placeholders = uniqueKeys.map(() => '?').join(', ');
+    const res = await this.client.execute({
+      sql: `SELECT * FROM user_blobs WHERE user_id = ? AND blob_key IN (${placeholders})`,
+      args: [userId, ...uniqueKeys],
+    });
+    return res.rows.map((r) => ({
+      blob_key: String(r['blob_key']),
+      user_id: r['user_id'] != null ? String(r['user_id']) : '',
+      sha256: String(r['sha256']),
+      byte_length: Number(r['byte_length']),
+      status: String(r['status']) as DbUserBlob['status'],
+      created_at: String(r['created_at']),
+      deleted_at: r['deleted_at'] != null ? String(r['deleted_at']) : null,
+    }));
+  }
+
   public async markBlobsDeleted(userId: string, blobKeys: string[]): Promise<number> {
     await this.initTables();
     if (blobKeys.length === 0) return 0;
@@ -852,7 +1023,7 @@ export class TesseraDatabase implements ITesseraDatabase {
     });
     return res.rows.map((r) => ({
       blob_key: String(r['blob_key']),
-      user_id: String(r['user_id']),
+      user_id: r['user_id'] != null ? String(r['user_id']) : '',
       sha256: String(r['sha256']),
       byte_length: Number(r['byte_length']),
       status: String(r['status']) as DbUserBlob['status'],
@@ -873,7 +1044,8 @@ export class TesseraDatabase implements ITesseraDatabase {
     const decrements = new Map<string, number>();
     for (const row of rowsRes.rows) {
       if (row['status'] === 'committed' || row['status'] === 'deleted') {
-        const uid = String(row['user_id']);
+        const uid = row['user_id'] != null ? String(row['user_id']) : '';
+        if (!uid) continue;
         decrements.set(uid, (decrements.get(uid) ?? 0) + Number(row['byte_length'] ?? 0));
       }
     }
@@ -950,6 +1122,7 @@ export class TesseraDatabase implements ITesseraDatabase {
         'DELETE FROM sync_changelog;',
         'DELETE FROM user_sync_state;',
         'DELETE FROM devices;',
+        'DELETE FROM session_token_history;',
         'DELETE FROM sessions;',
         'DELETE FROM users;',
       ],

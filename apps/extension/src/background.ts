@@ -14,6 +14,7 @@ import {
   type ExtensionRuntimeMessage,
 } from './shared/bridge-protocol.js';
 import {
+  DEFAULT_SERVER_URL,
   ExtensionStorageAdapter,
   getExtensionSettings,
   type ExtensionSettings,
@@ -145,11 +146,21 @@ export async function hydrateBackgroundEngine(
       ? globalThis.fetch.bind(globalThis)
       : undefined;
 
-  const engine = new LocalStoreEngine({
+  let engine!: LocalStoreEngine;
+  engine = new LocalStoreEngine({
     storage: adapter,
     prefix: STORAGE_PREFIX,
     syncServerUrl: settings.serverUrl,
     fetchFn: createTimeoutFetch(fetchFn ?? boundGlobalFetch),
+    onSnapshotReset: async ({ snapshotKey, snapshotSeq }) => {
+      if (!snapshotKey || snapshotSeq === undefined) {
+        throw new Error('Server requested a snapshot reset without a snapshot reference.');
+      }
+      const result = await engine.restoreEncryptedSnapshot(snapshotKey, snapshotSeq);
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to restore encrypted snapshot.');
+      }
+    },
   });
 
   const sessionKey = await readVaultSessionKey();
@@ -294,6 +305,18 @@ export function openSidePanelPreservingGesture(
 ): Promise<void> {
   const sidePanelApi = chrome.sidePanel;
   if (!sidePanelApi || typeof sidePanelApi.open !== 'function') {
+    const sidebarAction = (
+      chrome as unknown as {
+        sidebarAction?: { open?: () => Promise<void> | void };
+      }
+    ).sidebarAction;
+    if (sidebarAction && typeof sidebarAction.open === 'function') {
+      try {
+        return Promise.resolve(sidebarAction.open()).catch(() => openSidePanelFallback());
+      } catch {
+        return openSidePanelFallback();
+      }
+    }
     return openSidePanelFallback();
   }
 
@@ -694,7 +717,7 @@ export async function handleOmniboxEntered(text: string): Promise<void> {
   }
 
   const settings = await getExtensionSettings();
-  const base = validateHttpUrl(settings.serverUrl) || 'https://tesserabm.vercel.app';
+  const base = validateHttpUrl(settings.serverUrl) || DEFAULT_SERVER_URL;
   if (chrome.tabs?.create) {
     await chrome.tabs.create({ url: `${base}/?q=${encodeURIComponent(trimmed)}` });
   }

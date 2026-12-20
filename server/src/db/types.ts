@@ -12,6 +12,7 @@ export interface DbUser {
   backup_codes: string | null;
   storage_quota_bytes?: number;
   storage_used_bytes?: number;
+  token_version?: number;
   created_at: string;
   updated_at: string;
 }
@@ -23,6 +24,8 @@ export interface DbSession {
   refresh_token_hash: string;
   previous_token_hash?: string | null;
   rotated_at?: string | null;
+  grace_refresh_token?: string | null;
+  grace_expires_at?: string | null;
   expires_at: string;
   revoked_at?: string | null;
   created_at: string;
@@ -77,6 +80,9 @@ export interface PushDeltasResult {
   duplicates: number;
   nextCursor: number;
   count: number;
+  quotaExceeded?: boolean;
+  quotaBytes?: number;
+  usedBytes?: number;
 }
 
 export interface PullDeltasResult {
@@ -96,6 +102,12 @@ export type RotateSessionResult =
       withinGraceWindow: boolean;
     }
   | {
+      status: 'grace';
+      userId: string;
+      deviceId: string;
+      graceRefreshTokenEnc?: string | null;
+    }
+  | {
       status: 'reused';
       userId: string;
     }
@@ -106,6 +118,7 @@ export type RotateSessionResult =
 export interface ITesseraDatabase {
   initTables(): Promise<void>;
   ping(): Promise<boolean>;
+  isSchemaReady(): Promise<boolean>;
 
   // Users
   createUser(user: {
@@ -131,6 +144,7 @@ export interface ITesseraDatabase {
     },
   ): Promise<void>;
   deleteUser(id: string): Promise<void>;
+  incrementTokenVersion(id: string): Promise<number>;
 
   // Sessions
   createSession(session: {
@@ -146,6 +160,7 @@ export interface ITesseraDatabase {
     presentedTokenHash: string;
     newRefreshTokenHash: string;
     newExpiresAt: string;
+    graceRefreshTokenEnc?: string | null;
     graceWindowMs?: number;
   }): Promise<RotateSessionResult>;
   deleteSessionByTokenHash(tokenHash: string): Promise<void>;
@@ -186,6 +201,7 @@ export interface ITesseraDatabase {
   }): Promise<CreatePendingBlobResult>;
   commitBlobs(userId: string, blobKeys: string[]): Promise<number>;
   verifyOwnedBlobs(userId: string, blobKeys: string[]): Promise<string[]>;
+  getBlobsByKeys(userId: string, blobKeys: string[]): Promise<DbUserBlob[]>;
   markBlobsDeleted(userId: string, blobKeys: string[]): Promise<number>;
   listExpiredOrDeletedBlobs(
     pendingCutoffIso: string,

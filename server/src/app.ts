@@ -17,7 +17,17 @@ import { createDatabase, type ITesseraDatabase } from './db/index.js';
 import { createCacheStore, type ICacheStore } from './cache/redis.js';
 import { createBlobStorage, type IBlobStorage } from './storage/r2.js';
 import { registerAuthRoutes } from './auth/routes.js';
-import { verifyAccessToken } from './auth/jwt.js';
+import { verifyActiveAccessToken } from './auth/session.js';
+
+function normalizeOrigin(origin: string): string | null {
+  try {
+    const parsed = new URL(origin.trim());
+    if (parsed.origin === 'null') return null;
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
 
 export interface BuildServerOptions {
   db?: ITesseraDatabase;
@@ -37,12 +47,25 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       console.warn('[Tessera DB Warning] Table initialization deferred:', (err as Error).message);
     }
   }
+  const rawProxyHops = process.env['TRUST_PROXY_HOPS'];
+  let trustProxy: boolean | number = false;
+  if (rawProxyHops !== undefined && rawProxyHops.trim() !== '') {
+    const parsedProxyHops = Number.parseInt(rawProxyHops, 10);
+    if (Number.isFinite(parsedProxyHops) && parsedProxyHops >= 0) {
+      trustProxy = parsedProxyHops;
+    } else {
+      console.warn(
+        `[Tessera] Ignoring invalid TRUST_PROXY_HOPS=${rawProxyHops}; defaulting to no trusted proxy hops.`,
+      );
+    }
+  }
+
   const app = Fastify({
     logger: false,
     bodyLimit: 512 * 1024,
     connectionTimeout: 10_000,
     requestTimeout: 15_000,
-    trustProxy: true,
+    trustProxy,
   });
 
   app.setErrorHandler((error: unknown, request, reply) => {
@@ -59,33 +82,55 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   });
 
 
+  const isProduction = process.env['NODE_ENV'] === 'production';
+  const configuredCorsOrigins = (process.env['CORS_ORIGIN'] || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const allowAnyOriginInDev = !isProduction && configuredCorsOrigins.includes('*');
+  const allowedCorsOrigins = new Set(
+    configuredCorsOrigins
+      .filter((o) => o !== '*')
+      .map((o) => normalizeOrigin(o))
+      .filter((o): o is string => Boolean(o)),
+  );
+  const devLocalOriginRegex = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
+
   await app.register(cors as unknown as Parameters<typeof app.register>[0], {
-    origin: (origin: string | undefined, cb: (err: Error | null, allow?: boolean) => void) => {
-      if (!origin) return cb(null, true);
-      const configuredOrigin = process.env['CORS_ORIGIN'];
-      if (configuredOrigin) {
-        if (configuredOrigin === '*') return cb(null, true);
-        const allowed = configuredOrigin.split(',').map((o) => o.trim().toLowerCase());
-        if (allowed.includes(origin.toLowerCase())) return cb(null, true);
-      }
-      const lower = origin.toLowerCase();
-      if (
-        lower.startsWith('http://localhost:') ||
-        lower.startsWith('https://localhost:') ||
-        lower.startsWith('http://127.0.0.1:') ||
-        lower.startsWith('https://127.0.0.1:') ||
-        lower.startsWith('chrome-extension://') ||
-        lower.startsWith('moz-extension://') ||
-        lower.endsWith('.vercel.app') ||
-        Boolean(process.env['VERCEL'])
-      ) {
-        return cb(null, true);
-      }
-      return cb(new Error('Not allowed by CORS policy'), false);
+    delegator: async (request: {
+      headers: Record<string, string | string[] | undefined>;
+      protocol: string;
+    }) => {
+      const rawHost = request.headers.host;
+      const host = (Array.isArray(rawHost) ? rawHost[0] : rawHost)?.toLowerCase();
+      const selfOrigin = host ? normalizeOrigin(`${request.protocol}://${host}`) : null;
+      return {
+        origin: (
+          origin: string | undefined,
+          cb: (err: Error | null, allow?: boolean) => void,
+        ) => {
+          if (!origin) return cb(null, true);
+          const rawLower = origin.toLowerCase();
+          if (!isProduction && (
+            rawLower.startsWith('chrome-extension://') ||
+            rawLower.startsWith('moz-extension://')
+          )) {
+            return cb(null, true);
+          }
+          const normalized = normalizeOrigin(origin);
+          if (!normalized) return cb(null, false);
+          if (allowAnyOriginInDev) return cb(null, true);
+          if (allowedCorsOrigins.has(normalized)) return cb(null, true);
+          if (selfOrigin && normalized === selfOrigin) return cb(null, true);
+          if (!isProduction && devLocalOriginRegex.test(normalized)) return cb(null, true);
+          // Disallowed origins proceed without CORS headers rather than failing with 500.
+          return cb(null, false);
+        },
+        methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
+        credentials: true,
+      };
     },
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
-    credentials: true,
   });
 
   // Serve static web bundle if present (for single-container deployment; skipped in Vercel serverless)
@@ -131,13 +176,21 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     }
   }
 
-  // Health & Readiness checks
+  // Liveness check: answers immediately without touching the database so the
+  // host knows the server process itself is alive and responsive.
   app.get('/healthz', async () => ({ status: 'ok' }));
 
+  // Readiness check: confirms the database is reachable AND migrations ran
+  // before the load balancer starts sending real user traffic here.
   app.get('/readyz', async (_request, reply) => {
-    const dbOk = await db.ping();
-    if (!dbOk) {
-      return reply.status(503).send({ status: 'unavailable', db: false });
+    const [isDatabaseReachable, isSchemaReady] = await Promise.all([
+      db.ping(),
+      db.isSchemaReady(),
+    ]);
+    if (!isDatabaseReachable || !isSchemaReady) {
+      return reply
+        .status(503)
+        .send({ status: 'unavailable', db: isDatabaseReachable, schema: isSchemaReady });
     }
     return { status: 'ok', db: true };
   });
@@ -151,54 +204,123 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   // Register Auth Routes
   registerAuthRoutes(app, db, cache);
 
-  // Principal authentication helper for sync endpoints
-  const getAuthenticatedPrincipal = (authHeader: string | undefined): { userId: string } | null => {
+  // Reads the logged-in user from the `Authorization: Bearer <token>` header.
+  // Verifies both the token signature and that the user has not logged out all devices.
+  const getAuthenticatedUserFromHeader = async (
+    authHeader: string | undefined,
+  ): Promise<{ userId: string } | null> => {
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return null;
     }
-    const token = authHeader.slice(7).trim();
-    const payload = verifyAccessToken(token);
-    if (payload) {
-      return { userId: payload.sub };
+    const bearerToken = authHeader.slice(7).trim();
+    const tokenPayload = await verifyActiveAccessToken(db, bearerToken);
+    if (tokenPayload) {
+      return { userId: tokenPayload.sub };
     }
     return null;
   };
 
+  // Confirms that any uploaded file keys referenced by a sync actually exist
+  // in object storage with the expected byte size before marking them saved.
+  const verifyUploadedBlobs = async (
+    userId: string,
+    blobKeys: string[],
+  ): Promise<{ ok: true; verifiedKeys: string[] } | { ok: false; blobKey: string }> => {
+    const uniqueFileKeys = Array.from(new Set(blobKeys));
+    if (uniqueFileKeys.length === 0) return { ok: true, verifiedKeys: [] };
+    const storedFileRecords = await db.getBlobsByKeys(userId, uniqueFileKeys);
+    const fileRecordByKey = new Map(storedFileRecords.map((record) => [record.blob_key, record]));
+
+    if (blobStorage && typeof blobStorage.headObject === 'function') {
+      const newlyVerifiedPendingKeys: string[] = [];
+      for (const fileKey of uniqueFileKeys) {
+        const fileRecord = fileRecordByKey.get(fileKey);
+        if (!fileRecord || fileRecord.status === 'deleted') {
+          return { ok: false, blobKey: fileKey };
+        }
+        const storageFileInfo = await blobStorage.headObject(fileKey);
+        if (!storageFileInfo || !storageFileInfo.exists) {
+          return { ok: false, blobKey: fileKey };
+        }
+        if (
+          storageFileInfo.contentLength !== undefined &&
+          storageFileInfo.contentLength !== fileRecord.byte_length
+        ) {
+          return { ok: false, blobKey: fileKey };
+        }
+        if (fileRecord.status === 'pending') {
+          newlyVerifiedPendingKeys.push(fileKey);
+        }
+      }
+      return { ok: true, verifiedKeys: newlyVerifiedPendingKeys };
+    }
+
+    // Storage backend without HEAD support (e.g. test doubles): trust DB ownership.
+    return {
+      ok: true,
+      verifiedKeys: storedFileRecords
+        .filter((record) => record.status === 'pending')
+        .map((record) => record.blob_key),
+    };
+  };
+
   // Sync Relay: Push encrypted deltas (authentication required)
-  app.post('/api/sync/push', async (request, reply) => {
-    const authHeader = request.headers.authorization;
-    const principal = getAuthenticatedPrincipal(authHeader);
-    if (!principal) {
-      return reply.status(401).send({ error: 'Authentication required' });
-    }
+  // Body limit accommodates the schema maximum (100 deltas * 512 KiB ciphertext).
+  app.post(
+    '/api/sync/push',
+    { bodyLimit: 56 * 1024 * 1024 },
+    async (request, reply) => {
+      const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
+      if (!authenticatedUser) {
+        return reply.status(401).send({ error: 'Authentication required' });
+      }
 
-    const parsed = SyncPushRequestSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.status(400).send({ error: parsed.error.message });
-    }
+      const parsed = SyncPushRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: parsed.error.message });
+      }
 
-    const { deltas } = parsed.data;
+      const { deltas } = parsed.data;
 
-    const result = await db.appendUserDeltas(principal.userId, deltas);
-    const userPrefix = `users/${principal.userId}/`;
-    const referencedBlobKeys = deltas
-      .flatMap((d) => d.blobKeys ?? [])
-      .filter((key) => key.startsWith(userPrefix));
-    if (referencedBlobKeys.length > 0) {
-      await db.commitBlobs(principal.userId, referencedBlobKeys);
-    }
+      const result = await db.appendUserDeltas(authenticatedUser.userId, deltas);
+      if (result.quotaExceeded) {
+        return reply.status(413).send({
+          error: 'Sync changelog quota exceeded',
+          quotaBytes: result.quotaBytes,
+          usedBytes: result.usedBytes,
+        });
+      }
+      const userPrefix = `users/${authenticatedUser.userId}/`;
+      const referencedBlobKeys = Array.from(
+        new Set(
+          deltas
+            .flatMap((d) => d.blobKeys ?? [])
+            .filter((key) => key.startsWith(userPrefix)),
+        ),
+      );
+      if (referencedBlobKeys.length > 0) {
+        const verified = await verifyUploadedBlobs(authenticatedUser.userId, referencedBlobKeys);
+        if (!verified.ok) {
+          return reply.status(400).send({
+            error: 'Referenced blob upload was not found or failed size verification.',
+          });
+        }
+        if (verified.verifiedKeys.length > 0) {
+          await db.commitBlobs(authenticatedUser.userId, verified.verifiedKeys);
+        }
+      }
 
-    if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' && result.latestSeq > 0) {
-      await cache.advanceSyncLatestSeq(principal.userId, result.latestSeq);
-    }
-    return result;
-  });
+      if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' && result.latestSeq > 0) {
+        await cache.advanceSyncLatestSeq(authenticatedUser.userId, result.latestSeq);
+      }
+      return result;
+    },
+  );
 
   // Sync Compaction Checkpoint (authentication required)
   app.post('/api/sync/checkpoint', async (request, reply) => {
-    const authHeader = request.headers.authorization;
-    const principal = getAuthenticatedPrincipal(authHeader);
-    if (!principal) {
+    const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
+    if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
 
@@ -208,13 +330,21 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     }
 
     const { snapshotKey, snapshotSeq } = parsed.data;
-    if (!snapshotKey.startsWith(`users/${principal.userId}/snapshots/`)) {
+    if (!snapshotKey.startsWith(`users/${authenticatedUser.userId}/snapshots/`)) {
       return reply.status(403).send({ error: 'Invalid snapshot key ownership' });
     }
 
-    await db.commitBlobs(principal.userId, [snapshotKey]);
+    const snapshotCheck = await verifyUploadedBlobs(authenticatedUser.userId, [snapshotKey]);
+    if (!snapshotCheck.ok) {
+      return reply.status(400).send({
+        error: 'Snapshot blob upload was not found or failed size verification.',
+      });
+    }
+    if (snapshotCheck.verifiedKeys.length > 0) {
+      await db.commitBlobs(authenticatedUser.userId, snapshotCheck.verifiedKeys);
+    }
     const checkpoint = await db.applySyncCheckpoint({
-      userId: principal.userId,
+      userId: authenticatedUser.userId,
       snapshotKey,
       snapshotSeq,
     });
@@ -230,9 +360,8 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
 
   // Presigned R2/S3 Upload & Download (authentication required)
   app.post('/api/blobs/presign-upload', async (request, reply) => {
-    const authHeader = request.headers.authorization;
-    const principal = getAuthenticatedPrincipal(authHeader);
-    if (!principal) {
+    const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
+    if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
     if (!blobStorage || !blobStorage.isConfigured) {
@@ -247,11 +376,11 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     const { kind, sha256, byteLength, seq } = parsed.data;
     const folder = kind === 'snapshot' ? 'snapshots' : 'blobs';
     const suffix = kind === 'snapshot' && seq !== undefined ? `${seq}-${crypto.randomUUID()}` : crypto.randomUUID();
-    const blobKey = `users/${principal.userId}/${folder}/${suffix}`;
+    const blobKey = `users/${authenticatedUser.userId}/${folder}/${suffix}`;
 
     const pending = await db.createPendingBlob({
       blobKey,
-      userId: principal.userId,
+      userId: authenticatedUser.userId,
       sha256: sha256.toLowerCase(),
       byteLength,
     });
@@ -282,9 +411,8 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   });
 
   app.post('/api/blobs/presign-download', async (request, reply) => {
-    const authHeader = request.headers.authorization;
-    const principal = getAuthenticatedPrincipal(authHeader);
-    if (!principal) {
+    const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
+    if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
     if (!blobStorage || !blobStorage.isConfigured) {
@@ -296,13 +424,13 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       return reply.status(400).send({ error: parsed.error.message });
     }
 
-    const userPrefix = `users/${principal.userId}/`;
+    const userPrefix = `users/${authenticatedUser.userId}/`;
     const uniqueKeys = Array.from(new Set(parsed.data.blobKeys));
     if (uniqueKeys.some((k) => !k.startsWith(userPrefix))) {
       return reply.status(403).send({ error: 'Forbidden blob key access' });
     }
 
-    const owned = await db.verifyOwnedBlobs(principal.userId, uniqueKeys);
+    const owned = await db.verifyOwnedBlobs(authenticatedUser.userId, uniqueKeys);
     if (owned.length !== uniqueKeys.length) {
       return reply.status(403).send({ error: 'One or more blobs are not owned by this user' });
     }
@@ -316,9 +444,8 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
 
   // Sync Relay: Pull encrypted deltas by cursor (authentication required)
   app.post('/api/sync/pull', async (request, reply) => {
-    const authHeader = request.headers.authorization;
-    const principal = getAuthenticatedPrincipal(authHeader);
-    if (!principal) {
+    const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
+    if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
 
@@ -330,28 +457,27 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     const { sinceCursor, limit } = parsed.data;
 
     if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true') {
-      const cachedSeq = await cache.getSyncLatestSeq(principal.userId);
+      const cachedSeq = await cache.getSyncLatestSeq(authenticatedUser.userId);
       if (cachedSeq !== null && sinceCursor >= cachedSeq) {
         return { deltas: [], nextCursor: sinceCursor, hasMore: false };
       }
     }
 
-    const result = await db.getUserDeltasSince(principal.userId, sinceCursor, limit);
+    const result = await db.getUserDeltasSince(authenticatedUser.userId, sinceCursor, limit);
     if (
       process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' &&
       !result.hasMore &&
       !result.resetRequired
     ) {
-      await cache.advanceSyncLatestSeq(principal.userId, result.nextCursor);
+      await cache.advanceSyncLatestSeq(authenticatedUser.userId, result.nextCursor);
     }
     return result;
   });
 
   // Device Registry (authentication required)
   app.post('/api/devices/register', async (request, reply) => {
-    const authHeader = request.headers.authorization;
-    const principal = getAuthenticatedPrincipal(authHeader);
-    if (!principal) {
+    const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
+    if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
 
@@ -362,7 +488,7 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
 
     await db.upsertDevice({
       id: parsed.data.id,
-      userId: principal.userId,
+      userId: authenticatedUser.userId,
       name: parsed.data.name,
       publicKeyHex: parsed.data.publicKey,
     });
@@ -370,13 +496,12 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   });
 
   app.get('/api/devices', async (request, reply) => {
-    const authHeader = request.headers.authorization;
-    const principal = getAuthenticatedPrincipal(authHeader);
-    if (!principal) {
+    const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
+    if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
 
-    const devices = await db.listDevicesForUser(principal.userId);
+    const devices = await db.listDevicesForUser(authenticatedUser.userId);
     return { devices };
   });
 

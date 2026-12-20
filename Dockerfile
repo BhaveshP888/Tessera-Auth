@@ -12,7 +12,7 @@ COPY server/ ./server/
 COPY apps/ ./apps/
 COPY extensions/ ./extensions/
 
-# Install dependencies and build all packages
+# Install dependencies and build all packages (including server/dist + SQL migrations)
 RUN bun install
 RUN bun run build
 
@@ -31,9 +31,9 @@ ENV NODE_ENV=production \
 # Install curl for healthcheck
 RUN apk add --no-cache curl
 
-# Create non-root system user and data directory
+# Create non-root system user
 RUN addgroup -S tessera && adduser -S tessera -G tessera && \
-    mkdir -p /app/data /app/web-dist && \
+    mkdir -p /app/web-dist && \
     chown -R tessera:tessera /app
 
 # Copy complete built workspace and static web distribution from builder
@@ -44,9 +44,8 @@ USER tessera
 
 EXPOSE 8787
 
-VOLUME ["/app/data"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -f http://localhost:8787/readyz || exit 1
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD curl -f http://localhost:8787/api/health || exit 1
-
-CMD ["bun", "server/src/index.ts"]
+# Apply pending Postgres migrations, then start the relay server.
+CMD ["sh", "-c", "bun server/src/db/migrate.ts && bun server/src/index.ts"]

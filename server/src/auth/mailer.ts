@@ -151,7 +151,17 @@ export const sendVerificationEmail = async (options: SendOtpOptions): Promise<Se
     }
   }
 
-  // 3. Developer / Console Fallback
+  // 3. Developer / Console Fallback (development and test only)
+  if (!isDevOrTest) {
+    console.error(
+      '[Tessera Mailer] No email provider configured (RESEND_API_KEY or SMTP_HOST). Refusing to log verification codes in production.',
+    );
+    return {
+      success: false,
+      error: 'Email delivery is not configured on this server.',
+    };
+  }
+
   const boxWidth = 62;
   const line = '─'.repeat(boxWidth);
   const purposeLabel = purpose === 'registration' ? 'Account Registration' : 'Email Verification';
@@ -161,12 +171,12 @@ export const sendVerificationEmail = async (options: SendOtpOptions): Promise<Se
 │ [Tessera Mailer] ${purposeLabel.padEnd(boxWidth - 19)} │
 │ To:      ${to.padEnd(boxWidth - 11)} │
 │ Code:    ${code.padEnd(boxWidth - 11)} │
-│ Expires: Within ${expiresInMinutes} minutes${' '.repeat(boxWidth - 26)} │
+│ Expires: Within ${expiresInMinutes} minutes${' '.repeat(Math.max(0, boxWidth - 26))} │
 └${line}┘
 `);
 
   return {
     success: true,
-    ...(isDevOrTest ? { devOtp: code } : {}),
+    devOtp: code,
   };
 };

@@ -14,5 +14,10 @@ export function createDatabase(): ITesseraDatabase {
   ) {
     return new PostgresDatabase(databaseUrl);
   }
+  if (process.env['NODE_ENV'] === 'production') {
+    throw new Error(
+      'DATABASE_URL (postgres:// or postgresql://) is required in production. Refusing to fall back to local SQLite.',
+    );
+  }
   return new TesseraDatabase();
 }

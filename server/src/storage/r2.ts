@@ -20,6 +20,7 @@ export interface IBlobStorage {
     requiredHeaders: Record<string, string>;
   };
   presignGet(options: PresignGetOptions): string;
+  headObject?(key: string): Promise<{ exists: boolean; contentLength?: number } | null>;
   deleteObject(key: string): Promise<boolean>;
 }
 
@@ -69,7 +70,7 @@ export class R2BlobStorage implements IBlobStorage {
   }
 
   private signUrl(params: {
-    method: 'PUT' | 'GET' | 'DELETE';
+    method: 'PUT' | 'GET' | 'HEAD' | 'DELETE';
     key: string;
     expiresSeconds: number;
     extraSignedHeaders?: Record<string, string>;
@@ -161,6 +162,39 @@ export class R2BlobStorage implements IBlobStorage {
       key: options.key,
       expiresSeconds: options.expiresSeconds ?? 900,
     });
+  }
+
+  /**
+   * Checks whether a file exists in Cloudflare R2 and reads its byte size
+   * without downloading the full file contents.
+   */
+  public async headObject(key: string): Promise<{ exists: boolean; contentLength?: number } | null> {
+    const signedHeadUrl = this.signUrl({
+      method: 'HEAD',
+      key,
+      expiresSeconds: 60,
+    });
+    try {
+      const response = await fetch(signedHeadUrl, {
+        method: 'HEAD',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (response.status === 404) {
+        return { exists: false };
+      }
+      if (!response.ok) {
+        return null;
+      }
+      const rawContentLength = response.headers.get('content-length');
+      const parsedContentLength =
+        rawContentLength !== null ? Number.parseInt(rawContentLength, 10) : Number.NaN;
+      return {
+        exists: true,
+        ...(Number.isFinite(parsedContentLength) ? { contentLength: parsedContentLength } : {}),
+      };
+    } catch {
+      return null;
+    }
   }
 
   public async deleteObject(key: string): Promise<boolean> {

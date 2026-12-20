@@ -37,6 +37,7 @@ function mapUserRow(row: Record<string, unknown>): DbUser {
       row['storage_quota_bytes'] !== undefined ? Number(row['storage_quota_bytes']) : undefined,
     storage_used_bytes:
       row['storage_used_bytes'] !== undefined ? Number(row['storage_used_bytes']) : undefined,
+    token_version: row['token_version'] !== undefined ? Number(row['token_version']) : 0,
     created_at: toIsoString(row['created_at']),
     updated_at: toIsoString(row['updated_at']),
   };
@@ -51,12 +52,52 @@ function mapSessionRow(row: Record<string, unknown>): DbSession {
     previous_token_hash:
       row['previous_token_hash'] != null ? String(row['previous_token_hash']) : null,
     rotated_at: row['rotated_at'] != null ? toIsoString(row['rotated_at']) : null,
+    grace_refresh_token:
+      row['grace_refresh_token'] != null ? String(row['grace_refresh_token']) : null,
+    grace_expires_at:
+      row['grace_expires_at'] != null ? toIsoString(row['grace_expires_at']) : null,
     expires_at: toIsoString(row['expires_at']),
     revoked_at: row['revoked_at'] != null ? toIsoString(row['revoked_at']) : null,
     created_at: toIsoString(row['created_at']),
   };
 }
 
+/**
+ * Adjusts the PostgreSQL connection string so SSL certificates are strictly
+ * checked in production (preventing fake-server attacks). Local non-SSL
+ * connections can still opt out by including `sslmode=disable`.
+ */
+function normalizePgConnection(url: string): {
+  connectionString: string;
+  ssl: false | { rejectUnauthorized: true };
+} {
+  if (/[?&]sslmode=disable(?:&|$)/i.test(url)) {
+    return { connectionString: url, ssl: false };
+  }
+  const urlWithStrictSsl = url.replace(
+    /([?&]sslmode=)(?:prefer|require|verify-ca)(?=&|$)/i,
+    '$1verify-full',
+  );
+  return { connectionString: urlWithStrictSsl, ssl: { rejectUnauthorized: true } };
+}
+
+function mapBlobRow(row: Record<string, unknown>): DbUserBlob {
+  return {
+    blob_key: String(row['blob_key']),
+    user_id: row['user_id'] != null ? String(row['user_id']) : '',
+    sha256: String(row['sha256']),
+    byte_length: Number(row['byte_length']),
+    status: String(row['status']) as DbUserBlob['status'],
+    created_at: toIsoString(row['created_at']),
+    deleted_at: row['deleted_at'] != null ? toIsoString(row['deleted_at']) : null,
+  };
+}
+
+/**
+ * PostgreSQL database wrapper used in production (for example, on Neon).
+ * Uses a small connection pool so multiple requests share open connections
+ * instead of opening a brand-new network connection on every query.
+ */
 export class PostgresDatabase implements ITesseraDatabase {
   private readonly pool: Pool;
 
@@ -66,12 +107,13 @@ export class PostgresDatabase implements ITesseraDatabase {
       throw new Error('DATABASE_URL is required for PostgresDatabase.');
     }
 
+    const pgConn = normalizePgConnection(url);
     this.pool = new Pool({
-      connectionString: url,
+      connectionString: pgConn.connectionString,
       max: Number(process.env['PG_POOL_MAX'] || 5),
       idleTimeoutMillis: 20_000,
       connectionTimeoutMillis: 10_000,
-      ssl: url.includes('sslmode=disable') ? false : { rejectUnauthorized: false },
+      ssl: pgConn.ssl,
     });
 
     this.pool.on('error', (err) => {
@@ -88,6 +130,18 @@ export class PostgresDatabase implements ITesseraDatabase {
     try {
       await this.pool.query('SELECT 1');
       return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async isSchemaReady(): Promise<boolean> {
+    try {
+      const res = await this.pool.query(
+        `SELECT version FROM schema_migrations WHERE version = ANY($1::text[])`,
+        [['001_init.sql', '002_blobs.sql', '003_hardening.sql', '004_blob_deletion.sql']],
+      );
+      return res.rows.length >= 4;
     } catch {
       return false;
     }
@@ -147,52 +201,63 @@ export class PostgresDatabase implements ITesseraDatabase {
       backup_codes?: string | null;
     },
   ): Promise<void> {
-    const existing = await this.getUserById(id);
-    if (!existing) return;
-
-    const merged = {
-      auth_key_hash: updates.auth_key_hash ?? existing.auth_key_hash,
-      auth_key_salt: updates.auth_key_salt ?? existing.auth_key_salt,
-      wrapped_master_key: updates.wrapped_master_key ?? existing.wrapped_master_key,
-      wrapped_master_key_nonce:
-        updates.wrapped_master_key_nonce ?? existing.wrapped_master_key_nonce,
-      totp_secret: updates.totp_secret !== undefined ? updates.totp_secret : existing.totp_secret,
-      totp_enabled:
-        updates.totp_enabled !== undefined
-          ? Boolean(updates.totp_enabled)
-          : Boolean(existing.totp_enabled),
-      backup_codes:
-        updates.backup_codes !== undefined ? updates.backup_codes : existing.backup_codes,
-    };
+    const hasTotpSecret = updates.totp_secret !== undefined;
+    const hasBackupCodes = updates.backup_codes !== undefined;
 
     await this.pool.query(
       `
         UPDATE users SET
-          auth_key_hash = $1,
-          auth_key_salt = $2,
-          wrapped_master_key = $3,
-          wrapped_master_key_nonce = $4,
-          totp_secret = $5,
-          totp_enabled = $6,
-          backup_codes = $7,
+          auth_key_hash = COALESCE($1, auth_key_hash),
+          auth_key_salt = COALESCE($2, auth_key_salt),
+          wrapped_master_key = COALESCE($3, wrapped_master_key),
+          wrapped_master_key_nonce = COALESCE($4, wrapped_master_key_nonce),
+          totp_secret = CASE WHEN $5::boolean THEN $6 ELSE totp_secret END,
+          totp_enabled = COALESCE($7, totp_enabled),
+          backup_codes = CASE WHEN $8::boolean THEN $9 ELSE backup_codes END,
           updated_at = NOW()
-        WHERE id = $8
+        WHERE id = $10
       `,
       [
-        merged.auth_key_hash,
-        merged.auth_key_salt,
-        merged.wrapped_master_key,
-        merged.wrapped_master_key_nonce,
-        merged.totp_secret,
-        merged.totp_enabled,
-        merged.backup_codes,
+        updates.auth_key_hash ?? null,
+        updates.auth_key_salt ?? null,
+        updates.wrapped_master_key ?? null,
+        updates.wrapped_master_key_nonce ?? null,
+        hasTotpSecret,
+        updates.totp_secret ?? null,
+        updates.totp_enabled !== undefined ? Boolean(updates.totp_enabled) : null,
+        hasBackupCodes,
+        updates.backup_codes ?? null,
         id,
       ],
     );
   }
 
   public async deleteUser(id: string): Promise<void> {
-    await this.pool.query(`DELETE FROM users WHERE id = $1`, [id]);
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Soft-delete blob rows and detach them from the user so R2 GC can remove
+      // orphaned objects after the user row is gone.
+      await client.query(
+        `UPDATE user_blobs SET status = 'deleted', deleted_at = NOW(), user_id = NULL WHERE user_id = $1`,
+        [id],
+      );
+      await client.query(`DELETE FROM users WHERE id = $1`, [id]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async incrementTokenVersion(id: string): Promise<number> {
+    const res = await this.pool.query(
+      `UPDATE users SET token_version = token_version + 1, updated_at = NOW() WHERE id = $1 RETURNING token_version`,
+      [id],
+    );
+    return res.rows[0] ? Number(res.rows[0]['token_version']) : 0;
   }
 
   // --- Sessions ---
@@ -260,9 +325,11 @@ export class PostgresDatabase implements ITesseraDatabase {
     presentedTokenHash: string;
     newRefreshTokenHash: string;
     newExpiresAt: string;
+    graceRefreshTokenEnc?: string | null;
     graceWindowMs?: number;
   }): Promise<RotateSessionResult> {
     const graceWindowMs = params.graceWindowMs ?? DEFAULT_GRACE_WINDOW_MS;
+    const graceExpiresAt = new Date(Date.now() + Math.max(0, graceWindowMs)).toISOString();
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -287,14 +354,30 @@ export class PostgresDatabase implements ITesseraDatabase {
 
         await client.query(
           `
+            INSERT INTO session_token_history (token_hash, session_id, user_id)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (token_hash) DO NOTHING
+          `,
+          [params.presentedTokenHash, session.id, session.user_id],
+        );
+        await client.query(
+          `
             UPDATE sessions
             SET previous_token_hash = refresh_token_hash,
                 refresh_token_hash = $1,
                 rotated_at = NOW(),
-                expires_at = $2
-            WHERE id = $3
+                expires_at = $2,
+                grace_refresh_token = $3,
+                grace_expires_at = $4
+            WHERE id = $5
           `,
-          [params.newRefreshTokenHash, params.newExpiresAt, session.id],
+          [
+            params.newRefreshTokenHash,
+            params.newExpiresAt,
+            params.graceRefreshTokenEnc ?? null,
+            graceExpiresAt,
+            session.id,
+          ],
         );
         await client.query('COMMIT');
         return {
@@ -310,41 +393,49 @@ export class PostgresDatabase implements ITesseraDatabase {
         `SELECT * FROM sessions WHERE previous_token_hash = $1 FOR UPDATE`,
         [params.presentedTokenHash],
       );
-      if (!prevRes.rows[0]) {
-        await client.query('COMMIT');
-        return { status: 'invalid' };
-      }
+      if (prevRes.rows[0]) {
+        const prevSession = mapSessionRow(prevRes.rows[0]);
+        const rotatedAtMs = prevSession.rotated_at ? new Date(prevSession.rotated_at).getTime() : 0;
+        const withinGrace = rotatedAtMs > 0 && Date.now() - rotatedAtMs <= graceWindowMs;
 
-      const prevSession = mapSessionRow(prevRes.rows[0]);
-      const rotatedAtMs = prevSession.rotated_at ? new Date(prevSession.rotated_at).getTime() : 0;
-      const withinGrace = rotatedAtMs > 0 && Date.now() - rotatedAtMs <= graceWindowMs;
+        if (withinGrace && !prevSession.revoked_at) {
+          await client.query('COMMIT');
+          return {
+            status: 'grace',
+            userId: prevSession.user_id,
+            deviceId: prevSession.device_id,
+            ...(prevSession.grace_refresh_token
+              ? { graceRefreshTokenEnc: prevSession.grace_refresh_token }
+              : {}),
+          };
+        }
 
-      if (withinGrace && !prevSession.revoked_at) {
+        // Replay outside grace window -> revoke entire session family for this user
         await client.query(
-          `
-            UPDATE sessions
-            SET refresh_token_hash = $1,
-                expires_at = $2
-            WHERE id = $3
-          `,
-          [params.newRefreshTokenHash, params.newExpiresAt, prevSession.id],
+          `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+          [prevSession.user_id],
         );
         await client.query('COMMIT');
-        return {
-          status: 'rotated',
-          userId: prevSession.user_id,
-          deviceId: prevSession.device_id,
-          withinGraceWindow: true,
-        };
+        return { status: 'reused', userId: prevSession.user_id };
       }
 
-      // Replay outside grace window -> revoke entire session family for this user
-      await client.query(
-        `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
-        [prevSession.user_id],
+      // 3. Older historical token replay -> revoke entire session family for this user
+      const historyRes = await client.query(
+        `SELECT user_id FROM session_token_history WHERE token_hash = $1`,
+        [params.presentedTokenHash],
       );
+      if (historyRes.rows[0]) {
+        const userId = String(historyRes.rows[0]['user_id']);
+        await client.query(
+          `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+          [userId],
+        );
+        await client.query('COMMIT');
+        return { status: 'reused', userId };
+      }
+
       await client.query('COMMIT');
-      return { status: 'reused', userId: prevSession.user_id };
+      return { status: 'invalid' };
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;
@@ -372,6 +463,14 @@ export class PostgresDatabase implements ITesseraDatabase {
   }
 
   public async pruneExpiredSessions(): Promise<number> {
+    await this.pool.query(
+      `UPDATE sessions
+       SET grace_refresh_token = NULL, grace_expires_at = NULL
+       WHERE grace_expires_at IS NOT NULL AND grace_expires_at < NOW() - INTERVAL '1 day'`,
+    );
+    await this.pool.query(
+      `DELETE FROM session_token_history WHERE rotated_at < NOW() - INTERVAL '30 days'`,
+    );
     const res = await this.pool.query(
       `DELETE FROM sessions WHERE expires_at < NOW() - INTERVAL '1 day' OR revoked_at < NOW() - INTERVAL '1 day'`,
     );
@@ -508,6 +607,30 @@ export class PostgresDatabase implements ITesseraDatabase {
         byteLengths.push(buf.byteLength);
       }
 
+      // Enforce a per-user changelog storage quota to prevent unbounded growth
+      const quotaBytes = Number(process.env['SYNC_CHANGELOG_QUOTA_BYTES'] || 50 * 1024 * 1024);
+      const usageRes = await client.query(
+        `SELECT COALESCE(SUM(byte_length), 0)::bigint AS used FROM sync_changelog WHERE user_id = $1`,
+        [userId],
+      );
+      const usedBytes = Number(usageRes.rows[0]?.['used'] ?? 0);
+      const incomingBytes = byteLengths.reduce((sum, n) => sum + n, 0);
+      if (usedBytes + incomingBytes > quotaBytes) {
+        await client.query('ROLLBACK');
+        return {
+          startSeq: null,
+          endSeq: null,
+          latestSeq: currentLatestSeq,
+          accepted: 0,
+          duplicates,
+          nextCursor: currentLatestSeq,
+          count: 0,
+          quotaExceeded: true,
+          quotaBytes,
+          usedBytes,
+        };
+      }
+
       await client.query(
         `
           INSERT INTO sync_changelog (user_id, seq, delta_id, device_id, payload, byte_length)
@@ -610,22 +733,30 @@ export class PostgresDatabase implements ITesseraDatabase {
     try {
       await client.query('BEGIN');
       const stateRes = await client.query(
-        `SELECT latest_seq FROM user_sync_state WHERE user_id = $1 FOR UPDATE`,
+        `SELECT latest_seq, min_retained_seq, snapshot_seq FROM user_sync_state WHERE user_id = $1 FOR UPDATE`,
         [params.userId],
       );
       const latestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
+      const currentSnapshotSeq = Number(stateRes.rows[0]?.['snapshot_seq'] ?? 0);
       if (params.snapshotSeq > latestSeq) {
         await client.query('ROLLBACK');
         return { ok: false, error: 'snapshotSeq exceeds latest_seq' };
       }
+      if (params.snapshotSeq < currentSnapshotSeq) {
+        await client.query('ROLLBACK');
+        return { ok: false, error: 'snapshotSeq is older than the current checkpoint' };
+      }
 
-      const minRetainedSeq = Math.max(0, params.snapshotSeq - keepTail);
+      const minRetainedSeq = Math.max(
+        Number(stateRes.rows[0]?.['min_retained_seq'] ?? 0),
+        Math.max(0, params.snapshotSeq - keepTail),
+      );
       await client.query(
         `
           UPDATE user_sync_state
           SET snapshot_key = $2,
               snapshot_seq = $3,
-              min_retained_seq = GREATEST(min_retained_seq, $4),
+              min_retained_seq = $4,
               updated_at = NOW()
           WHERE user_id = $1
         `,
@@ -754,6 +885,16 @@ export class PostgresDatabase implements ITesseraDatabase {
     return res.rows.map((r) => String(r['blob_key']));
   }
 
+  public async getBlobsByKeys(userId: string, blobKeys: string[]): Promise<DbUserBlob[]> {
+    if (blobKeys.length === 0) return [];
+    const uniqueKeys = Array.from(new Set(blobKeys));
+    const res = await this.pool.query(
+      `SELECT * FROM user_blobs WHERE user_id = $1 AND blob_key = ANY($2::text[])`,
+      [userId, uniqueKeys],
+    );
+    return res.rows.map(mapBlobRow);
+  }
+
   public async markBlobsDeleted(userId: string, blobKeys: string[]): Promise<number> {
     if (blobKeys.length === 0) return 0;
     const uniqueKeys = Array.from(new Set(blobKeys));
@@ -783,15 +924,7 @@ export class PostgresDatabase implements ITesseraDatabase {
       `,
       [pendingCutoffIso, deletedCutoffIso, limit],
     );
-    return res.rows.map((r) => ({
-      blob_key: String(r['blob_key']),
-      user_id: String(r['user_id']),
-      sha256: String(r['sha256']),
-      byte_length: Number(r['byte_length']),
-      status: String(r['status']) as DbUserBlob['status'],
-      created_at: toIsoString(r['created_at']),
-      deleted_at: r['deleted_at'] != null ? toIsoString(r['deleted_at']) : null,
-    }));
+    return res.rows.map(mapBlobRow);
   }
 
   public async finalizeBlobGc(blobKeys: string[]): Promise<number> {
@@ -810,7 +943,8 @@ export class PostgresDatabase implements ITesseraDatabase {
       const decrements = new Map<string, number>();
       for (const row of deleted.rows) {
         if (row['status'] === 'committed' || row['status'] === 'deleted') {
-          const uid = String(row['user_id']);
+          const uid = row['user_id'] != null ? String(row['user_id']) : '';
+          if (!uid) continue;
           decrements.set(uid, (decrements.get(uid) ?? 0) + Number(row['byte_length'] ?? 0));
         }
       }
@@ -882,7 +1016,7 @@ export class PostgresDatabase implements ITesseraDatabase {
 
   public async wipeAllData(): Promise<void> {
     await this.pool.query(
-      `TRUNCATE TABLE email_verifications, sync_changelog, user_sync_state, devices, sessions, users CASCADE`,
+      `TRUNCATE TABLE email_verifications, user_blobs, sync_changelog, user_sync_state, devices, session_token_history, sessions, users CASCADE`,
     );
   }
 

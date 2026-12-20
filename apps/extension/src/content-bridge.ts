@@ -6,10 +6,33 @@
 
 const BRIDGE_CHANNEL = 'tessera-bridge' as const;
 
-const ALLOWED_HTTPS_ORIGINS = new Set<string>([
+const DEFAULT_ALLOWED_HTTPS_ORIGINS = [
   'https://tesserabm.vercel.app',
   'https://tessera-auth.vercel.app',
-]);
+];
+
+function resolveAllowedHttpsOrigins(): Set<string> {
+  const raw = (
+    import.meta as { env?: Record<string, string | undefined> }
+  ).env?.['VITE_ALLOWED_BRIDGE_ORIGINS'];
+  if (!raw || !raw.trim()) return new Set(DEFAULT_ALLOWED_HTTPS_ORIGINS);
+  const parsed: string[] = [];
+  for (const entry of raw.split(',')) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    try {
+      const url = new URL(trimmed);
+      if (url.protocol === 'https:' && url.origin === trimmed) {
+        parsed.push(url.origin);
+      }
+    } catch {
+      // Ignore malformed origins
+    }
+  }
+  return new Set(parsed.length > 0 ? parsed : DEFAULT_ALLOWED_HTTPS_ORIGINS);
+}
+
+const ALLOWED_HTTPS_ORIGINS = resolveAllowedHttpsOrigins();
 
 const ALLOWED_LOCAL_HTTP_HOSTNAMES = new Set<string>(['localhost', '127.0.0.1']);
 const CONTROL_OR_SPACE_REGEX = /[\u0000-\u0020\u007f]/;
