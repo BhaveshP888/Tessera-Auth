@@ -127,7 +127,8 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
           return cb(null, false);
         },
         methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'X-Client-Version'],
+        exposedHeaders: ['Retry-After'],
         credentials: true,
       };
     },

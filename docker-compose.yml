@@ -30,7 +30,6 @@ services:
       - NODE_ENV=production
       - PORT=8787
       - HOST=0.0.0.0
-      - WEB_DIST_PATH=/app/web-dist
       - DATABASE_URL=postgres://${POSTGRES_USER:-tessera}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tessera}?sslmode=disable
       - DATABASE_URL_UNPOOLED=postgres://${POSTGRES_USER:-tessera}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tessera}?sslmode=disable
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required}

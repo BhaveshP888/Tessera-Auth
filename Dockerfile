@@ -12,12 +12,12 @@ COPY server/ ./server/
 COPY apps/ ./apps/
 COPY extensions/ ./extensions/
 
-# Install dependencies and build all packages (including server/dist + SQL migrations)
+# Install dependencies and build only the API server + its workspace deps
 RUN bun install
-RUN bun run build
+RUN bunx turbo run build --filter=@tessera/server
 
 # ===================================================
-# Stage 2: Production Runner
+# Stage 2: Production Runner (API-only)
 # ===================================================
 FROM oven/bun:1.2-alpine AS runner
 
@@ -25,20 +25,20 @@ WORKDIR /app
 
 ENV NODE_ENV=production \
     PORT=8787 \
-    HOST=0.0.0.0 \
-    WEB_DIST_PATH=/app/web-dist
+    HOST=0.0.0.0
 
 # Install curl for healthcheck
 RUN apk add --no-cache curl
 
 # Create non-root system user
 RUN addgroup -S tessera && adduser -S tessera -G tessera && \
-    mkdir -p /app/web-dist && \
     chown -R tessera:tessera /app
 
-# Copy complete built workspace and static web distribution from builder
-COPY --from=builder --chown=tessera:tessera /app ./
-COPY --from=builder --chown=tessera:tessera /app/apps/web/dist ./web-dist
+# Copy only the backend runtime artifacts (frontend is served via Cloudflare Pages)
+COPY --from=builder --chown=tessera:tessera /app/package.json ./
+COPY --from=builder --chown=tessera:tessera /app/node_modules ./node_modules
+COPY --from=builder --chown=tessera:tessera /app/packages ./packages
+COPY --from=builder --chown=tessera:tessera /app/server ./server
 
 USER tessera
 
