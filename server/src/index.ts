@@ -16,9 +16,9 @@ function validateProductionConfig(): void {
   getJwtSecret();
   hashAuthKey('startup-validation');
   encryptDatabaseSecret('startup-validation');
-  if (!process.env['RESEND_API_KEY'] && !process.env['SMTP_HOST']) {
+  if (!process.env['BREVO_API_KEY'] && !process.env['RESEND_API_KEY'] && !process.env['SMTP_HOST']) {
     console.warn(
-      '[Tessera] No email provider configured (RESEND_API_KEY/SMTP_HOST); OTP delivery will fail in production.',
+      '[Tessera] No email provider configured (BREVO_API_KEY/RESEND_API_KEY/SMTP_HOST); OTP delivery will fail in production.',
     );
   }
   if (!process.env['UPSTASH_REDIS_REST_URL'] || !process.env['UPSTASH_REDIS_REST_TOKEN']) {

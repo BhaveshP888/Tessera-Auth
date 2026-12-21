@@ -86,6 +86,16 @@ function buildHtmlTemplate(code: string, expiresInMinutes: number, purpose: stri
   `.trim();
 }
 
+function parseSender(fromAddress: string): { name?: string; email: string } {
+  const match = fromAddress.match(/^(.*?)\s*<([^>]+)>$/);
+  if (match && match[2]) {
+    const name = match[1]?.trim().replace(/^["']|["']$/g, '');
+    const email = match[2].trim();
+    return name ? { name, email } : { email };
+  }
+  return { email: fromAddress.trim() };
+}
+
 export const sendVerificationEmail = async (options: SendOtpOptions): Promise<SendOtpResult> => {
   const { to, code, expiresInMinutes, purpose = 'registration' } = options;
   const isDevOrTest = process.env['NODE_ENV'] !== 'production';
@@ -95,7 +105,42 @@ export const sendVerificationEmail = async (options: SendOtpOptions): Promise<Se
   const textBody = `Your Tessera verification code is: ${code}\n\nThis code expires in ${expiresInMinutes} minutes.\nIf you did not request this, please ignore this email.`;
   const htmlBody = buildHtmlTemplate(code, expiresInMinutes, purpose);
 
-  // 1. Resend API support (Direct HTTP without SMTP socket)
+  // 1. Brevo HTTP API support (works over HTTPS port 443; allows single-sender verification without a custom domain)
+  const brevoApiKey = process.env['BREVO_API_KEY'];
+  if (brevoApiKey) {
+    try {
+      const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': brevoApiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: parseSender(fromAddress),
+          to: [{ email: to }],
+          subject,
+          textContent: textBody,
+          htmlContent: htmlBody,
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error('[Tessera Mailer] Brevo API error:', errorText);
+        return { success: false, error: 'Failed to deliver verification email via Brevo' };
+      }
+
+      console.info(`[Tessera Mailer] Dispatched email to ${to} via Brevo API`);
+      return { success: true };
+    } catch (err: unknown) {
+      console.error('[Tessera Mailer] Failed to dispatch via Brevo:', err);
+      return { success: false, error: 'Failed to deliver verification email' };
+    }
+  }
+
+  // 2. Resend API support (Direct HTTP without SMTP socket)
   const resendApiKey = process.env['RESEND_API_KEY'];
   if (resendApiKey) {
     try {
@@ -129,7 +174,7 @@ export const sendVerificationEmail = async (options: SendOtpOptions): Promise<Se
     }
   }
 
-  // 2. Standard SMTP Transport (Nodemailer)
+  // 3. Standard SMTP Transport (Nodemailer)
   const transporter = getTransporter();
   if (transporter) {
     try {
@@ -151,10 +196,10 @@ export const sendVerificationEmail = async (options: SendOtpOptions): Promise<Se
     }
   }
 
-  // 3. Developer / Console Fallback (development and test only)
+  // 4. Developer / Console Fallback (development and test only)
   if (!isDevOrTest) {
     console.error(
-      '[Tessera Mailer] No email provider configured (RESEND_API_KEY or SMTP_HOST). Refusing to log verification codes in production.',
+      '[Tessera Mailer] No email provider configured (BREVO_API_KEY, RESEND_API_KEY, or SMTP_HOST). Refusing to log verification codes in production.',
     );
     return {
       success: false,
