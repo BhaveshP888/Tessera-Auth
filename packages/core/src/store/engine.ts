@@ -2955,7 +2955,9 @@ export class LocalStoreEngine {
         throw new Error('Invalid backup payload format');
       }
 
-      if (payload.masterKey) {
+      // Preserve the active cloud account's master key when signed in so restored items
+      // stay readable across all devices logged into the same account.
+      if (payload.masterKey && !this.authToken) {
         this.setMasterKey(payload.masterKey);
       }
 
@@ -2965,7 +2967,8 @@ export class LocalStoreEngine {
       const incomingTombstones =
         payload.tombstones && typeof payload.tombstones === 'object' ? payload.tombstones : {};
 
-      // Merge collections
+      // Merge collections and queue sync deltas
+      const touchedCollectionIds = new Set<string>();
       for (const col of incomingCollections) {
         const existingIdx = this.collections.findIndex((c) => c.id === col.id);
         if (existingIdx >= 0) {
@@ -2973,6 +2976,7 @@ export class LocalStoreEngine {
         } else {
           this.collections.push(col);
         }
+        touchedCollectionIds.add(col.id);
       }
 
       // Merge tags
@@ -2986,7 +2990,8 @@ export class LocalStoreEngine {
       const mergedTombstones = { ...this.mutationLog.getTombstones(), ...incomingTombstones };
       this.mutationLog.setTombstones(mergedTombstones);
 
-      // Merge bookmarks
+      // Merge bookmarks and queue sync deltas
+      const touchedBookmarkIds = new Set<string>();
       for (const b of incomingBookmarks) {
         if (this.mutationLog.isDeleted(b.id, b.updatedAt)) continue;
 
@@ -2996,7 +3001,35 @@ export class LocalStoreEngine {
         } else {
           this.bookmarks.push(b);
         }
+        touchedBookmarkIds.add(b.id);
       }
+
+      for (const col of this.collections) {
+        if (!touchedCollectionIds.has(col.id)) continue;
+        const delta = this.mutationLog.recordCollectionMutation({
+          collection: col,
+          masterKey: this.masterKey,
+          deviceId: this.deviceId,
+        });
+        this.pendingDeltas.push(delta);
+      }
+
+      this.bookmarks = this.bookmarks.map((b) => {
+        if (!touchedBookmarkIds.has(b.id) || b.deletedAt || this.mutationLog.isDeleted(b.id)) {
+          return b;
+        }
+        if (b.isVault && !this.vaultSession.isUnlocked()) {
+          return b;
+        }
+        const key = b.isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
+        const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
+          bookmark: b,
+          key,
+          deviceId: this.deviceId,
+        });
+        this.pendingDeltas.push(delta);
+        return updatedBookmark;
+      });
 
       // Restore vault configuration if present in payload
       if (payload.vaultConfig && typeof payload.vaultConfig === 'object') {
@@ -3011,6 +3044,7 @@ export class LocalStoreEngine {
       this.persist('collections', this.collections);
       this.persist('tags', this.tags);
       this.persist('deletedTombstones', this.mutationLog.getTombstones());
+      this.persist('pendingDeltas', this.pendingDeltas);
 
       this.notify();
       return { success: true, restoredCount: incomingBookmarks.length };

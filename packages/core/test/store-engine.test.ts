@@ -143,6 +143,23 @@ describe('LocalStoreEngine Deep Module', () => {
     expect(engine2.getMasterKeyBase64()).toBe(engine1.getMasterKeyBase64());
   });
 
+  it('preserves active account master key and queues sync deltas when restoring while signed in', async () => {
+    const engine1 = new LocalStoreEngine({ storage: new MemoryStorageAdapter() });
+    engine1.addCollection('Docs', '#3b82f6');
+    engine1.addBookmark({ url: 'https://example.org', title: 'Example Org' });
+    const backup = engine1.exportBackup();
+
+    const engine2 = new LocalStoreEngine({ storage: new MemoryStorageAdapter() });
+    const accountMasterKey = engine2.getMasterKeyBase64();
+    engine2.setAuthToken('test-token');
+
+    const res = engine2.restoreBackup(backup);
+    expect(res.success).toBe(true);
+    expect(engine2.getMasterKeyBase64()).toBe(accountMasterKey);
+    expect(engine2.getMasterKeyBase64()).not.toBe(engine1.getMasterKeyBase64());
+    expect(engine2.getPendingDeltasCount()).toBe(2);
+  });
+
   it('deletes collections and tags safely unlinking bookmarks', () => {
     const storage = new MemoryStorageAdapter();
     const engine = new LocalStoreEngine({ storage });

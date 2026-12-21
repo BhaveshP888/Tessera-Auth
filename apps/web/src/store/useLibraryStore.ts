@@ -636,6 +636,9 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     if (res.success) {
       set({ vaultConfig: engine.getVaultConfig() });
       get().logAudit('master_key_imported', 'success', { backupRestored: true, count: res.restoredCount });
+      if (engine.getAuthToken()) {
+        await engine.sync();
+      }
     }
     return res;
   },
