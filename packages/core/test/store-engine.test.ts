@@ -160,6 +160,23 @@ describe('LocalStoreEngine Deep Module', () => {
     expect(engine2.getPendingDeltasCount()).toBe(2);
   });
 
+  it('restores active bookmarks from an explicit backup even after local deletion tombstones', () => {
+    const engine = new LocalStoreEngine({ storage: new MemoryStorageAdapter() });
+    const bookmark = engine.addBookmark({ url: 'https://tesserabm.pages.dev', title: 'Tessera' });
+    const backup = engine.exportBackup();
+
+    engine.deleteBookmark(bookmark.id);
+    engine.emptyTrash();
+    expect(engine.getBookmarks().length).toBe(0);
+
+    const res = engine.restoreBackup(backup);
+    expect(res.success).toBe(true);
+    expect(res.restoredCount).toBe(1);
+    expect(engine.getBookmarks().length).toBe(1);
+    expect(engine.getBookmarks()[0]!.id).toBe(bookmark.id);
+    expect(engine.getPendingDeltasCount()).toBeGreaterThanOrEqual(1);
+  });
+
   it('deletes collections and tags safely unlinking bookmarks', () => {
     const storage = new MemoryStorageAdapter();
     const engine = new LocalStoreEngine({ storage });

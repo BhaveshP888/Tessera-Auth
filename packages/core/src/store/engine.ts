@@ -2986,23 +2986,35 @@ export class LocalStoreEngine {
         }
       }
 
-      // Merge tombstones
-      const mergedTombstones = { ...this.mutationLog.getTombstones(), ...incomingTombstones };
-      this.mutationLog.setTombstones(mergedTombstones);
-
-      // Merge bookmarks and queue sync deltas
+      // Merge tombstones, but allow explicit active bookmarks in this backup to resurrect
+      // over stale local deletions (while still honoring deletions recorded inside the backup).
+      const localTombstones = this.mutationLog.getTombstones();
+      const mergedTombstones: Record<string, string> = { ...localTombstones, ...incomingTombstones };
       const touchedBookmarkIds = new Set<string>();
+      const restoreNow = new Date().toISOString();
+
       for (const b of incomingBookmarks) {
-        if (this.mutationLog.isDeleted(b.id, b.updatedAt)) continue;
+        const backupTombstone = incomingTombstones[b.id];
+        if (backupTombstone && (!b.updatedAt || b.updatedAt <= backupTombstone)) {
+          continue;
+        }
+        const hadStaleLocalTombstone = !b.deletedAt && Boolean(mergedTombstones[b.id]);
+        if (hadStaleLocalTombstone) {
+          delete mergedTombstones[b.id];
+        }
+        const nextBookmark: Bookmark = hadStaleLocalTombstone
+          ? { ...b, updatedAt: restoreNow, deletedAt: null }
+          : b;
 
         const existingIdx = this.bookmarks.findIndex((x) => x.id === b.id);
         if (existingIdx >= 0) {
-          this.bookmarks[existingIdx] = b;
+          this.bookmarks[existingIdx] = nextBookmark;
         } else {
-          this.bookmarks.push(b);
+          this.bookmarks.push(nextBookmark);
         }
         touchedBookmarkIds.add(b.id);
       }
+      this.mutationLog.setTombstones(mergedTombstones);
 
       for (const col of this.collections) {
         if (!touchedCollectionIds.has(col.id)) continue;
@@ -3047,7 +3059,7 @@ export class LocalStoreEngine {
       this.persist('pendingDeltas', this.pendingDeltas);
 
       this.notify();
-      return { success: true, restoredCount: incomingBookmarks.length };
+      return { success: true, restoredCount: touchedBookmarkIds.size };
     } catch (err) {
       return { success: false, restoredCount: 0, error: (err as Error).message };
     }
