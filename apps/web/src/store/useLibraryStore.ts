@@ -83,6 +83,7 @@ function notifyExtensionBridge(): void {
 }
 
 function scheduleSyncAndNotifyBridge(): void {
+  if (!engine.getAuthToken()) return;
   setTimeout(() => {
     if (!engine.getIsSyncing()) {
       void engine
@@ -333,6 +334,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     if (res.success) {
       set({ vaultConfig: engine.getVaultConfig(), isVaultUnlocked: true });
       get().logAudit('vault_setup', 'success', {});
+      scheduleSyncAndNotifyBridge();
     } else {
       get().logAudit('vault_setup', 'error', {}, res.error);
     }
@@ -344,6 +346,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     if (res.success) {
       set({ vaultConfig: engine.getVaultConfig(), isVaultUnlocked: true });
       get().logAudit('vault_unlocked', 'success', { source: 'sync_restore' });
+      scheduleSyncAndNotifyBridge();
     } else {
       get().logAudit('vault_unlocked', 'error', {}, res.error);
     }
@@ -358,6 +361,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
       activeSection: 'library',
     });
     get().logAudit('vault_wiped', 'warning', {});
+    scheduleSyncAndNotifyBridge();
   },
 
   unlockVault: (pin) => {
@@ -414,6 +418,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     if (res.success) {
       set({ vaultConfig: engine.getVaultConfig() });
       get().logAudit('vault_sync_enabled', 'success', {});
+      scheduleSyncAndNotifyBridge();
     } else {
       get().logAudit('vault_sync_enabled', 'error', {}, res.error);
     }
@@ -424,6 +429,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     engine.disableVaultSync();
     set({ vaultConfig: engine.getVaultConfig() });
     get().logAudit('vault_sync_disabled', 'success', {});
+    scheduleSyncAndNotifyBridge();
   },
 
   addBookmark: (input) => {
@@ -574,10 +580,14 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
 
   addTag: (name, color) => {
     engine.addTag(name, color);
+    scheduleSyncAndNotifyBridge();
   },
 
   deleteTag: (nameOrId) => {
-    engine.deleteTag(nameOrId);
+    const deleted = engine.deleteTag(nameOrId);
+    if (deleted) {
+      scheduleSyncAndNotifyBridge();
+    }
   },
 
   addCollection: (name, color, parentId = null, description) => {
@@ -690,17 +700,18 @@ engine.subscribe(() => {
   }));
 });
 
-// Auto-sync with cloud relay on mount, tab focus, and interval
+// Auto-sync with cloud relay on mount, tab focus, and interval (only when signed in)
 if (typeof window !== 'undefined') {
-  engine.sync().catch(() => {});
-
-  window.addEventListener('focus', () => {
+  const syncIfSignedIn = () => {
+    if (!engine.getAuthToken()) return;
     engine.sync().catch(() => {});
-  });
+  };
 
-  setInterval(() => {
-    engine.sync().catch(() => {});
-  }, 10000);
+  syncIfSignedIn();
+
+  window.addEventListener('focus', syncIfSignedIn);
+
+  setInterval(syncIfSignedIn, 10000);
 
   window.addEventListener('message', (event: MessageEvent<unknown>) => {
     if (event.source !== window || event.origin !== window.location.origin) {
@@ -718,7 +729,7 @@ if (typeof window !== 'undefined') {
     ) {
       return;
     }
-    engine.sync().catch(() => {});
+    syncIfSignedIn();
   });
 }
 

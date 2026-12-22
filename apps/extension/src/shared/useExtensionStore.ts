@@ -1117,7 +1117,12 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     if (!engine || !adapter) {
       return { success: false, error: NOT_INITIALIZED_ERROR };
     }
-    return finalizeVaultUnlock(engine, engine.setupVault(pin, wipeAfterAttempts, autoLockMinutes));
+    return finalizeVaultUnlock(engine, engine.setupVault(pin, wipeAfterAttempts, autoLockMinutes)).then(
+      (res) => {
+        if (res.success) emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+        return res;
+      },
+    );
   },
 
   restoreVaultFromSync: async (
@@ -1228,6 +1233,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     const res = engine.enablePasskeyUnlock(envelope.config);
     if (res.success) {
       await flushAndSyncState(engine);
+      emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
     }
     return res;
   },
@@ -1238,6 +1244,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     }
     engine.disablePasskeyUnlock();
     await flushAndSyncState(engine);
+    emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
   },
 
   unlockVaultWithPasskey: async (prfOutput: Uint8Array): Promise<VaultUnlockResult> => {
@@ -1284,7 +1291,11 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
       wipeAfterAttempts,
       autoLockMinutes,
     );
-    return finalizeVaultUnlock(engine, res);
+    const finalized = await finalizeVaultUnlock(engine, res);
+    if (finalized.success) {
+      emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+    }
+    return finalized;
   },
 
   enableVaultSync: async (passphrase: string, userPin: string) => {
@@ -1296,6 +1307,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     if (res.success) {
       await persistActiveVaultSession(engine);
       await flushAndSyncState(engine);
+      emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
     }
     return res;
   },
@@ -1307,6 +1319,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
 
     engine.disableVaultSync();
     await flushAndSyncState(engine);
+    emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
   },
 
   reloadFromExternalStorage: async (): Promise<void> => {

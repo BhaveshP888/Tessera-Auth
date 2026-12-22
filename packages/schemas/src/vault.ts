@@ -53,6 +53,7 @@ export const VaultConfigSchema = z.object({
   encryptedVaultKeyWithPassphrase: z.string().optional(),
   autoLockTimeoutMinutes: z.number().int().min(1).max(60).default(5),
   passkeyUnlock: PasskeyUnlockConfigSchema.optional(),
+  updatedAt: z.string().datetime().optional(),
 });
 export type VaultConfig = z.infer<typeof VaultConfigSchema>;
 

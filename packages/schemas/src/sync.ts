@@ -9,6 +9,7 @@ export const SyncEntityTypeSchema = z.enum([
   'tag',
   'collection',
   'tombstone',
+  'vault_config',
 ]);
 export type SyncEntityType = z.infer<typeof SyncEntityTypeSchema>;
 

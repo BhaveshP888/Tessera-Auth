@@ -343,6 +343,7 @@ export class LocalStoreEngine {
   private tags: Tag[] = [];
   private collections: Collection[] = [];
   private pendingDeltas: SyncDelta[] = [];
+  private deferredVaultDeltas: SyncDelta[] = [];
   private syncCursor = 0;
   private recentPushedIds: string[] = [];
   private recentPushedSet = new Set<string>();
@@ -487,6 +488,7 @@ export class LocalStoreEngine {
     this.tags = this.safeJsonParse<Tag[]>('tags', []);
     this.collections = this.safeJsonParse<Collection[]>('collections', []);
     this.pendingDeltas = this.safeJsonParse<SyncDelta[]>('pendingDeltas', []);
+    this.deferredVaultDeltas = this.safeJsonParse<SyncDelta[]>('deferredVaultDeltas', []);
     const rawCursor = this.safeJsonParse<number>('syncCursor', 0);
     this.syncCursor =
       typeof rawCursor === 'number' && Number.isFinite(rawCursor) && rawCursor >= 0
@@ -660,7 +662,94 @@ export class LocalStoreEngine {
       (b) => !(b.isVault && !b.url && b.title === 'Locked Vault Item' && !(b as any).ciphertext),
     );
 
+    this.replayDeferredVaultDeltas();
     this.persistBookmarks();
+  }
+
+  private replayDeferredVaultDeltas(): void {
+    if (this.deferredVaultDeltas.length === 0) return;
+    const vaultKey = this.vaultSession.isUnlocked()
+      ? this.vaultSession.getVaultMasterKey()
+      : null;
+    if (!vaultKey) return;
+
+    const result = this.mutationLog.reconcileRemoteDeltas({
+      deltas: this.deferredVaultDeltas,
+      localBookmarks: this.bookmarks,
+      localCollections: this.collections,
+      localTags: this.tags,
+      localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
+      masterKey: this.masterKey,
+      vaultMasterKey: vaultKey,
+      deviceId: this.deviceId,
+    });
+
+    this.bookmarks = result.updatedBookmarks;
+    this.collections = result.updatedCollections;
+    this.tags = result.updatedTags;
+    this.deferredVaultDeltas = result.deferredVaultDeltas;
+    this.persist('collections', this.collections);
+    this.persist('tags', this.tags);
+    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
+  }
+
+  private queueVaultConfigSync(): void {
+    const now = new Date().toISOString();
+    this.vaultConfig = {
+      ...this.vaultConfig,
+      updatedAt: now,
+    };
+    this.persist('vaultConfig', this.vaultConfig);
+    const delta = this.mutationLog.recordVaultConfigMutation({
+      vaultConfig: this.vaultConfig,
+      masterKey: this.masterKey,
+      deviceId: this.deviceId,
+    });
+    // Replace any older unsent vault_config delta so pushes stay compact.
+    this.pendingDeltas = [
+      ...this.pendingDeltas.filter((d) => d.entityType !== 'vault_config'),
+      delta,
+    ];
+    this.persist('pendingDeltas', this.pendingDeltas);
+  }
+
+  private applyRemoteVaultConfig(incoming: VaultConfig): void {
+    const previousKey = this.vaultConfig.encryptedVaultKeyWithPin;
+    const wasConfigured = this.vaultConfig.isConfigured;
+
+    if (!incoming.isConfigured) {
+      // Vault wiped on another device — mirror the wipe locally without re-pushing.
+      this.clearAutoLockTimer();
+      this.vaultSession.wipe();
+      this.bookmarks = this.bookmarks.filter((b) => !b.isVault);
+      this.persistBookmarks();
+      this.vaultConfig = {
+        ...DEFAULT_VAULT_CONFIG,
+        ...incoming,
+        isConfigured: false,
+        failedAttempts: 0,
+      };
+      this.persist('vaultConfig', this.vaultConfig);
+      return;
+    }
+
+    const keyChanged =
+      wasConfigured &&
+      Boolean(previousKey) &&
+      previousKey !== incoming.encryptedVaultKeyWithPin;
+    if (keyChanged && this.vaultSession.isUnlocked()) {
+      // PIN or vault key rotated on another device — lock so this session unlocks with the new key.
+      this.clearAutoLockTimer();
+      this.vaultSession.lock();
+    }
+
+    this.vaultConfig = {
+      ...DEFAULT_VAULT_CONFIG,
+      ...incoming,
+      failedAttempts: keyChanged ? 0 : this.vaultConfig.failedAttempts || 0,
+    };
+    this.persist('vaultConfig', this.vaultConfig);
   }
 
   public setupVault(
@@ -674,7 +763,7 @@ export class LocalStoreEngine {
       config.autoLockTimeoutMinutes = autoLockMinutes;
       config.failedAttempts = 0;
       this.vaultConfig = config;
-      this.persist('vaultConfig', this.vaultConfig);
+      this.queueVaultConfigSync();
       this.armAutoLockTimer();
       this.notify();
       return { success: true };
@@ -695,7 +784,7 @@ export class LocalStoreEngine {
       config.autoLockTimeoutMinutes = autoLockMinutes;
       config.failedAttempts = 0;
       this.vaultConfig = config;
-      this.persist('vaultConfig', this.vaultConfig);
+      this.queueVaultConfigSync();
 
       this.unsealVaultBookmarksInMemory();
       this.armAutoLockTimer();
@@ -882,7 +971,7 @@ export class LocalStoreEngine {
         baseConfig,
       );
       this.vaultConfig = { ...config, failedAttempts: 0 };
-      this.persist('vaultConfig', this.vaultConfig);
+      this.queueVaultConfigSync();
       this.unsealVaultBookmarksInMemory();
       this.armAutoLockTimer();
       this.notify();
@@ -915,7 +1004,7 @@ export class LocalStoreEngine {
     try {
       const validated = PasskeyUnlockConfigSchema.parse(passkeyConfig);
       this.vaultConfig = { ...this.vaultConfig, passkeyUnlock: validated };
-      this.persist('vaultConfig', this.vaultConfig);
+      this.queueVaultConfigSync();
       this.notify();
       return { success: true };
     } catch {
@@ -926,7 +1015,7 @@ export class LocalStoreEngine {
   public disablePasskeyUnlock(): void {
     const { passkeyUnlock: _removed, ...rest } = this.vaultConfig;
     this.vaultConfig = rest;
-    this.persist('vaultConfig', this.vaultConfig);
+    this.queueVaultConfigSync();
     this.notify();
   }
 
@@ -1029,25 +1118,40 @@ export class LocalStoreEngine {
   }
 
   public wipeVault(): void {
+    const activeVaultKey = this.vaultSession.isUnlocked()
+      ? this.vaultSession.getVaultMasterKey()
+      : null;
+
+    // Remove all vault bookmarks from memory & mutation log (and queue tombstones if unlocked)
+    const vaultBookmarks = this.bookmarks.filter((b) => b.isVault);
+    for (const b of vaultBookmarks) {
+      if (activeVaultKey) {
+        const { delta } = this.mutationLog.recordBookmarkMutation({
+          bookmark: b,
+          key: activeVaultKey,
+          deviceId: this.deviceId,
+          isDeleted: true,
+        });
+        this.pendingDeltas.push(delta);
+      } else {
+        this.mutationLog.recordTombstone(b.id);
+      }
+    }
+
     this.clearAutoLockTimer();
     this.vaultSession.wipe();
-
-    // Remove all vault bookmarks from memory & mutation log
-    const vaultBookmarks = this.bookmarks.filter((b) => b.isVault);
     this.bookmarks = this.bookmarks.filter((b) => !b.isVault);
+    this.deferredVaultDeltas = [];
     this.persistBookmarks();
-
-    for (const b of vaultBookmarks) {
-      this.mutationLog.recordTombstone(b.id);
-    }
     this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
 
-    // Reset vault config to unconfigured
+    // Reset vault config to unconfigured and broadcast wipe to other sessions
     this.vaultConfig = {
       ...DEFAULT_VAULT_CONFIG,
       isConfigured: false,
     };
-    this.persist('vaultConfig', this.vaultConfig);
+    this.queueVaultConfigSync();
     this.notify();
   }
 
@@ -1055,7 +1159,7 @@ export class LocalStoreEngine {
     try {
       const config = this.vaultSession.enableSync(passphrase, this.masterKey, userPin, this.vaultConfig);
       this.vaultConfig = config;
-      this.persist('vaultConfig', this.vaultConfig);
+      this.queueVaultConfigSync();
       this.notify();
       return { success: true };
     } catch (err) {
@@ -1065,7 +1169,7 @@ export class LocalStoreEngine {
 
   public disableVaultSync(): void {
     this.vaultConfig = { ...this.vaultConfig, isSyncEnabled: false };
-    this.persist('vaultConfig', this.vaultConfig);
+    this.queueVaultConfigSync();
     this.notify();
   }
 
@@ -2176,27 +2280,70 @@ export class LocalStoreEngine {
 
     this.tags.push(newTag);
     this.persist('tags', this.tags);
+    const delta = this.mutationLog.recordTagMutation({
+      tag: newTag,
+      masterKey: this.masterKey,
+      deviceId: this.deviceId,
+    });
+    this.pendingDeltas.push(delta);
+    this.persist('pendingDeltas', this.pendingDeltas);
     this.notify();
     return newTag;
   }
 
   public deleteTag(target: string): boolean {
-    const initialLen = this.tags.length;
-    this.tags = this.tags.filter((t) => t.id !== target && t.name.toLowerCase() !== target.toLowerCase());
-    if (this.tags.length === initialLen) return false;
+    const lowerTarget = target.toLowerCase();
+    const removedTags = this.tags.filter(
+      (t) => t.id === target || t.name.toLowerCase() === lowerTarget,
+    );
+    if (removedTags.length === 0) return false;
 
+    const removedNames = new Set(removedTags.map((t) => t.name.toLowerCase()));
+    removedNames.add(lowerTarget);
+
+    this.tags = this.tags.filter(
+      (t) => t.id !== target && t.name.toLowerCase() !== lowerTarget,
+    );
+
+    for (const tag of removedTags) {
+      const tagDelta = this.mutationLog.recordTagMutation({
+        tag,
+        masterKey: this.masterKey,
+        deviceId: this.deviceId,
+        isDeleted: true,
+      });
+      this.pendingDeltas.push(tagDelta);
+    }
+
+    let bookmarksChanged = false;
     this.bookmarks = this.bookmarks.map((b) => {
-      if (b.tags.includes(target)) {
-        return {
+      if (b.tags.some((t) => removedNames.has(t.toLowerCase()))) {
+        const cleaned: Bookmark = {
           ...b,
-          tags: b.tags.filter((t) => t !== target && t.toLowerCase() !== target.toLowerCase()),
+          tags: b.tags.filter((t) => !removedNames.has(t.toLowerCase())),
         };
+        bookmarksChanged = true;
+        if (!cleaned.isVault || this.vaultSession.isUnlocked()) {
+          const key = cleaned.isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
+          const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
+            bookmark: cleaned,
+            key,
+            deviceId: this.deviceId,
+          });
+          this.pendingDeltas.push(delta);
+          return updatedBookmark;
+        }
+        return cleaned;
       }
       return b;
     });
 
-    this.persist('bookmarks', this.bookmarks);
+    if (bookmarksChanged) {
+      this.persistBookmarks();
+    }
     this.persist('tags', this.tags);
+    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persist('pendingDeltas', this.pendingDeltas);
     this.notify();
     return true;
   }
@@ -2424,8 +2571,10 @@ export class LocalStoreEngine {
     this.syncCursor = 0;
     this.recentPushedIds = [];
     this.recentPushedSet.clear();
+    this.deferredVaultDeltas = [];
     this.persist('syncCursor', 0);
     this.persist('recentPushedIds', []);
+    this.persist('deferredVaultDeltas', []);
   }
 
   private chunkDeltasForPush(deltas: SyncDelta[]): SyncDelta[][] {
@@ -2553,6 +2702,24 @@ export class LocalStoreEngine {
           });
           deltasToPush.push(delta);
         }
+
+        for (const tag of this.tags) {
+          const delta = this.mutationLog.recordTagMutation({
+            tag,
+            masterKey: this.masterKey,
+            deviceId: this.deviceId,
+          });
+          deltasToPush.push(delta);
+        }
+
+        if (this.vaultConfig.isConfigured) {
+          const delta = this.mutationLog.recordVaultConfigMutation({
+            vaultConfig: this.vaultConfig,
+            masterKey: this.masterKey,
+            deviceId: this.deviceId,
+          });
+          deltasToPush.push(delta);
+        }
       }
 
       // 1. Chunked Push with ID-based trimming and safe cursor fast-forward
@@ -2636,6 +2803,7 @@ export class LocalStoreEngine {
               localBookmarks: this.bookmarks,
               localCollections: this.collections,
               localTags: this.tags,
+              localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
               masterKey: this.masterKey,
               vaultMasterKey: this.vaultSession.isUnlocked()
                 ? this.vaultSession.getVaultMasterKey()!
@@ -2646,6 +2814,19 @@ export class LocalStoreEngine {
             this.bookmarks = result.updatedBookmarks;
             this.collections = result.updatedCollections;
             this.tags = result.updatedTags;
+            if (result.updatedVaultConfig) {
+              this.applyRemoteVaultConfig(result.updatedVaultConfig);
+            }
+            if (result.deferredVaultDeltas.length > 0) {
+              const seenIds = new Set(this.deferredVaultDeltas.map((d) => d.id));
+              for (const deferred of result.deferredVaultDeltas) {
+                if (!seenIds.has(deferred.id)) {
+                  this.deferredVaultDeltas.push(deferred);
+                  seenIds.add(deferred.id);
+                }
+              }
+              this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
+            }
             pulledCount += result.pulledCount;
 
             this.persistBookmarks();
@@ -2979,10 +3160,16 @@ export class LocalStoreEngine {
         touchedCollectionIds.add(col.id);
       }
 
-      // Merge tags
+      // Merge tags and queue sync deltas
+      const touchedTagIds = new Set<string>();
       for (const t of incomingTags) {
-        if (!this.tags.some((x) => x.name.toLowerCase() === t.name.toLowerCase())) {
+        const existingIdx = this.tags.findIndex((x) => x.name.toLowerCase() === t.name.toLowerCase());
+        if (existingIdx >= 0) {
+          this.tags[existingIdx] = t;
+          touchedTagIds.add(t.id);
+        } else {
           this.tags.push(t);
+          touchedTagIds.add(t.id);
         }
       }
 
@@ -3026,6 +3213,16 @@ export class LocalStoreEngine {
         this.pendingDeltas.push(delta);
       }
 
+      for (const tag of this.tags) {
+        if (!touchedTagIds.has(tag.id)) continue;
+        const delta = this.mutationLog.recordTagMutation({
+          tag,
+          masterKey: this.masterKey,
+          deviceId: this.deviceId,
+        });
+        this.pendingDeltas.push(delta);
+      }
+
       this.bookmarks = this.bookmarks.map((b) => {
         if (!touchedBookmarkIds.has(b.id) || b.deletedAt || this.mutationLog.isDeleted(b.id)) {
           return b;
@@ -3049,7 +3246,11 @@ export class LocalStoreEngine {
           ...DEFAULT_VAULT_CONFIG,
           ...payload.vaultConfig,
         };
-        this.persist('vaultConfig', this.vaultConfig);
+        if (this.vaultConfig.isConfigured) {
+          this.queueVaultConfigSync();
+        } else {
+          this.persist('vaultConfig', this.vaultConfig);
+        }
       }
 
       this.persistBookmarks();

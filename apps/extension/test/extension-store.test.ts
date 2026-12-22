@@ -686,14 +686,14 @@ describe('useExtensionStore', () => {
 
     expect(sentMessages).toContainEqual({ type: 'TESSERA_MUTATION_PUSHED' });
 
-    // Setup Vault, verify local-only Vault blocks unforced logout even when pendingDeltasCount === 0
+    // Setup Vault queues a vault_config sync delta and blocks unforced logout while local-only Vault exists
     await useExtensionStore.getState().setupVault('1122334');
-    expect(useExtensionStore.getState().pendingDeltasCount).toBe(0);
+    expect(useExtensionStore.getState().pendingDeltasCount).toBe(1);
     const vaultLogoutGuard = await useExtensionStore.getState().logout();
     expect(vaultLogoutGuard).toEqual({
       success: false,
       requiresConfirmation: true,
-      pendingCount: 0,
+      pendingCount: 1,
       hasLocalOnlyVault: true,
     });
 

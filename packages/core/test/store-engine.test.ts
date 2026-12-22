@@ -18,7 +18,8 @@ describe('LocalStoreEngine Deep Module', () => {
     expect(b1.id).toBeDefined();
     expect(b1.url).toBe('https://bun.sh');
     expect(engine.getBookmarks().length).toBe(1);
-    expect(engine.getPendingDeltasCount()).toBe(1);
+    // 1 bookmark delta + 2 tag deltas ('javascript', 'bun')
+    expect(engine.getPendingDeltasCount()).toBe(3);
 
     // 2. Update Bookmark
     const updated = engine.updateBookmark(b1.id, {
@@ -26,13 +27,13 @@ describe('LocalStoreEngine Deep Module', () => {
     });
     expect(updated?.title).toBe('Bun 1.3 Fast Runtime');
     expect(engine.getBookmarks()[0]?.title).toBe('Bun 1.3 Fast Runtime');
-    expect(engine.getPendingDeltasCount()).toBe(2);
+    expect(engine.getPendingDeltasCount()).toBe(4);
 
     // 3. Delete Bookmark (creates tombstone)
     const deleted = engine.deleteBookmark(b1.id);
     expect(deleted).toBe(true);
     expect(engine.getBookmarks().length).toBe(0);
-    expect(engine.getPendingDeltasCount()).toBe(3);
+    expect(engine.getPendingDeltasCount()).toBe(5);
   });
 
   it('performs headless peer-to-peer sync simulation between two engines', async () => {
@@ -175,6 +176,78 @@ describe('LocalStoreEngine Deep Module', () => {
     expect(engine.getBookmarks().length).toBe(1);
     expect(engine.getBookmarks()[0]!.id).toBe(bookmark.id);
     expect(engine.getPendingDeltasCount()).toBeGreaterThanOrEqual(1);
+  });
+
+  it('syncs private vault config, deferred vault bookmarks on unlock, vault wipe, and tags across devices', async () => {
+    const relayLog: Array<{ seq: number; delta: any }> = [];
+    const createTransport = () => ({
+      async push({ deltas }: { deltas: any[] }) {
+        const startSeq = relayLog.length + 1;
+        for (const delta of deltas) {
+          relayLog.push({ seq: relayLog.length + 1, delta });
+        }
+        return {
+          success: true,
+          startSeq,
+          endSeq: relayLog.length,
+          latestSeq: relayLog.length,
+          accepted: deltas.length,
+          duplicates: 0,
+        };
+      },
+      async pull({ sinceCursor }: { sinceCursor: number }) {
+        const slice = relayLog.filter((entry) => entry.seq > sinceCursor).map((entry) => entry.delta);
+        return {
+          success: true,
+          deltas: slice,
+          nextCursor: relayLog.length,
+          hasMore: false,
+        };
+      },
+    });
+
+    const engineA = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      syncTransport: createTransport(),
+    });
+    const engineB = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      syncTransport: createTransport(),
+    });
+    engineB.setMasterKey(engineA.getMasterKeyBase64());
+
+    // 1. Setup Private Vault + add vault bookmark + tag on Device A
+    const setupRes = engineA.setupVault('1234567');
+    expect(setupRes.success).toBe(true);
+    engineA.addBookmark({ url: 'https://secret.example', title: 'Secret Note', isVault: true });
+    engineA.addTag('classified');
+    await engineA.sync();
+
+    // 2. Device B syncs while vault is locked/unconfigured: gets config + tag, defers vault bookmark
+    expect(engineB.getVaultConfig().isConfigured).toBe(false);
+    await engineB.sync();
+    expect(engineB.getVaultConfig().isConfigured).toBe(true);
+    expect(engineB.getTags().some((t) => t.name === 'classified')).toBe(true);
+
+    // 3. Unlocking Device B with the synced PIN immediately replays the deferred vault bookmark
+    const unlockRes = await engineB.unlockVaultAsync('1234567');
+    expect(unlockRes.success).toBe(true);
+    const vaultItems = engineB.getBookmarks().filter((b) => b.isVault);
+    expect(vaultItems.length).toBe(1);
+    expect(vaultItems[0]!.title).toBe('Secret Note');
+
+    // 4. Tag deletion syncs to Device B
+    expect(engineA.deleteTag('classified')).toBe(true);
+    await engineA.sync();
+    await engineB.sync();
+    expect(engineB.getTags().some((t) => t.name === 'classified')).toBe(false);
+
+    // 5. Vault wipe on Device A mirrors onto Device B
+    engineA.wipeVault();
+    await engineA.sync();
+    await engineB.sync();
+    expect(engineB.getVaultConfig().isConfigured).toBe(false);
+    expect(engineB.getBookmarks().filter((b) => b.isVault).length).toBe(0);
   });
 
   it('deletes collections and tags safely unlinking bookmarks', () => {
