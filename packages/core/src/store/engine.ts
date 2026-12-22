@@ -3384,6 +3384,41 @@ export class LocalStoreEngine {
     }
   }
 
+  public seedDemoData(payload: {
+    bookmarks: Bookmark[];
+    collections: Collection[];
+    tags: Tag[];
+  }): void {
+    // Never seed demo items into an authenticated session or non-empty library.
+    if (this.authToken || this.bookmarks.length > 0 || this.collections.length > 0) {
+      return;
+    }
+    this.collections = [...payload.collections];
+    this.tags = [...payload.tags];
+    this.bookmarks = [...payload.bookmarks];
+    this.persistBookmarks();
+    this.persist('collections', this.collections);
+    this.persist('tags', this.tags);
+    this.notify();
+  }
+
+  public clearDemoData(): number {
+    const isDemo = (id: string) =>
+      id.startsWith('demo-bm-') || id.startsWith('demo-col-') || id.startsWith('demo-tag-');
+    const prevCount = this.bookmarks.length;
+    this.bookmarks = this.bookmarks.filter((b) => !isDemo(b.id));
+    this.collections = this.collections.filter((c) => !isDemo(c.id));
+    this.tags = this.tags.filter((t) => !isDemo(t.id));
+    // Also drop any unsent deltas targeting demo IDs so they can never sync to a real account.
+    this.pendingDeltas = this.pendingDeltas.filter((d) => !isDemo(d.entityId));
+    this.persistBookmarks();
+    this.persist('collections', this.collections);
+    this.persist('tags', this.tags);
+    this.persist('pendingDeltas', this.pendingDeltas);
+    this.notify();
+    return prevCount - this.bookmarks.length;
+  }
+
   public destroy(): void {
     this.clearAutoLockTimer();
     if (this.gistDebounceTimer) {

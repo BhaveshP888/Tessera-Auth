@@ -7,6 +7,7 @@ import { Sidebar } from './components/Sidebar.js';
 import { BookmarkList } from './components/BookmarkList.js';
 import { Lock, Shield, KeyRound, Trash2, X } from 'lucide-react';
 import type { SortOption } from './store/useLibraryStore.js';
+import { DEMO_BOOKMARK_PREFIX } from './store/demo-data.js';
 
 // Lazy-loaded modals for fast initial page load and code splitting
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal.js').then((m) => ({ default: m.AddBookmarkModal })));
@@ -38,6 +39,11 @@ export const App: React.FC = () => {
 
   const openModal = useUIStore((s) => s.openModal);
   const checkSession = useAuthStore((s) => s.checkSession);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const allBookmarks = useLibraryStore((s) => s.bookmarks);
+  const clearDemoData = useLibraryStore((s) => s.clearDemoData);
+  const hasDemoBookmarks =
+    !isAuthenticated && allBookmarks.some((b) => b.id.startsWith(DEMO_BOOKMARK_PREFIX));
 
   // Restore authenticated session on mount if token exists
   useEffect(() => {
@@ -299,6 +305,50 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {hasDemoBookmarks && !isViewingVault && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    flexWrap: 'wrap',
+                    padding: '10px 14px',
+                    margin: '0 24px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border-hover)',
+                    fontSize: '12px',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <span>
+                    Previewing <strong>demo bookmarks</strong> locally. Sign in to sync your own encrypted library.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => clearDemoData()}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface-hover)',
+                      border: '1px solid var(--border-hover)',
+                      color: 'var(--text-primary)',
+                      fontSize: '11.5px',
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <Trash2 size={12} />
+                    <span>Clear Demo</span>
+                  </button>
+                </div>
+              )}
 
               <BookmarkList />
             </>

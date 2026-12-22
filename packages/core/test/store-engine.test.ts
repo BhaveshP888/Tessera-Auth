@@ -250,6 +250,51 @@ describe('LocalStoreEngine Deep Module', () => {
     expect(engineB.getBookmarks().filter((b) => b.isVault).length).toBe(0);
   });
 
+  it('seeds and clears demo data without creating sync deltas or affecting real user items', () => {
+    const engine = new LocalStoreEngine({ storage: new MemoryStorageAdapter() });
+    const now = new Date().toISOString();
+
+    engine.seedDemoData({
+      collections: [
+        { id: 'demo-col-1', name: 'Demo', color: '#3b82f6', parentId: null, sortOrder: 0, createdAt: now, updatedAt: now },
+      ],
+      tags: [
+        { id: 'demo-tag-1', name: 'demo', color: '#0891b2', createdAt: now, updatedAt: now },
+      ],
+      bookmarks: [
+        {
+          id: 'demo-bm-1',
+          url: 'https://example.com',
+          title: 'Demo Bookmark',
+          description: '',
+          notes: '',
+          faviconUrl: '',
+          previewImageUrl: '',
+          tags: ['demo'],
+          collectionId: 'demo-col-1',
+          isVault: false,
+          isArchived: false,
+          isFavorite: false,
+          isPinned: false,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+          versionClock: {},
+        },
+      ],
+    });
+
+    expect(engine.getBookmarks().length).toBe(1);
+    expect(engine.getPendingDeltasCount()).toBe(0);
+
+    // User adds a real bookmark alongside demo data, then clears demo items.
+    const real = engine.addBookmark({ url: 'https://real.example', title: 'Real Bookmark' });
+    expect(engine.clearDemoData()).toBe(1);
+    expect(engine.getBookmarks().map((b) => b.id)).toEqual([real.id]);
+    expect(engine.getCollections().length).toBe(0);
+    expect(engine.getTags().length).toBe(0);
+  });
+
   it('deletes collections and tags safely unlinking bookmarks', () => {
     const storage = new MemoryStorageAdapter();
     const engine = new LocalStoreEngine({ storage });

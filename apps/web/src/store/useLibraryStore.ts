@@ -21,6 +21,9 @@ import {
   type VaultUnlockResult,
 } from '@tessera/core';
 import { STORAGE_PREFIX, createWebEngine } from './engine-runtime.js';
+import { DEMO_BOOKMARK_PREFIX, createDemoLibraryPayload } from './demo-data.js';
+
+const DEMO_DISMISSED_KEY = `${STORAGE_PREFIX}demoDismissed`;
 
 export type ViewFilter = 'all' | 'favorites' | 'archived' | 'pinned' | 'trash';
 export type SortOption = 'newest' | 'oldest' | 'updated' | 'title_asc' | 'title_desc' | 'domain';
@@ -286,6 +289,7 @@ export interface LibraryState {
   restoreFromGist: (
     gistId?: string,
   ) => Promise<{ success: boolean; restoredCount?: number; error?: string }>;
+  clearDemoData: () => number;
   logAudit: (
     type: AuditEvent['type'],
     status: AuditEvent['status'],
@@ -712,6 +716,20 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     }
     return res;
   },
+
+  clearDemoData: () => {
+    const removed = engine.clearDemoData();
+    try {
+      localStorage.setItem(DEMO_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore storage write errors in restricted browsing modes.
+    }
+    set({
+      selectedCollectionId: null,
+      selectedTag: null,
+    });
+    return removed;
+  },
 }));
 
 // Sync engine events directly into Zustand store
@@ -730,6 +748,40 @@ engine.subscribe(() => {
     ...(!isUnlocked && state.activeSection === 'vault' ? { activeSection: 'library' as const } : {}),
   }));
 });
+
+// Seed curated demo bookmarks for first-time signed-out visitors.
+if (typeof window !== 'undefined') {
+  const isDismissed = (() => {
+    try {
+      return localStorage.getItem(DEMO_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  })();
+
+  if (
+    !engine.getAuthToken() &&
+    !isDismissed &&
+    engine.getBookmarks().length === 0 &&
+    engine.getCollections().length === 0
+  ) {
+    engine.seedDemoData(createDemoLibraryPayload());
+  }
+
+  // Strip demo bookmarks automatically whenever a user becomes authenticated
+  // so demo data never mixes into or syncs with a real cloud account.
+  let wasAuthed = Boolean(engine.getAuthToken());
+  engine.subscribe(() => {
+    const isAuthed = Boolean(engine.getAuthToken());
+    if (isAuthed && !wasAuthed) {
+      const hasDemo = engine.getBookmarks().some((b) => b.id.startsWith(DEMO_BOOKMARK_PREFIX));
+      if (hasDemo) {
+        engine.clearDemoData();
+      }
+    }
+    wasAuthed = isAuthed;
+  });
+}
 
 // Realtime SSE invalidation + adaptive fallback polling (only when signed in)
 if (typeof window !== 'undefined') {
