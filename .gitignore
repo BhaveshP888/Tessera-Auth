@@ -14,3 +14,15 @@ data/
 .worktrees/
 apps/extension/release/
 .neon
+
+# Agent / non-codebase docs & local tooling
+.agents/
+.claude/
+.codex/
+.opencode/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+CONTEXT.md
+BUILD.md
+docs/superpowers/
