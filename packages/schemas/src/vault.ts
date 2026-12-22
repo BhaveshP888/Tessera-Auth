@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { HlcTimestampSchema } from './bookmarks.js';
 
 export const PIN_REGEX = /^\d{7}$/;
 
@@ -54,6 +55,7 @@ export const VaultConfigSchema = z.object({
   autoLockTimeoutMinutes: z.number().int().min(1).max(60).default(5),
   passkeyUnlock: PasskeyUnlockConfigSchema.optional(),
   updatedAt: z.string().datetime().optional(),
+  hlc: HlcTimestampSchema.optional(),
 });
 export type VaultConfig = z.infer<typeof VaultConfigSchema>;
 

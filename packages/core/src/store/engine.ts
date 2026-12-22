@@ -406,9 +406,13 @@ export class LocalStoreEngine {
       this.storage.setItem(`${this.prefix}masterKey`, this.masterKeyBase64);
     }
 
-    // 3. Load persisted entities & initialize MutationLog
+    // 3. Load persisted entities & initialize MutationLog (with monotonic HLC)
     const initialTombstones = this.safeJsonParse<Record<string, string>>('deletedTombstones', {});
-    this.mutationLog = new MutationLog(initialTombstones);
+    const initialHlc = this.safeJsonParse<{ physical: number; logical: number; deviceId: string } | undefined>(
+      'lastHlc',
+      undefined,
+    );
+    this.mutationLog = new MutationLog(initialTombstones, initialHlc, this.deviceId);
     this.loadPersistedState();
 
     // 4. Restore Auth State
@@ -679,6 +683,7 @@ export class LocalStoreEngine {
       localCollections: this.collections,
       localTags: this.tags,
       localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
+      localVaultConfigHlc: this.vaultConfig.hlc,
       masterKey: this.masterKey,
       vaultMasterKey: vaultKey,
       deviceId: this.deviceId,
@@ -692,6 +697,7 @@ export class LocalStoreEngine {
     this.persist('tags', this.tags);
     this.persist('deletedTombstones', this.mutationLog.getTombstones());
     this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
+    this.persist('lastHlc', this.mutationLog.getHlc());
   }
 
   private queueVaultConfigSync(): void {
@@ -1808,6 +1814,7 @@ export class LocalStoreEngine {
 
     const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
       bookmark: updated,
+      previousBookmark: existing,
       key,
       deviceId: this.deviceId,
     });
@@ -2165,6 +2172,7 @@ export class LocalStoreEngine {
 
     const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
       bookmark: restored,
+      previousBookmark: existing,
       key,
       deviceId: this.deviceId,
       isDeleted: false,
@@ -2327,6 +2335,7 @@ export class LocalStoreEngine {
           const key = cleaned.isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
           const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
             bookmark: cleaned,
+            previousBookmark: b,
             key,
             deviceId: this.deviceId,
           });
@@ -2804,6 +2813,7 @@ export class LocalStoreEngine {
               localCollections: this.collections,
               localTags: this.tags,
               localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
+              localVaultConfigHlc: this.vaultConfig.hlc,
               masterKey: this.masterKey,
               vaultMasterKey: this.vaultSession.isUnlocked()
                 ? this.vaultSession.getVaultMasterKey()!
@@ -2833,6 +2843,7 @@ export class LocalStoreEngine {
             this.persist('collections', this.collections);
             this.persist('tags', this.tags);
             this.persist('deletedTombstones', this.mutationLog.getTombstones());
+            this.persist('lastHlc', this.mutationLog.getHlc());
           }
 
           if (pullRes.nextCursor > this.syncCursor) {

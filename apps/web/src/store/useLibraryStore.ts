@@ -12,6 +12,7 @@ import type {
 } from '@tessera/schemas';
 import {
   LocalStoreEngine,
+  SyncEventStream,
   fuzzyRankItems,
   base64ToUint8Array,
   getCollectionDescendantIds,
@@ -82,39 +83,69 @@ function notifyExtensionBridge(): void {
   );
 }
 
-function scheduleSyncAndNotifyBridge(): void {
-  if (!engine.getAuthToken()) return;
-  setTimeout(() => {
-    if (!engine.getIsSyncing()) {
-      void engine
-        .sync()
-        .then((res) => {
-          if (res.success) {
-            notifyExtensionBridge();
-          }
-        })
-        .catch(() => {});
-      return;
-    }
+const SYNC_DEBOUNCE_MS = 60;
+const SYNC_MAX_WAIT_MS = 250;
+const TAB_SYNC_CHANNEL_NAME = 'tessera-state-sync';
 
-    const unsubscribe = engine.subscribe(() => {
-      if (!engine.getIsSyncing()) {
-        unsubscribe();
-        if (engine.getPendingDeltasCount() > 0) {
-          void engine
-            .sync()
-            .then((res) => {
-              if (res.success) {
-                notifyExtensionBridge();
-              }
-            })
-            .catch(() => {});
-        } else {
-          notifyExtensionBridge();
-        }
+let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let syncMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingFlushAfterCurrentSync = false;
+
+const tabSyncChannel: BroadcastChannel | null =
+  typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
+    ? new BroadcastChannel(TAB_SYNC_CHANNEL_NAME)
+    : null;
+
+function broadcastTabStateChange(): void {
+  try {
+    tabSyncChannel?.postMessage({ type: 'SYNC_NOW', at: Date.now() });
+  } catch {}
+}
+
+function flushScheduledSync(): void {
+  if (syncDebounceTimer) {
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = null;
+  }
+  if (syncMaxWaitTimer) {
+    clearTimeout(syncMaxWaitTimer);
+    syncMaxWaitTimer = null;
+  }
+  if (!engine.getAuthToken()) return;
+
+  if (engine.getIsSyncing()) {
+    pendingFlushAfterCurrentSync = true;
+    return;
+  }
+
+  pendingFlushAfterCurrentSync = false;
+  void engine
+    .sync()
+    .then((res) => {
+      if (res.success) {
+        notifyExtensionBridge();
+        broadcastTabStateChange();
       }
-    });
-  }, 100);
+      if (pendingFlushAfterCurrentSync && engine.getPendingDeltasCount() > 0) {
+        pendingFlushAfterCurrentSync = false;
+        flushScheduledSync();
+      }
+    })
+    .catch(() => {});
+}
+
+function scheduleSyncAndNotifyBridge(): void {
+  broadcastTabStateChange();
+  if (!engine.getAuthToken()) return;
+
+  if (syncDebounceTimer) {
+    clearTimeout(syncDebounceTimer);
+  }
+  syncDebounceTimer = setTimeout(flushScheduledSync, SYNC_DEBOUNCE_MS);
+
+  if (!syncMaxWaitTimer) {
+    syncMaxWaitTimer = setTimeout(flushScheduledSync, SYNC_MAX_WAIT_MS);
+  }
 }
 
 const initialInstalledExtensions: ExtensionManifest[] = (() => {
@@ -700,18 +731,83 @@ engine.subscribe(() => {
   }));
 });
 
-// Auto-sync with cloud relay on mount, tab focus, and interval (only when signed in)
+// Realtime SSE invalidation + adaptive fallback polling (only when signed in)
 if (typeof window !== 'undefined') {
+  const boundFetch = window.fetch.bind(window);
+  let lastStreamToken: string | null = null;
+
   const syncIfSignedIn = () => {
     if (!engine.getAuthToken()) return;
+    if (engine.getIsSyncing()) {
+      pendingFlushAfterCurrentSync = true;
+      return;
+    }
     engine.sync().catch(() => {});
   };
 
+  const syncStream = new SyncEventStream({
+    getServerUrl: () => engine.getSyncServerUrl(),
+    getAuthToken: () => engine.getAuthToken(),
+    getCursor: () => engine.getSyncCursor(),
+    fetchFn: boundFetch,
+    onSeqAdvanced: () => {
+      syncIfSignedIn();
+    },
+  });
+
+  const reconcileStreamLifecycle = () => {
+    const token = engine.getAuthToken();
+    if (!token) {
+      if (lastStreamToken !== null) {
+        lastStreamToken = null;
+        syncStream.stop();
+      }
+      return;
+    }
+    if (token !== lastStreamToken) {
+      lastStreamToken = token;
+      syncStream.stop();
+      syncStream.start();
+    }
+  };
+
+  engine.subscribe(reconcileStreamLifecycle);
+  reconcileStreamLifecycle();
   syncIfSignedIn();
 
-  window.addEventListener('focus', syncIfSignedIn);
+  window.addEventListener('focus', () => {
+    syncIfSignedIn();
+    if (engine.getAuthToken()) syncStream.reconnectNow();
+  });
 
-  setInterval(syncIfSignedIn, 10000);
+  window.addEventListener('online', () => {
+    syncIfSignedIn();
+    if (engine.getAuthToken()) syncStream.reconnectNow();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && engine.getAuthToken()) {
+      syncIfSignedIn();
+      syncStream.reconnectNow();
+    }
+  });
+
+  tabSyncChannel?.addEventListener('message', (event: MessageEvent<unknown>) => {
+    const data = event.data;
+    if (typeof data === 'object' && data !== null && (data as { type?: unknown }).type === 'SYNC_NOW') {
+      syncIfSignedIn();
+    }
+  });
+
+  // Safety-net fallback poll: 60s while SSE is live, 15s while disconnected.
+  let lastFallbackPollAt = Date.now();
+  setInterval(() => {
+    if (!engine.getAuthToken()) return;
+    const minIntervalMs = syncStream.isConnected() ? 60_000 : 15_000;
+    if (Date.now() - lastFallbackPollAt < minIntervalMs) return;
+    lastFallbackPollAt = Date.now();
+    syncIfSignedIn();
+  }, 15_000);
 
   window.addEventListener('message', (event: MessageEvent<unknown>) => {
     if (event.source !== window || event.origin !== window.location.origin) {

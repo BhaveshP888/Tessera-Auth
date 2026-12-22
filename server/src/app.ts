@@ -18,6 +18,11 @@ import { createCacheStore, type ICacheStore } from './cache/redis.js';
 import { createBlobStorage, type IBlobStorage } from './storage/r2.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import { verifyActiveAccessToken } from './auth/session.js';
+import {
+  InMemorySyncNotifier,
+  MAX_SSE_CONNECTIONS_PER_USER,
+  type SyncNotifier,
+} from './sync/notifier.js';
 
 function normalizeOrigin(origin: string): string | null {
   try {
@@ -33,6 +38,7 @@ export interface BuildServerOptions {
   db?: ITesseraDatabase;
   cache?: ICacheStore;
   blobStorage?: IBlobStorage | null;
+  syncNotifier?: SyncNotifier;
 }
 
 export const buildServer = async (options: BuildServerOptions = {}) => {
@@ -40,6 +46,8 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   const cache = options.cache || createCacheStore();
   const blobStorage =
     options.blobStorage !== undefined ? options.blobStorage : createBlobStorage();
+  const syncNotifier = options.syncNotifier || new InMemorySyncNotifier();
+  const activeStreamClosers = new Set<() => void>();
   if (!process.env['DATABASE_URL']) {
     try {
       await db.initTables();
@@ -127,7 +135,14 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
           return cb(null, false);
         },
         methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'X-Client-Version'],
+        allowedHeaders: [
+          'Content-Type',
+          'Authorization',
+          'X-Requested-With',
+          'Accept',
+          'X-Client-Version',
+          'Last-Event-ID',
+        ],
         exposedHeaders: ['Retry-After'],
         credentials: true,
       };
@@ -176,6 +191,14 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       });
     }
   }
+
+  app.addHook('onClose', async () => {
+    for (const closeStream of activeStreamClosers) {
+      closeStream();
+    }
+    activeStreamClosers.clear();
+    syncNotifier.closeAll();
+  });
 
   // Liveness check: answers immediately without touching the database so the
   // host knows the server process itself is alive and responsive.
@@ -314,9 +337,93 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' && result.latestSeq > 0) {
         await cache.advanceSyncLatestSeq(authenticatedUser.userId, result.latestSeq);
       }
+      if (result.latestSeq > 0 && result.accepted > 0) {
+        syncNotifier.publish(authenticatedUser.userId, result.latestSeq);
+      }
       return result;
     },
   );
+
+  // Sync Relay: SSE invalidation stream (tiny `{ seq }` hints; data plane stays POST /api/sync/pull)
+  app.get('/api/sync/events', async (request, reply) => {
+    const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
+    if (!authenticatedUser) {
+      return reply.status(401).send({ error: 'Authentication required' });
+    }
+
+    if (syncNotifier.getActiveConnectionCount(authenticatedUser.userId) >= MAX_SSE_CONNECTIONS_PER_USER) {
+      return reply.status(429).send({ error: 'Too many active sync streams for this account' });
+    }
+
+    const rawLastEventId = request.headers['last-event-id'];
+    const lastEventIdStr = Array.isArray(rawLastEventId) ? rawLastEventId[0] : rawLastEventId;
+    const querySinceSeq = (request.query as { sinceSeq?: string } | undefined)?.sinceSeq;
+    const parsedSince = Number.parseInt(lastEventIdStr || querySinceSeq || '0', 10);
+    const sinceSeq = Number.isFinite(parsedSince) && parsedSince >= 0 ? parsedSince : 0;
+
+    // Disable per-request socket idle timeout ONLY for this SSE stream.
+    request.raw.setTimeout(0);
+    reply.raw.setTimeout(0);
+
+    const corsHeaders: Record<string, string> = {};
+    for (const [key, value] of Object.entries(reply.getHeaders())) {
+      if (value !== undefined) {
+        corsHeaders[key] = Array.isArray(value) ? value.join(', ') : String(value);
+      }
+    }
+
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      ...corsHeaders,
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+
+    const writeSeqEvent = (seq: number) => {
+      if (reply.raw.destroyed || reply.raw.writableEnded) return;
+      reply.raw.write(`id: ${seq}\ndata: ${JSON.stringify({ seq })}\n\n`);
+    };
+
+    let closed = false;
+    const keepaliveTimer = setInterval(() => {
+      if (reply.raw.destroyed || reply.raw.writableEnded) return;
+      reply.raw.write(': keepalive\n\n');
+    }, 25_000);
+    keepaliveTimer.unref?.();
+
+    const unsubscribe = syncNotifier.subscribe(authenticatedUser.userId, (latestSeq) => {
+      writeSeqEvent(latestSeq);
+    });
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(keepaliveTimer);
+      unsubscribe();
+      activeStreamClosers.delete(cleanup);
+      if (!reply.raw.destroyed && !reply.raw.writableEnded) {
+        reply.raw.end();
+      }
+    };
+
+    activeStreamClosers.add(cleanup);
+    request.raw.on('close', cleanup);
+    request.raw.on('error', cleanup);
+
+    reply.raw.write(': connected\n\n');
+
+    // Immediately notify if this client is already behind the cached latest sequence.
+    try {
+      const cachedSeq = await cache.getSyncLatestSeq(authenticatedUser.userId);
+      if (cachedSeq !== null && cachedSeq > sinceSeq) {
+        writeSeqEvent(cachedSeq);
+      }
+    } catch {
+      // Fail open; client also runs a catch-up pull on connect.
+    }
+  });
 
   // Sync Compaction Checkpoint (authentication required)
   app.post('/api/sync/checkpoint', async (request, reply) => {

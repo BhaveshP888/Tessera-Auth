@@ -8,6 +8,26 @@ export const VectorClockSchema = z.record(z.string(), z.number().int().nonnegati
 export type VectorClock = z.infer<typeof VectorClockSchema>;
 
 /**
+ * Hybrid Logical Clock (HLC) stamp providing a deterministic total order across
+ * devices even when wall clocks drift or multiple edits happen in the same ms.
+ */
+export const HlcTimestampSchema = z.object({
+  physical: z.number().int().nonnegative(),
+  logical: z.number().int().nonnegative(),
+  deviceId: z.string().min(1),
+});
+export type HlcTimestamp = z.infer<typeof HlcTimestampSchema>;
+
+/**
+ * LWW-Element-Set entry for a single bookmark tag so tag removals survive sync.
+ */
+export const TagClockEntrySchema = z.object({
+  active: z.boolean(),
+  clock: HlcTimestampSchema,
+});
+export type TagClockEntry = z.infer<typeof TagClockEntrySchema>;
+
+/**
  * Tag model schema.
  */
 export const TagSchema = z.object({
@@ -17,6 +37,7 @@ export const TagSchema = z.object({
   icon: z.string().max(32).optional(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
+  hlc: HlcTimestampSchema.optional(),
 });
 export type Tag = z.infer<typeof TagSchema>;
 
@@ -33,6 +54,7 @@ export const CollectionSchema = z.object({
   sortOrder: z.number().int().default(0),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
+  hlc: HlcTimestampSchema.optional(),
 });
 export type Collection = z.infer<typeof CollectionSchema>;
 
@@ -142,6 +164,8 @@ export const BookmarkSchema = z.object({
   updatedAt: z.string().datetime(),
   deletedAt: z.string().datetime().nullable().default(null),
   versionClock: VectorClockSchema.default({}),
+  fieldClocks: z.record(z.string(), HlcTimestampSchema).optional(),
+  tagClocks: z.record(z.string(), TagClockEntrySchema).optional(),
   readerContent: ReaderContentSchema.optional(),
   highlights: z.array(HighlightSchema).optional(),
   archiveSnapshot: ArchiveSnapshotSchema.optional(),
