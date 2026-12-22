@@ -313,6 +313,11 @@ export interface LocalStoreEngineOptions {
   syncTransport?: SyncTransport;
   clientVersion?: string;
   onSnapshotReset?: (info: { snapshotKey?: string; snapshotSeq?: number }) => Promise<void> | void;
+  /**
+   * Store bookmarks individually (`bm_<id>` + `bm_index`) for O(1) incremental writes
+   * in IndexedDB instead of rewriting the entire bookmark array on every edit.
+   */
+  perRecordBookmarks?: boolean;
 }
 
 export interface FullBackupPayload {
@@ -353,6 +358,9 @@ export class LocalStoreEngine {
   private readonly relayTransport: RelayHttpTransport;
   private customTransport?: SyncTransport;
   private onSnapshotReset?: (info: { snapshotKey?: string; snapshotSeq?: number }) => Promise<void> | void;
+  private readonly perRecordBookmarks: boolean;
+  private persistedBookmarkIds = new Set<string>();
+  private sealedVaultEnvelopes = new Map<string, { signature: string; envelope: Record<string, unknown> }>();
 
   private gistConfig: GistConfig = {
     token: '',
@@ -384,6 +392,7 @@ export class LocalStoreEngine {
     this.relayTransport = new RelayHttpTransport(serverUrl, options.fetchFn, options.clientVersion);
     this.customTransport = options.syncTransport;
     this.onSnapshotReset = options.onSnapshotReset;
+    this.perRecordBookmarks = Boolean(options.perRecordBookmarks);
 
     // 1. Device ID
     const savedDeviceId = this.storage.getItem(`${this.prefix}deviceId`);
@@ -433,8 +442,38 @@ export class LocalStoreEngine {
     }
   }
 
-  private loadPersistedState(): void {
+  private loadRawBookmarksFromStorage(): any[] {
+    if (this.perRecordBookmarks) {
+      const indexRaw = this.storage.getItem(`${this.prefix}bm_index`);
+      if (indexRaw) {
+        try {
+          const ids = JSON.parse(indexRaw);
+          if (Array.isArray(ids)) {
+            const items: any[] = [];
+            for (const id of ids) {
+              if (typeof id !== 'string') continue;
+              const rawItem = this.storage.getItem(`${this.prefix}bm_${id}`);
+              if (!rawItem) continue;
+              try {
+                items.push(JSON.parse(rawItem));
+                this.persistedBookmarkIds.add(id);
+              } catch {
+                // Skip corrupted individual record without losing the rest of the library.
+              }
+            }
+            return items;
+          }
+        } catch {
+          // Fall through to legacy array key if index is corrupted.
+        }
+      }
+    }
     const rawBookmarks = this.safeJsonParse<any[]>('bookmarks', []);
+    return Array.isArray(rawBookmarks) ? rawBookmarks : [];
+  }
+
+  private loadPersistedState(): void {
+    const rawBookmarks = this.loadRawBookmarksFromStorage();
     this.bookmarks = Array.isArray(rawBookmarks)
       ? rawBookmarks
           .filter((b) => {
@@ -517,37 +556,21 @@ export class LocalStoreEngine {
     });
   }
 
-  private persistBookmarks(): void {
-    const isVaultUnlocked = this.vaultSession.isUnlocked();
-    const serialized = this.bookmarks.map((b) => {
-      if (b.isVault) {
-        if (isVaultUnlocked && b.url && b.title !== 'Locked Vault Item') {
-          try {
-            const sealed = this.vaultSession.seal(b);
-            return {
-              id: b.id,
-              isVault: true,
-              ciphertext: sealed.ciphertext,
-              nonce: sealed.nonce,
-              createdAt: b.createdAt,
-              updatedAt: b.updatedAt,
-              deletedAt: b.deletedAt || null,
-              isPinned: Boolean(b.isPinned),
-              isFavorite: Boolean(b.isFavorite),
-              isArchived: Boolean(b.isArchived),
-              collectionId: b.collectionId || null,
-              versionClock: b.versionClock || {},
-            };
-          } catch {
-            // Sealing fallback
-          }
+  private serializeBookmarkForStorage(b: Bookmark, isVaultUnlocked: boolean): Record<string, unknown> {
+    if (b.isVault) {
+      const signature = `${b.updatedAt}|${b.isPinned}|${b.isFavorite}|${b.isArchived}|${b.collectionId || ''}|${b.deletedAt || ''}`;
+      if (isVaultUnlocked && b.url && b.title !== 'Locked Vault Item') {
+        const cached = this.sealedVaultEnvelopes.get(b.id);
+        if (cached && cached.signature === signature) {
+          return cached.envelope;
         }
-        if ((b as any).ciphertext && (b as any).nonce) {
-          return {
+        try {
+          const sealed = this.vaultSession.seal(b);
+          const envelope: Record<string, unknown> = {
             id: b.id,
             isVault: true,
-            ciphertext: (b as any).ciphertext,
-            nonce: (b as any).nonce,
+            ciphertext: sealed.ciphertext,
+            nonce: sealed.nonce,
             createdAt: b.createdAt,
             updatedAt: b.updatedAt,
             deletedAt: b.deletedAt || null,
@@ -557,11 +580,71 @@ export class LocalStoreEngine {
             collectionId: b.collectionId || null,
             versionClock: b.versionClock || {},
           };
+          this.sealedVaultEnvelopes.set(b.id, { signature, envelope });
+          return envelope;
+        } catch {
+          // Sealing fallback
         }
       }
-      return b;
-    });
+      if ((b as any).ciphertext && (b as any).nonce) {
+        return {
+          id: b.id,
+          isVault: true,
+          ciphertext: (b as any).ciphertext,
+          nonce: (b as any).nonce,
+          createdAt: b.createdAt,
+          updatedAt: b.updatedAt,
+          deletedAt: b.deletedAt || null,
+          isPinned: Boolean(b.isPinned),
+          isFavorite: Boolean(b.isFavorite),
+          isArchived: Boolean(b.isArchived),
+          collectionId: b.collectionId || null,
+          versionClock: b.versionClock || {},
+        };
+      }
+    }
+    return b as unknown as Record<string, unknown>;
+  }
 
+  private persistBookmarks(changedIds?: ReadonlyArray<string>): void {
+    const isVaultUnlocked = this.vaultSession.isUnlocked();
+
+    if (this.perRecordBookmarks) {
+      const nextIds = new Set(this.bookmarks.map((b) => b.id));
+      const bookmarkById = new Map(this.bookmarks.map((b) => [b.id, b]));
+      const needsFullMigration = this.persistedBookmarkIds.size === 0 && this.bookmarks.length > 0;
+      const idsToWrite =
+        !changedIds || changedIds.length === 0 || needsFullMigration
+          ? Array.from(nextIds)
+          : changedIds;
+
+      for (const id of idsToWrite) {
+        const bookmark = bookmarkById.get(id);
+        if (!bookmark) continue;
+        const serialized = this.serializeBookmarkForStorage(bookmark, isVaultUnlocked);
+        this.storage.setItem(`${this.prefix}bm_${id}`, JSON.stringify(serialized));
+      }
+
+      let indexChanged = needsFullMigration || nextIds.size !== this.persistedBookmarkIds.size;
+      for (const oldId of Array.from(this.persistedBookmarkIds)) {
+        if (!nextIds.has(oldId)) {
+          this.storage.removeItem(`${this.prefix}bm_${oldId}`);
+          this.sealedVaultEnvelopes.delete(oldId);
+          indexChanged = true;
+        }
+      }
+      if (indexChanged) {
+        this.storage.setItem(`${this.prefix}bm_index`, JSON.stringify(Array.from(nextIds)));
+        // Drop legacy monolithic array only after EVERY per-record entry and index are written.
+        this.storage.removeItem(`${this.prefix}bookmarks`);
+      }
+      this.persistedBookmarkIds = nextIds;
+      return;
+    }
+
+    const serialized = this.bookmarks.map((b) =>
+      this.serializeBookmarkForStorage(b, isVaultUnlocked),
+    );
     this.persist('bookmarks', serialized);
   }
 
@@ -1767,7 +1850,7 @@ export class LocalStoreEngine {
     this.pendingDeltas.push(delta);
     this.bookmarks = [bookmarkWithEnvelope, ...this.bookmarks];
 
-    this.persistBookmarks();
+    this.persistBookmarks([bookmarkWithEnvelope.id]);
     this.persist('pendingDeltas', this.pendingDeltas);
     this.persist('deletedTombstones', this.mutationLog.getTombstones());
     if (isVaultItem && this.vaultSession.isUnlocked()) {
@@ -1812,17 +1895,38 @@ export class LocalStoreEngine {
         ? this.vaultSession.getVaultMasterKey()!
         : this.masterKey;
 
-    const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
-      bookmark: updated,
-      previousBookmark: existing,
-      key,
-      deviceId: this.deviceId,
-    });
+    const isVaultFlagChanged = Boolean(existing.isVault) !== Boolean(updated.isVault);
+    const { delta, updatedBookmark } = isVaultFlagChanged
+      ? this.mutationLog.recordBookmarkMutation({
+          bookmark: updated,
+          previousBookmark: existing,
+          key,
+          deviceId: this.deviceId,
+        })
+      : this.mutationLog.recordBookmarkPatchMutation({
+          previousBookmark: existing,
+          bookmark: updated,
+          key,
+          deviceId: this.deviceId,
+        });
 
-    const bookmarkWithEnvelope = updated.isVault
-      ? { ...updatedBookmark, ciphertext: delta.ciphertext, nonce: delta.nonce }
-      : updatedBookmark;
+    let bookmarkWithEnvelope: Bookmark = updatedBookmark;
+    if (updated.isVault && this.vaultSession.isUnlocked() && updated.url) {
+      const sealed = this.vaultSession.seal(updatedBookmark);
+      bookmarkWithEnvelope = {
+        ...updatedBookmark,
+        ciphertext: sealed.ciphertext,
+        nonce: sealed.nonce,
+      } as Bookmark;
+    } else if (updated.isVault && isVaultFlagChanged) {
+      bookmarkWithEnvelope = {
+        ...updatedBookmark,
+        ciphertext: delta.ciphertext,
+        nonce: delta.nonce,
+      } as Bookmark;
+    }
 
+    this.sealedVaultEnvelopes.delete(updatedBookmark.id);
     this.bookmarks = [
       ...this.bookmarks.slice(0, existingIndex),
       bookmarkWithEnvelope,
@@ -1830,7 +1934,7 @@ export class LocalStoreEngine {
     ];
 
     this.pendingDeltas.push(delta);
-    this.persistBookmarks();
+    this.persistBookmarks([updatedBookmark.id]);
     this.persist('pendingDeltas', this.pendingDeltas);
     if (updated.isVault && this.vaultSession.isUnlocked()) {
       this.armAutoLockTimer();
@@ -2189,7 +2293,7 @@ export class LocalStoreEngine {
     ];
     this.pendingDeltas.push(delta);
 
-    this.persistBookmarks();
+    this.persistBookmarks([bookmarkWithEnvelope.id]);
     this.persist('pendingDeltas', this.pendingDeltas);
     this.persist('deletedTombstones', this.mutationLog.getTombstones());
     if (restored.isVault && this.vaultSession.isUnlocked()) {
@@ -2324,6 +2428,7 @@ export class LocalStoreEngine {
     }
 
     let bookmarksChanged = false;
+    const changedBookmarkIds: string[] = [];
     this.bookmarks = this.bookmarks.map((b) => {
       if (b.tags.some((t) => removedNames.has(t.toLowerCase()))) {
         const cleaned: Bookmark = {
@@ -2331,11 +2436,13 @@ export class LocalStoreEngine {
           tags: b.tags.filter((t) => !removedNames.has(t.toLowerCase())),
         };
         bookmarksChanged = true;
+        changedBookmarkIds.push(b.id);
+        this.sealedVaultEnvelopes.delete(b.id);
         if (!cleaned.isVault || this.vaultSession.isUnlocked()) {
           const key = cleaned.isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
-          const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
-            bookmark: cleaned,
+          const { delta, updatedBookmark } = this.mutationLog.recordBookmarkPatchMutation({
             previousBookmark: b,
+            bookmark: cleaned,
             key,
             deviceId: this.deviceId,
           });
@@ -2348,7 +2455,7 @@ export class LocalStoreEngine {
     });
 
     if (bookmarksChanged) {
-      this.persistBookmarks();
+      this.persistBookmarks(changedBookmarkIds);
     }
     this.persist('tags', this.tags);
     this.persist('deletedTombstones', this.mutationLog.getTombstones());

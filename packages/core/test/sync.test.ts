@@ -172,4 +172,111 @@ describe('Sync & Vector Clocks', () => {
     expect(devB.getBookmarks().length).toBe(1);
     expect(devB.getBookmarks()[0]!.deletedAt).toBeNull();
   });
+
+  it('emits tiny bookmark_patch deltas for metadata edits without re-uploading large reader content', async () => {
+    const relayLog: Array<{ seq: number; delta: any }> = [];
+    const makeTransport = () => ({
+      async push({ deltas }: { deltas: any[] }) {
+        const startSeq = relayLog.length + 1;
+        for (const delta of deltas) {
+          relayLog.push({ seq: relayLog.length + 1, delta });
+        }
+        return {
+          success: true,
+          startSeq,
+          endSeq: relayLog.length,
+          latestSeq: relayLog.length,
+          accepted: deltas.length,
+          duplicates: 0,
+        };
+      },
+      async pull({ sinceCursor }: { sinceCursor: number }) {
+        return {
+          success: true,
+          deltas: relayLog.filter((e) => e.seq > sinceCursor).map((e) => e.delta),
+          nextCursor: relayLog.length,
+          hasMore: false,
+        };
+      },
+    });
+
+    const devA = new LocalStoreEngine({ storage: new MemoryStorageAdapter(), deviceId: 'dev-A', syncTransport: makeTransport() });
+    const devB = new LocalStoreEngine({ storage: new MemoryStorageAdapter(), deviceId: 'dev-B', syncTransport: makeTransport() });
+    devB.setMasterKey(devA.getMasterKeyBase64());
+
+    const bigText = 'A'.repeat(50_000);
+    const created = devA.addBookmark({
+      url: 'https://longread.example',
+      title: 'Long Article',
+      readerContent: {
+        title: 'Long Article',
+        excerpt: 'Summary',
+        text: bigText,
+        paragraphs: [bigText],
+        wordCount: 1,
+        readingMinutes: 1,
+        capturedAt: new Date().toISOString(),
+      },
+    });
+    await devA.sync();
+    await devB.sync();
+
+    const beforeCount = relayLog.length;
+    devA.updateBookmark(created.id, { isPinned: true });
+    await devA.sync();
+
+    const patchEntry = relayLog.slice(beforeCount).find((e) => e.delta.entityType === 'bookmark_patch');
+    expect(patchEntry).toBeDefined();
+    // Pinning a 50 KB+ bookmark must produce a tiny (<1 KB) encrypted patch delta.
+    expect(patchEntry!.delta.ciphertext.length).toBeLessThan(1024);
+
+    await devB.sync();
+    const syncedOnB = devB.getBookmarks().find((b) => b.id === created.id)!;
+    expect(syncedOnB.isPinned).toBe(true);
+    expect(syncedOnB.readerContent?.text.length).toBe(50_000);
+  });
+
+  it('migrates legacy bookmarks array to O(1) per-record storage and only writes changed records', () => {
+    const base = new MemoryStorageAdapter();
+    const writeCounts = new Map<string, number>();
+    const trackedStorage = {
+      getItem: (k: string) => base.getItem(k),
+      setItem: (k: string, v: string) => {
+        writeCounts.set(k, (writeCounts.get(k) ?? 0) + 1);
+        base.setItem(k, v);
+      },
+      removeItem: (k: string) => base.removeItem(k),
+      clear: () => base.clear(),
+    };
+
+    // Seed via legacy monolithic array
+    const seedEngine = new LocalStoreEngine({ storage: base });
+    const b1 = seedEngine.addBookmark({ url: 'https://one.example', title: 'One' });
+    const b2 = seedEngine.addBookmark({ url: 'https://two.example', title: 'Two' });
+    const b3 = seedEngine.addBookmark({ url: 'https://three.example', title: 'Three' });
+    expect(base.getItem('tessera_v1_bookmarks')).not.toBeNull();
+
+    // Open with perRecordBookmarks enabled -> migrates cleanly on first write
+    const perRecord = new LocalStoreEngine({ storage: trackedStorage, perRecordBookmarks: true });
+    expect(perRecord.getBookmarks().length).toBe(3);
+
+    perRecord.updateBookmark(b1.id, { isFavorite: true });
+    expect(base.getItem('tessera_v1_bookmarks')).toBeNull();
+    expect(base.getItem('tessera_v1_bm_index')).not.toBeNull();
+
+    // Second edit to b1 must write ONLY tessera_v1_bm_<b1.id>, never b2 or b3.
+    writeCounts.clear();
+    perRecord.updateBookmark(b1.id, { isPinned: true });
+    expect(writeCounts.get(`tessera_v1_bm_${b1.id}`)).toBe(1);
+    expect(writeCounts.get(`tessera_v1_bm_${b2.id}`)).toBeUndefined();
+    expect(writeCounts.get(`tessera_v1_bm_${b3.id}`)).toBeUndefined();
+    expect(writeCounts.get('tessera_v1_bm_index')).toBeUndefined();
+
+    // Fresh reload hydrates all 3 records with b1 updates preserved.
+    const reloaded = new LocalStoreEngine({ storage: base, perRecordBookmarks: true });
+    expect(reloaded.getBookmarks().length).toBe(3);
+    const reloadedB1 = reloaded.getBookmarks().find((b) => b.id === b1.id)!;
+    expect(reloadedB1.isFavorite).toBe(true);
+    expect(reloadedB1.isPinned).toBe(true);
+  });
 });

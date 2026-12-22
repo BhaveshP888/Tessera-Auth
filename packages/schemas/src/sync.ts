@@ -6,6 +6,7 @@ import { VectorClockSchema } from './bookmarks.js';
  */
 export const SyncEntityTypeSchema = z.enum([
   'bookmark',
+  'bookmark_patch',
   'tag',
   'collection',
   'tombstone',

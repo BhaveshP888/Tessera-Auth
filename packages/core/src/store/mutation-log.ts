@@ -20,6 +20,17 @@ import {
 } from '../sync/index.js';
 import { getCollectionColor } from './engine.js';
 
+export interface BookmarkPatchPayload {
+  kind: 'patch';
+  id: string;
+  fields: Partial<Bookmark>;
+  fieldClocks: Record<string, HlcTimestamp>;
+  tagClocks?: Record<string, TagClockEntry>;
+  tagDisplayNames?: Record<string, string>;
+  updatedAt: string;
+  versionClock: Record<string, number>;
+}
+
 export const VAULT_CONFIG_ENTITY_ID = 'vault-config';
 
 export interface ReconcileParams {
@@ -212,6 +223,110 @@ export class MutationLog {
     const delta: SyncDelta = {
       id: crypto.randomUUID(),
       entityType: isDeleted ? 'tombstone' : 'bookmark',
+      entityId: bookmark.id,
+      deviceId,
+      lamportTs: clock[deviceId] || 1,
+      vectorClock: clock,
+      ciphertext: sealed.ciphertext,
+      nonce: sealed.nonce,
+      createdAt: now,
+    };
+
+    return { delta, updatedBookmark };
+  }
+
+  /**
+   * Records a tiny field-level encrypted patch delta for updates so toggling a flag
+   * (like isPinned) on a bookmark with large reader/archive content sends ~200 bytes
+   * instead of re-encrypting and uploading the entire record.
+   */
+  public recordBookmarkPatchMutation(params: {
+    previousBookmark: Bookmark;
+    bookmark: Bookmark;
+    key: Uint8Array;
+    deviceId: string;
+  }): { delta: SyncDelta; updatedBookmark: Bookmark } {
+    const { previousBookmark, bookmark, key, deviceId } = params;
+    const hlc = this.nextHlc(deviceId);
+    const now = new Date(hlc.physical).toISOString();
+    const clock = incrementVectorClock(bookmark.versionClock || {}, deviceId);
+
+    const changedFields: Partial<Bookmark> = {};
+    const changedFieldClocks: Record<string, HlcTimestamp> = {};
+    const nextFieldClocks: Record<string, HlcTimestamp> = {
+      ...(bookmark.fieldClocks ?? {}),
+    };
+
+    for (const field of MERGEABLE_BOOKMARK_FIELDS) {
+      const prevVal = previousBookmark[field];
+      const nextVal = bookmark[field];
+      if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
+        (changedFields as Record<string, unknown>)[field] = nextVal;
+        changedFieldClocks[field] = hlc;
+        nextFieldClocks[field] = hlc;
+      }
+    }
+
+    const nextTagClocks: Record<string, TagClockEntry> = {
+      ...(previousBookmark.tagClocks ?? {}),
+      ...(bookmark.tagClocks ?? {}),
+    };
+    const changedTagClocks: Record<string, TagClockEntry> = {};
+    const tagDisplayNames: Record<string, string> = {};
+
+    const prevTagMap = new Map<string, string>();
+    for (const t of previousBookmark.tags) {
+      const clean = t.trim();
+      if (clean) prevTagMap.set(clean.toLowerCase(), clean);
+    }
+    const nextTagMap = new Map<string, string>();
+    for (const t of bookmark.tags) {
+      const clean = t.trim();
+      if (clean) nextTagMap.set(clean.toLowerCase(), clean);
+    }
+
+    for (const [tagKey, display] of nextTagMap) {
+      const existing = nextTagClocks[tagKey];
+      if (!prevTagMap.has(tagKey) || !existing || !existing.active) {
+        const entry: TagClockEntry = { active: true, clock: hlc };
+        nextTagClocks[tagKey] = entry;
+        changedTagClocks[tagKey] = entry;
+        tagDisplayNames[tagKey] = display;
+      }
+    }
+    for (const [tagKey, display] of prevTagMap) {
+      if (!nextTagMap.has(tagKey)) {
+        const entry: TagClockEntry = { active: false, clock: hlc };
+        nextTagClocks[tagKey] = entry;
+        changedTagClocks[tagKey] = entry;
+        tagDisplayNames[tagKey] = display;
+      }
+    }
+
+    const updatedBookmark: Bookmark = {
+      ...bookmark,
+      updatedAt: now,
+      versionClock: clock,
+      fieldClocks: nextFieldClocks,
+      tagClocks: nextTagClocks,
+    };
+
+    const patchPayload: BookmarkPatchPayload = {
+      kind: 'patch',
+      id: bookmark.id,
+      fields: changedFields,
+      fieldClocks: changedFieldClocks,
+      ...(Object.keys(changedTagClocks).length > 0 ? { tagClocks: changedTagClocks, tagDisplayNames } : {}),
+      updatedAt: now,
+      versionClock: clock,
+    };
+
+    const recordKey = deriveRecordKey(key, bookmark.id);
+    const sealed = sealRecord(recordKey, patchPayload);
+
+    const delta: SyncDelta = {
+      id: crypto.randomUUID(),
+      entityType: 'bookmark_patch',
       entityId: bookmark.id,
       deviceId,
       lamportTs: clock[deviceId] || 1,
@@ -556,7 +671,137 @@ export class MutationLog {
         continue;
       }
 
-      // 2. Handle Bookmark deltas
+      // 2. Handle field-level Bookmark Patch deltas (~200 bytes for metadata edits)
+      if (delta.entityType === 'bookmark_patch') {
+        const recordKey = deriveRecordKey(masterKey, delta.entityId);
+        let unsealedPatch = unsealRecord<BookmarkPatchPayload>(recordKey, delta.ciphertext, delta.nonce);
+        if (!unsealedPatch.data && vaultMasterKey) {
+          const vRecordKey = deriveRecordKey(vaultMasterKey, delta.entityId);
+          unsealedPatch = unsealRecord<BookmarkPatchPayload>(vRecordKey, delta.ciphertext, delta.nonce);
+        }
+
+        if (!unsealedPatch.data || unsealedPatch.data.kind !== 'patch') {
+          deferredVaultDeltas.push(delta);
+          continue;
+        }
+
+        const patch = unsealedPatch.data;
+        const existingIndex = bookmarks.findIndex((b) => b.id === patch.id);
+        if (existingIndex < 0) {
+          // Base bookmark hasn't arrived or vault was wiped; keep patch if deleted tombstone absent.
+          if (!this.tombstones[patch.id]) {
+            deferredVaultDeltas.push(delta);
+          }
+          continue;
+        }
+
+        const local = bookmarks[existingIndex]!;
+        const localFallback = hlcFromLegacyTimestamp(
+          local.updatedAt,
+          deviceId,
+          local.versionClock?.[deviceId] ?? 0,
+        );
+        const nextFieldClocks: Record<string, HlcTimestamp> = {
+          ...(local.fieldClocks ?? {}),
+        };
+        const mergedRecord: Record<string, unknown> = { ...local };
+        let latestPhysical = new Date(local.updatedAt).getTime() || 0;
+
+        for (const [field, incomingVal] of Object.entries(patch.fields)) {
+          const incomingClock =
+            patch.fieldClocks?.[field] ??
+            hlcFromLegacyTimestamp(patch.updatedAt || delta.createdAt, delta.deviceId, delta.lamportTs);
+          this.hlc = receiveHlc(this.hlc, incomingClock);
+          const localClock = local.fieldClocks?.[field] ?? localFallback;
+          if (compareHlc(incomingClock, localClock) > 0) {
+            mergedRecord[field] = incomingVal;
+            nextFieldClocks[field] = incomingClock;
+            if (incomingClock.physical > latestPhysical) {
+              latestPhysical = incomingClock.physical;
+            }
+          }
+        }
+
+        const mergedTagClocks: Record<string, TagClockEntry> = {
+          ...(local.tagClocks ?? {}),
+        };
+        const displayNames = new Map<string, string>();
+        for (const t of local.tags) {
+          const clean = t.trim();
+          if (clean) {
+            const k = clean.toLowerCase();
+            displayNames.set(k, clean);
+            if (!mergedTagClocks[k]) {
+              mergedTagClocks[k] = { active: true, clock: localFallback };
+            }
+          }
+        }
+        if (patch.tagClocks) {
+          for (const [rawKey, entry] of Object.entries(patch.tagClocks)) {
+            const k = rawKey.trim().toLowerCase();
+            this.hlc = receiveHlc(this.hlc, entry.clock);
+            const existing = mergedTagClocks[k];
+            if (!existing || compareHlc(entry.clock, existing.clock) > 0) {
+              mergedTagClocks[k] = entry;
+              if (entry.clock.physical > latestPhysical) {
+                latestPhysical = entry.clock.physical;
+              }
+            }
+            const display = patch.tagDisplayNames?.[rawKey] ?? patch.tagDisplayNames?.[k];
+            if (display) {
+              displayNames.set(k, display);
+              if (entry.active) {
+                ensureTagRegistered(display);
+              }
+            }
+          }
+        }
+
+        const nextTags: string[] = [];
+        for (const [k, entry] of Object.entries(mergedTagClocks)) {
+          if (entry.active) {
+            nextTags.push(displayNames.get(k) ?? k);
+          }
+        }
+
+        const candidateCol = (mergedRecord['collectionId'] as string | null | undefined);
+        if (candidateCol) {
+          const matched = findOrAddCollection(candidateCol);
+          mergedRecord['collectionId'] = matched.id;
+        }
+
+        const mergedVersionClock: Record<string, number> = { ...(local.versionClock ?? {}) };
+        for (const [dev, count] of Object.entries(patch.versionClock ?? {})) {
+          mergedVersionClock[dev] = Math.max(mergedVersionClock[dev] ?? 0, count);
+        }
+
+        const updatedBookmark: Bookmark = {
+          ...(mergedRecord as Bookmark),
+          tags: nextTags,
+          tagClocks: mergedTagClocks,
+          fieldClocks: nextFieldClocks,
+          updatedAt: latestPhysical > 0 ? new Date(latestPhysical).toISOString() : patch.updatedAt,
+          versionClock: mergedVersionClock,
+        };
+
+        // Honor soft-delete/restore patches on the tombstone map too.
+        if (patch.fields.deletedAt !== undefined) {
+          const delClock = patch.fieldClocks?.['deletedAt'];
+          if (updatedBookmark.deletedAt) {
+            this.recordTombstone(patch.id, updatedBookmark.deletedAt, delClock);
+            bookmarks = bookmarks.filter((b) => b.id !== patch.id);
+          } else {
+            this.clearTombstone(patch.id);
+            bookmarks[existingIndex] = updatedBookmark;
+          }
+        } else {
+          bookmarks[existingIndex] = updatedBookmark;
+        }
+        pulledCount++;
+        continue;
+      }
+
+      // 3. Handle full Bookmark deltas
       const recordKey = deriveRecordKey(masterKey, delta.entityId);
       let unsealed = unsealRecord<Bookmark>(recordKey, delta.ciphertext, delta.nonce);
 

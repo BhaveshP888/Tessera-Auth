@@ -46,6 +46,7 @@ export function createWebEngine(syncServerUrl: string, fetchFn?: typeof fetch): 
   let engine!: LocalStoreEngine;
   engine = new LocalStoreEngine({
     ...(preparedAdapter ? { storage: preparedAdapter } : {}),
+    perRecordBookmarks: true,
     syncServerUrl,
     fetchFn,
     onSnapshotReset: async ({ snapshotKey, snapshotSeq }) => {
