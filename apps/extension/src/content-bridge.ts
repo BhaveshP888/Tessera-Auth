@@ -7,6 +7,7 @@
 const BRIDGE_CHANNEL = 'tessera-bridge' as const;
 
 const DEFAULT_ALLOWED_HTTPS_ORIGINS = [
+  'https://tesserabm.pages.dev',
   'https://tesserabm.vercel.app',
   'https://tessera-auth.vercel.app',
 ];

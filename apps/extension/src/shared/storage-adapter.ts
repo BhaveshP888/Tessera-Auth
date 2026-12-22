@@ -1,6 +1,6 @@
 import type { IStorageAdapter } from '@tessera/core';
 
-const FALLBACK_SERVER_URL = 'https://tesserabm.vercel.app';
+const FALLBACK_SERVER_URL = 'https://tessera-auth.onrender.com';
 const envServerUrl = (import.meta as { env?: Record<string, string | undefined> }).env?.[
   'VITE_API_URL'
 ];

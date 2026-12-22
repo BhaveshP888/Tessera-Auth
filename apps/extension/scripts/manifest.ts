@@ -1,4 +1,5 @@
 const DEFAULT_ALLOWED_HTTPS_ORIGINS = [
+  'https://tesserabm.pages.dev',
   'https://tesserabm.vercel.app',
   'https://tessera-auth.vercel.app',
 ] as const;

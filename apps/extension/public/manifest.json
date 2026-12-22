@@ -4,7 +4,7 @@
   "short_name": "Tessera",
   "version": "2.0.0",
   "description": "Quick-save bookmarks, notes, and tags into your local-first, E2E encrypted Tessera library with zero AI.",
-  "homepage_url": "https://tesserabm.vercel.app",
+  "homepage_url": "https://tesserabm.pages.dev",
   "minimum_chrome_version": "116",
   "commands": {
     "_execute_action": {

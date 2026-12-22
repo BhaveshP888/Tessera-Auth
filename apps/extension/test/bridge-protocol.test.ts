@@ -92,6 +92,7 @@ describe('bridge-protocol', () => {
     expect(ALLOWED_BRIDGE_ORIGIN_PATTERNS).toEqual([
       'http://localhost',
       'http://127.0.0.1',
+      'https://tesserabm.pages.dev',
       'https://tesserabm.vercel.app',
       'https://tessera-auth.vercel.app',
     ]);
@@ -201,6 +202,7 @@ describe('bridge-protocol', () => {
     expect(isAllowedBridgeOrigin('http://localhost:3000')).toBe(true);
     expect(isAllowedBridgeOrigin('http://127.0.0.1')).toBe(true);
     expect(isAllowedBridgeOrigin('http://127.0.0.1:8787')).toBe(true);
+    expect(isAllowedBridgeOrigin('https://tesserabm.pages.dev')).toBe(true);
     expect(isAllowedBridgeOrigin('https://tesserabm.vercel.app')).toBe(true);
     expect(isAllowedBridgeOrigin('https://tessera-auth.vercel.app')).toBe(true);
 

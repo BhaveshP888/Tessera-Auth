@@ -77,6 +77,7 @@ describe('Extension release manifests', () => {
 
   it('resolves allowed HTTPS bridge origins from config or defaults', () => {
     expect(parseAllowedBridgeOrigins(undefined)).toEqual([
+      'https://tesserabm.pages.dev',
       'https://tesserabm.vercel.app',
       'https://tessera-auth.vercel.app',
     ]);

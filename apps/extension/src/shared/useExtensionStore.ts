@@ -471,6 +471,14 @@ async function toggleBookmarkFlag(
   return updateBookmark(id, { [flag]: !existing[flag] });
 }
 
+export function getExtensionAuthToken(): string | null {
+  return engine?.getAuthToken() ?? null;
+}
+
+export function getExtensionSyncCursor(): number {
+  return engine?.getSyncCursor() ?? 0;
+}
+
 export async function initExtensionStore(deps?: InitExtensionStoreDeps): Promise<void> {
   activeStorageArea = deps?.storageArea;
   activeSessionArea = deps?.sessionArea;

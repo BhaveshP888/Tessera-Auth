@@ -17,7 +17,7 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { findDuplicateGroups, searchBookmarksWithContent } from '@tessera/core';
+import { SyncEventStream, findDuplicateGroups, searchBookmarksWithContent } from '@tessera/core';
 import type { Bookmark, Collection } from '@tessera/schemas';
 
 import { AccountMenu } from '../components/AccountMenu.js';
@@ -30,7 +30,12 @@ import { VaultGate } from '../components/VaultGate.js';
 import { VaultSecurityPanel } from '../components/VaultSecurityPanel.js';
 import { parseRuntimeMessage } from '../shared/bridge-protocol.js';
 import { validateHttpUrl } from '../shared/url-match.js';
-import { initExtensionStore, useExtensionStore } from '../shared/useExtensionStore.js';
+import {
+  getExtensionAuthToken,
+  getExtensionSyncCursor,
+  initExtensionStore,
+  useExtensionStore,
+} from '../shared/useExtensionStore.js';
 
 type LibrarySection = 'all' | 'favorites' | 'pinned' | 'archived' | 'vault';
 
@@ -91,6 +96,38 @@ export const SidePanelApp: React.FC = () => {
   const [showVaultSecurity, setShowVaultSecurity] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const serverUrl = useExtensionStore((s) => s.serverUrl);
+
+  // Realtime SSE invalidations while the side panel is open and authenticated.
+  useEffect(() => {
+    if (!isInitialized || !isAuthenticated) return;
+
+    const stream = new SyncEventStream({
+      getServerUrl: () => serverUrl,
+      getAuthToken: () => getExtensionAuthToken(),
+      getCursor: () => getExtensionSyncCursor(),
+      onSeqAdvanced: () => {
+        void performSync();
+      },
+    });
+    stream.start();
+
+    const handleReconnect = (): void => {
+      if (document.visibilityState === 'visible') {
+        void performSync();
+        stream.reconnectNow();
+      }
+    };
+
+    window.addEventListener('online', handleReconnect);
+    document.addEventListener('visibilitychange', handleReconnect);
+
+    return () => {
+      window.removeEventListener('online', handleReconnect);
+      document.removeEventListener('visibilitychange', handleReconnect);
+      stream.stop();
+    };
+  }, [isAuthenticated, isInitialized, performSync, serverUrl]);
 
   useEffect(() => {
     let isMounted = true;
