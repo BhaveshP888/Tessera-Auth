@@ -2797,7 +2797,21 @@ export class LocalStoreEngine {
   }> {
     if (this.isSyncing) return { success: false, pulledCount: 0, pushedCount: 0 };
 
-    const lockResult = await this.withCrossTabSyncLock(() => this.runSyncCycle(forceFullPush));
+    const lockResult = await this.withCrossTabSyncLock(async () => {
+      const first = await this.runSyncCycle(forceFullPush);
+      if (
+        !first.success &&
+        first.statusCode === 401 &&
+        this.authToken &&
+        this.storage.getItem(`${this.prefix}refreshToken`)
+      ) {
+        const refreshed = await this.checkAuthSession();
+        if (refreshed.success && this.authToken) {
+          return this.runSyncCycle(forceFullPush);
+        }
+      }
+      return first;
+    });
     if (!lockResult.acquired || !lockResult.value) {
       return { success: false, pulledCount: 0, pushedCount: 0 };
     }

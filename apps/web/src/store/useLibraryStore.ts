@@ -805,6 +805,9 @@ if (typeof window !== 'undefined') {
     onSeqAdvanced: () => {
       syncIfSignedIn();
     },
+    onAuthExpired: () => {
+      void engine.checkAuthSession().catch(() => {});
+    },
   });
 
   const reconcileStreamLifecycle = () => {

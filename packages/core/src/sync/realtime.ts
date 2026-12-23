@@ -3,6 +3,7 @@ export interface SyncEventStreamOptions {
   getAuthToken: () => string | null;
   getCursor: () => number;
   onSeqAdvanced: (seq: number) => void;
+  onAuthExpired?: () => void;
   onConnectionChange?: (isConnected: boolean) => void;
   fetchFn?: typeof fetch;
 }
@@ -137,9 +138,12 @@ export class SyncEventStream {
 
       if (!response.ok || !response.body) {
         this.setConnected(false);
-        // Stop retrying on permanent auth rejections; caller can restart after login/refresh.
+        // Stop retrying on permanent auth rejections; caller can refresh/restart after login.
         if (response.status === 401 || response.status === 403 || response.status === 429) {
           this.running = false;
+          if (response.status === 401) {
+            this.options.onAuthExpired?.();
+          }
           return;
         }
         this.scheduleReconnect();
