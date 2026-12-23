@@ -16,6 +16,7 @@ import { AuthPanel } from '../components/AuthPanel.js';
 import { BookmarkForm } from '../components/BookmarkForm.js';
 import { VaultGate } from '../components/VaultGate.js';
 import { parseRuntimeMessage } from '../shared/bridge-protocol.js';
+import { captureActiveTabMetadata } from '../shared/dom-metadata.js';
 import { findDuplicateBookmark, validateHttpUrl } from '../shared/url-match.js';
 import { initExtensionStore, useExtensionStore } from '../shared/useExtensionStore.js';
 import { consumePendingClip, type PendingClipDraft } from '../shared/vault-bridge.js';
@@ -23,6 +24,10 @@ import { consumePendingClip, type PendingClipDraft } from '../shared/vault-bridg
 interface ActiveTabInfo {
   url: string;
   title: string;
+  description: string;
+  faviconUrl: string;
+  previewImageUrl: string;
+  selectedText: string;
   windowId: number | undefined;
 }
 
@@ -47,6 +52,10 @@ export const PopupApp: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTabInfo>({
     url: '',
     title: '',
+    description: '',
+    faviconUrl: '',
+    previewImageUrl: '',
+    selectedText: '',
     windowId: undefined,
   });
   const [isTabReady, setIsTabReady] = useState<boolean>(
@@ -67,15 +76,36 @@ export const PopupApp: React.FC = () => {
     if (typeof chrome !== 'undefined' && chrome.tabs?.query) {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         const tab = tabs[0];
-        if (tab) {
-          const validated = tab.url ? validateHttpUrl(tab.url) : null;
+        if (!tab) {
+          setIsTabReady(true);
+          return;
+        }
+        const validated = tab.url ? validateHttpUrl(tab.url) : null;
+        if (!validated) {
           setActiveTab({
-            url: validated ?? '',
+            url: '',
             title: tab.title ?? '',
+            description: '',
+            faviconUrl: '',
+            previewImageUrl: '',
+            selectedText: '',
             windowId: tab.windowId,
           });
+          setIsTabReady(true);
+          return;
         }
-        setIsTabReady(true);
+        void captureActiveTabMetadata(tab.id, validated, tab.title ?? '').then((meta) => {
+          setActiveTab({
+            url: meta.url,
+            title: meta.title,
+            description: meta.description,
+            faviconUrl: meta.faviconUrl,
+            previewImageUrl: meta.previewImageUrl,
+            selectedText: meta.selectedText,
+            windowId: tab.windowId,
+          });
+          setIsTabReady(true);
+        });
       });
     } else {
       setIsTabReady(true);
@@ -181,7 +211,11 @@ export const PopupApp: React.FC = () => {
 
   const initialUrl = pendingClip?.url || activeTab.url;
   const initialTitle = pendingClip?.title || activeTab.title;
-  const initialNotes = pendingClip?.notes || '';
+  const initialDescription = pendingClip ? '' : activeTab.description;
+  const initialFaviconUrl = pendingClip ? '' : activeTab.faviconUrl;
+  const initialPreviewImageUrl = pendingClip ? '' : activeTab.previewImageUrl;
+  const initialNotes =
+    pendingClip?.notes || (activeTab.selectedText ? `"${activeTab.selectedText}"` : '');
 
   const duplicateBookmark =
     isAuthenticated && initialUrl
@@ -453,6 +487,9 @@ export const PopupApp: React.FC = () => {
                 <BookmarkForm
                   initialUrl={initialUrl}
                   initialTitle={initialTitle}
+                  initialDescription={initialDescription}
+                  initialFaviconUrl={initialFaviconUrl}
+                  initialPreviewImageUrl={initialPreviewImageUrl}
                   initialNotes={initialNotes}
                   editingBookmark={isEditingDuplicate ? duplicateBookmark : null}
                   onSaved={(bookmark) => {

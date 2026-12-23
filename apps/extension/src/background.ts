@@ -13,6 +13,7 @@ import {
   parseRuntimeMessage,
   type ExtensionRuntimeMessage,
 } from './shared/bridge-protocol.js';
+import { captureActiveTabMetadata } from './shared/dom-metadata.js';
 import {
   DEFAULT_SERVER_URL,
   ExtensionStorageAdapter,
@@ -392,11 +393,18 @@ export async function setupInstalledState(): Promise<void> {
   await ensurePeriodicSyncAlarm();
 }
 
+export interface SaveBookmarkMetadata {
+  description?: string;
+  faviconUrl?: string;
+  previewImageUrl?: string;
+}
+
 export async function saveBookmarkUrl(
   safeUrl: string,
   title: string,
   notes = '',
   tabId?: number,
+  metadata?: SaveBookmarkMetadata,
 ): Promise<void> {
   const { adapter, engine } = await hydrateBackgroundEngine();
   try {
@@ -446,11 +454,28 @@ export async function saveBookmarkUrl(
         url: safeUrl,
         title,
         notes,
+        description: metadata?.description || '',
+        faviconUrl: metadata?.faviconUrl || '',
+        previewImageUrl: metadata?.previewImageUrl || '',
         tags: ['quick-save'],
       });
-    } else if (notes) {
-      const mergedNotes = duplicate.notes ? `${duplicate.notes}\n\n${notes}` : notes;
-      engine.updateBookmark(duplicate.id, { notes: mergedNotes });
+    } else if (notes || metadata?.description || metadata?.faviconUrl || metadata?.previewImageUrl) {
+      const updates: Record<string, string> = {};
+      if (notes) {
+        updates['notes'] = duplicate.notes ? `${duplicate.notes}\n\n${notes}` : notes;
+      }
+      if (!duplicate.description && metadata?.description) {
+        updates['description'] = metadata.description;
+      }
+      if (!duplicate.faviconUrl && metadata?.faviconUrl) {
+        updates['faviconUrl'] = metadata.faviconUrl;
+      }
+      if (!duplicate.previewImageUrl && metadata?.previewImageUrl) {
+        updates['previewImageUrl'] = metadata.previewImageUrl;
+      }
+      if (Object.keys(updates).length > 0) {
+        engine.updateBookmark(duplicate.id, updates);
+      }
     }
 
     await adapter.flush();
@@ -497,11 +522,18 @@ export async function handleContextMenuClick(
   }
 
   const tabId = typeof tab?.id === 'number' && tab.id >= 0 ? tab.id : undefined;
-  const selectionText = typeof info.selectionText === 'string' ? info.selectionText.trim() : '';
+  const fallbackTitle = (typeof tab?.title === 'string' ? tab.title.trim() : '') || safeUrl;
+  const captured = await captureActiveTabMetadata(tabId, safeUrl, fallbackTitle);
+  const selectionText =
+    (typeof info.selectionText === 'string' ? info.selectionText.trim() : '') ||
+    captured.selectedText;
   const notes = selectionText ? `"${selectionText}"` : '';
-  const title = (typeof tab?.title === 'string' ? tab.title.trim() : '') || safeUrl;
 
-  await saveBookmarkUrl(safeUrl, title, notes, tabId);
+  await saveBookmarkUrl(safeUrl, captured.title, notes, tabId, {
+    description: captured.description,
+    faviconUrl: captured.faviconUrl,
+    previewImageUrl: captured.previewImageUrl,
+  });
 }
 
 async function promptAuthenticationForSave(tabId?: number): Promise<void> {
@@ -627,9 +659,15 @@ export async function handleCommand(command: string): Promise<void> {
       if (!activeTab || !safeUrl) return;
       const tabId =
         typeof activeTab.id === 'number' && activeTab.id >= 0 ? activeTab.id : undefined;
-      const title =
+      const fallbackTitle =
         (typeof activeTab.title === 'string' ? activeTab.title.trim() : '') || safeUrl;
-      await saveBookmarkUrl(safeUrl, title, '', tabId);
+      const captured = await captureActiveTabMetadata(tabId, safeUrl, fallbackTitle);
+      const notes = captured.selectedText ? `"${captured.selectedText}"` : '';
+      await saveBookmarkUrl(safeUrl, captured.title, notes, tabId, {
+        description: captured.description,
+        faviconUrl: captured.faviconUrl,
+        previewImageUrl: captured.previewImageUrl,
+      });
     } catch {
       // Ignore command failures when no active window/tab is available
     }

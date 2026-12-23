@@ -27,6 +27,9 @@ import { useExtensionStore } from '../shared/useExtensionStore.js';
 export interface BookmarkFormProps {
   initialUrl?: string;
   initialTitle?: string;
+  initialDescription?: string;
+  initialFaviconUrl?: string;
+  initialPreviewImageUrl?: string;
   initialNotes?: string;
   editingBookmark?: Bookmark | null;
   defaultIsVault?: boolean;
@@ -54,6 +57,9 @@ function parseTagTokens(raw: string, existing: readonly string[]): string[] {
 export const BookmarkForm: React.FC<BookmarkFormProps> = ({
   initialUrl = '',
   initialTitle = '',
+  initialDescription = '',
+  initialFaviconUrl = '',
+  initialPreviewImageUrl = '',
   initialNotes = '',
   editingBookmark = null,
   defaultIsVault = false,
@@ -72,13 +78,19 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
   const [title, setTitle] = useState(editingBookmark?.title ?? initialTitle);
   const [isTitleEdited, setIsTitleEdited] = useState(false);
   const lastAutofillTitleRef = useRef<string | null>(null);
-  const [description, setDescription] = useState(editingBookmark?.description ?? '');
+  const [description, setDescription] = useState(
+    editingBookmark?.description ?? initialDescription,
+  );
   const [isDescriptionOpen, setIsDescriptionOpen] = useState(
-    Boolean(editingBookmark?.description),
+    Boolean(editingBookmark?.description || initialDescription),
   );
   const [notes, setNotes] = useState(editingBookmark?.notes ?? initialNotes);
-  const [faviconUrl, setFaviconUrl] = useState(editingBookmark?.faviconUrl ?? '');
-  const [previewImageUrl, setPreviewImageUrl] = useState(editingBookmark?.previewImageUrl ?? '');
+  const [faviconUrl, setFaviconUrl] = useState(
+    editingBookmark?.faviconUrl ?? initialFaviconUrl,
+  );
+  const [previewImageUrl, setPreviewImageUrl] = useState(
+    editingBookmark?.previewImageUrl ?? initialPreviewImageUrl,
+  );
   const [collectionId, setCollectionId] = useState<string | null>(
     editingBookmark?.collectionId ?? null,
   );
@@ -119,11 +131,11 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
     } else {
       setUrl(initialUrl);
       setTitle(initialTitle);
-      setDescription('');
-      setIsDescriptionOpen(false);
+      setDescription(initialDescription);
+      setIsDescriptionOpen(Boolean(initialDescription));
       setNotes(initialNotes);
-      setFaviconUrl('');
-      setPreviewImageUrl('');
+      setFaviconUrl(sanitizeFaviconUrl(initialFaviconUrl, initialUrl));
+      setPreviewImageUrl(initialPreviewImageUrl);
       setCollectionId(null);
       setSelectedTags([]);
       setIsFavorite(false);
@@ -134,7 +146,15 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
     setTagInput('');
     setErrorMessage(null);
     setMetadataMessage(null);
-  }, [editingBookmark, initialUrl, initialTitle, initialNotes]);
+  }, [
+    editingBookmark,
+    initialUrl,
+    initialTitle,
+    initialDescription,
+    initialFaviconUrl,
+    initialPreviewImageUrl,
+    initialNotes,
+  ]);
 
   const sanitizedFavicon = sanitizeFaviconUrl(faviconUrl, url);
   const safeFaviconPreview = sanitizedFavicon ? validateHttpUrl(sanitizedFavicon) : null;

@@ -43,7 +43,8 @@
     "storage",
     "contextMenus",
     "alarms",
-    "sidePanel"
+    "sidePanel",
+    "scripting"
   ],
   "host_permissions": [
     "http://localhost/*",

@@ -100,6 +100,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
 
   const [copied, setCopied] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
 
   const collection = (collections || []).find((c) => c && c.id === bookmark.collectionId);
 
@@ -121,6 +122,18 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   const domain = getHostname(bookmark.url);
   const storedFavicon = sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url);
   const favicon = storedFavicon || getFallbackFavicon(bookmark.url);
+  const safePreviewImage = (() => {
+    const raw = (bookmark.previewImageUrl || '').trim();
+    if (!raw || previewFailed) return '';
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      if (isPrivateOrLocalHost(raw)) return '';
+      return parsed.toString();
+    } catch {
+      return '';
+    }
+  })();
 
   // Compact Row Layout
   if (isCompact) {
@@ -633,6 +646,29 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
 
       {/* Title & External Link */}
       <div>
+        {safePreviewImage && (
+          <a
+            href={bookmark.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ display: 'block', marginBottom: '10px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--border)' }}
+          >
+            <img
+              src={safePreviewImage}
+              alt=""
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onError={() => setPreviewFailed(true)}
+              style={{
+                display: 'block',
+                width: '100%',
+                maxHeight: '160px',
+                objectFit: 'cover',
+                background: 'var(--bg)',
+              }}
+            />
+          </a>
+        )}
         <a
           href={bookmark.url}
           target="_blank"
