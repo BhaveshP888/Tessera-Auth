@@ -22,9 +22,9 @@ describe('Privacy-safe bookmark enrichment', () => {
     expect(getOriginFaviconUrl('https://example.org/post?utm_source=x')).toBe(
       'https://example.org/favicon.ico',
     );
-    expect(getOriginFaviconUrl('http://localhost:3000/app')).toBe(
-      'http://localhost:3000/favicon.ico',
-    );
+    // Loopback and private LAN origins return empty to avoid Local Network Access prompts.
+    expect(getOriginFaviconUrl('http://localhost:3000/app')).toBe('');
+    expect(getOriginFaviconUrl('http://192.168.1.1/status')).toBe('');
     expect(getOriginFaviconUrl('javascript:alert(1)')).toBe('');
     expect(getOriginFaviconUrl('not a url')).toBe('');
   });

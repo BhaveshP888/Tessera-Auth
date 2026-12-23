@@ -108,6 +108,9 @@ export function getOriginFaviconUrl(pageUrl: string): string {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return '';
     }
+    if (isPrivateOrLocalHost(parsed.origin)) {
+      return '';
+    }
     return new URL('/favicon.ico', parsed.origin).toString();
   } catch {
     return '';
@@ -132,8 +135,47 @@ export function isThirdPartyFaviconUrl(rawUrl: string | undefined | null): boole
 }
 
 /**
+ * Returns true when a URL targets loopback, `.local`, or RFC1918/link-local private
+ * network hosts. Fetching favicons from those hosts from a public HTTPS web app
+ * triggers Chromium/Brave's scary "Access other apps and services on this device" prompt.
+ */
+export function isPrivateOrLocalHost(rawUrl: string | undefined | null): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return false;
+    if (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('fe80:') ||
+      host.startsWith('fc') ||
+      host.startsWith('fd')
+    ) {
+      return true;
+    }
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) {
+      const a = Number(ipv4[1]);
+      const b = Number(ipv4[2]);
+      if (a === 127 || a === 10 || a === 0) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Replaces third-party favicon service URLs with the bookmark's own origin
- * favicon. Empty input stays empty so callers can decide whether to fall back.
+ * favicon, and drops loopback/LAN favicon URLs so browsers never prompt for
+ * Local Network Access permission.
  */
 export function sanitizeFaviconUrl(
   rawUrl: string | undefined | null,
@@ -141,8 +183,9 @@ export function sanitizeFaviconUrl(
 ): string {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return '';
+  if (isPrivateOrLocalHost(trimmed)) return '';
   if (isThirdPartyFaviconUrl(trimmed)) {
-    return getOriginFaviconUrl(pageUrl);
+    return isPrivateOrLocalHost(pageUrl) ? '' : getOriginFaviconUrl(pageUrl);
   }
   return trimmed;
 }
