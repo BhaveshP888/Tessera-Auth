@@ -436,24 +436,34 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
     );
   }
 
-  // Modern Responsive Grid Mode
+  // Masonry Column Grid Mode (avoids forced equal-height row gaps)
   return (
     <div className="bookmark-list-wrapper">
       {selectionToolbar}
       <div
         className="bookmark-grid-container"
         style={{
-          padding: '12px 28px 20px 28px',
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
-          gap: '14px',
+          padding: '12px 28px 6px 28px',
+          columnWidth: '320px',
+          columnGap: '14px',
         }}
       >
-        {visibleItems.map((bookmark) => renderCard(bookmark, false))}
-        {visibleCount < items.length && (
-          <div style={{ gridColumn: '1 / -1' }}>{renderSentinel()}</div>
-        )}
+        {visibleItems.map((bookmark) => (
+          <div
+            key={bookmark.id}
+            style={{
+              breakInside: 'avoid',
+              pageBreakInside: 'avoid',
+              marginBottom: '14px',
+            }}
+          >
+            {renderCard(bookmark, false)}
+          </div>
+        ))}
       </div>
+      {visibleCount < items.length && (
+        <div style={{ padding: '0 28px 20px 28px' }}>{renderSentinel()}</div>
+      )}
     </div>
   );
 };
