@@ -3,6 +3,9 @@ import type { SyncDelta } from '@tessera/schemas';
 export interface DbUser {
   id: string;
   email: string;
+  username?: string | null;
+  kdf_salt?: string | null;
+  kdf_version?: number;
   auth_key_hash: string;
   auth_key_salt: string;
   wrapped_master_key: string;
@@ -10,6 +13,12 @@ export interface DbUser {
   totp_secret: string | null;
   totp_enabled: number | boolean;
   backup_codes: string | null;
+  recovery_email?: string | null;
+  recovery_email_verified?: number | boolean;
+  recovery_wrapped_master_key?: string | null;
+  recovery_wrapped_master_key_nonce?: string | null;
+  recovery_key_hash?: string | null;
+  recovery_updated_at?: string | null;
   storage_quota_bytes?: number;
   storage_used_bytes?: number;
   token_version?: number;
@@ -124,16 +133,26 @@ export interface ITesseraDatabase {
   createUser(user: {
     id: string;
     email: string;
+    username?: string | null;
+    kdfSalt?: string | null;
+    kdfVersion?: number;
     authKeyHash: string;
     authKeySalt: string;
     wrappedMasterKey: string;
     wrappedMasterKeyNonce: string;
   }): Promise<DbUser>;
   getUserByEmail(email: string): Promise<DbUser | null>;
+  getUserByUsername(username: string): Promise<DbUser | null>;
+  getUserByIdentifier(identifier: string): Promise<DbUser | null>;
+  getUserByRecoveryEmail(email: string): Promise<DbUser | null>;
   getUserById(id: string): Promise<DbUser | null>;
   updateUser(
     id: string,
     updates: {
+      email?: string;
+      username?: string | null;
+      kdf_salt?: string | null;
+      kdf_version?: number;
       auth_key_hash?: string;
       auth_key_salt?: string;
       wrapped_master_key?: string;
@@ -141,8 +160,15 @@ export interface ITesseraDatabase {
       totp_secret?: string | null;
       totp_enabled?: number | boolean;
       backup_codes?: string | null;
+      recovery_email?: string | null;
+      recovery_email_verified?: number | boolean;
+      recovery_wrapped_master_key?: string | null;
+      recovery_wrapped_master_key_nonce?: string | null;
+      recovery_key_hash?: string | null;
+      recovery_updated_at?: string | null;
     },
   ): Promise<void>;
+  resetUserVault(id: string): Promise<void>;
   deleteUser(id: string): Promise<void>;
   incrementTokenVersion(id: string): Promise<number>;
 

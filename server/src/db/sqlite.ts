@@ -100,6 +100,9 @@ export class TesseraDatabase implements ITesseraDatabase {
           CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
             email TEXT UNIQUE NOT NULL,
+            username TEXT,
+            kdf_salt TEXT,
+            kdf_version INTEGER NOT NULL DEFAULT 1,
             auth_key_hash TEXT NOT NULL,
             auth_key_salt TEXT NOT NULL,
             wrapped_master_key TEXT NOT NULL,
@@ -107,6 +110,12 @@ export class TesseraDatabase implements ITesseraDatabase {
             totp_secret TEXT,
             totp_enabled INTEGER NOT NULL DEFAULT 0,
             backup_codes TEXT,
+            recovery_email TEXT,
+            recovery_email_verified INTEGER NOT NULL DEFAULT 0,
+            recovery_wrapped_master_key TEXT,
+            recovery_wrapped_master_key_nonce TEXT,
+            recovery_key_hash TEXT,
+            recovery_updated_at TEXT,
             storage_quota_bytes INTEGER NOT NULL DEFAULT 10485760,
             storage_used_bytes INTEGER NOT NULL DEFAULT 0,
             token_version INTEGER NOT NULL DEFAULT 0,
@@ -124,11 +133,23 @@ export class TesseraDatabase implements ITesseraDatabase {
           }
         };
         await ensureColumn('users', 'token_version', 'INTEGER NOT NULL DEFAULT 0');
+        await ensureColumn('users', 'username', 'TEXT');
+        await ensureColumn('users', 'kdf_salt', 'TEXT');
+        await ensureColumn('users', 'kdf_version', 'INTEGER NOT NULL DEFAULT 1');
+        await ensureColumn('users', 'recovery_email', 'TEXT');
+        await ensureColumn('users', 'recovery_email_verified', 'INTEGER NOT NULL DEFAULT 0');
+        await ensureColumn('users', 'recovery_wrapped_master_key', 'TEXT');
+        await ensureColumn('users', 'recovery_wrapped_master_key_nonce', 'TEXT');
+        await ensureColumn('users', 'recovery_key_hash', 'TEXT');
+        await ensureColumn('users', 'recovery_updated_at', 'TEXT');
         await ensureColumn('sessions', 'grace_refresh_token', 'TEXT');
         await ensureColumn('sessions', 'grace_expires_at', 'TEXT');
         await ensureColumn('sync_changelog', 'byte_length', 'INTEGER NOT NULL DEFAULT 0');
 
         await this.client.execute(`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);`);
+        await this.client.execute(
+          `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(lower(username)) WHERE username IS NOT NULL;`,
+        );
 
         await this.client.execute(`
           CREATE TABLE IF NOT EXISTS sessions (
@@ -269,6 +290,9 @@ export class TesseraDatabase implements ITesseraDatabase {
   public async createUser(user: {
     id: string;
     email: string;
+    username?: string | null;
+    kdfSalt?: string | null;
+    kdfVersion?: number;
     authKeyHash: string;
     authKeySalt: string;
     wrappedMasterKey: string;
@@ -279,16 +303,20 @@ export class TesseraDatabase implements ITesseraDatabase {
     await this.client.execute({
       sql: `
         INSERT INTO users (
-          id, email, auth_key_hash, auth_key_salt, wrapped_master_key,
+          id, email, username, kdf_salt, kdf_version,
+          auth_key_hash, auth_key_salt, wrapped_master_key,
           wrapped_master_key_nonce, totp_secret, totp_enabled, backup_codes,
           created_at, updated_at
         ) VALUES (
-          ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, ?
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, ?
         )
       `,
       args: [
         user.id,
         user.email.toLowerCase().trim(),
+        user.username ? user.username.toLowerCase().trim() : null,
+        user.kdfSalt ?? null,
+        user.kdfVersion ?? 1,
         user.authKeyHash,
         user.authKeySalt,
         user.wrappedMasterKey,
@@ -305,7 +333,35 @@ export class TesseraDatabase implements ITesseraDatabase {
   public async getUserByEmail(email: string): Promise<DbUser | null> {
     await this.initTables();
     const res = await this.client.execute({
-      sql: `SELECT * FROM users WHERE email = ?`,
+      sql: `SELECT * FROM users WHERE lower(email) = ?`,
+      args: [email.toLowerCase().trim()],
+    });
+    if (res.rows.length === 0) return null;
+    return res.rows[0] as unknown as DbUser;
+  }
+
+  public async getUserByUsername(username: string): Promise<DbUser | null> {
+    await this.initTables();
+    const res = await this.client.execute({
+      sql: `SELECT * FROM users WHERE lower(username) = ?`,
+      args: [username.toLowerCase().trim()],
+    });
+    if (res.rows.length === 0) return null;
+    return res.rows[0] as unknown as DbUser;
+  }
+
+  public async getUserByIdentifier(identifier: string): Promise<DbUser | null> {
+    const normalized = identifier.toLowerCase().trim();
+    if (!normalized) return null;
+    return normalized.includes('@')
+      ? this.getUserByEmail(normalized)
+      : this.getUserByUsername(normalized);
+  }
+
+  public async getUserByRecoveryEmail(email: string): Promise<DbUser | null> {
+    await this.initTables();
+    const res = await this.client.execute({
+      sql: `SELECT * FROM users WHERE lower(recovery_email) = ? AND recovery_email_verified = 1 LIMIT 1`,
       args: [email.toLowerCase().trim()],
     });
     if (res.rows.length === 0) return null;
@@ -325,6 +381,10 @@ export class TesseraDatabase implements ITesseraDatabase {
   public async updateUser(
     id: string,
     updates: {
+      email?: string;
+      username?: string | null;
+      kdf_salt?: string | null;
+      kdf_version?: number;
       auth_key_hash?: string;
       auth_key_salt?: string;
       wrapped_master_key?: string;
@@ -332,12 +392,34 @@ export class TesseraDatabase implements ITesseraDatabase {
       totp_secret?: string | null;
       totp_enabled?: number | boolean;
       backup_codes?: string | null;
+      recovery_email?: string | null;
+      recovery_email_verified?: number | boolean;
+      recovery_wrapped_master_key?: string | null;
+      recovery_wrapped_master_key_nonce?: string | null;
+      recovery_key_hash?: string | null;
+      recovery_updated_at?: string | null;
     },
   ): Promise<void> {
     await this.initTables();
     const fields: string[] = [];
     const args: Array<string | number | null> = [];
 
+    if (updates.email !== undefined) {
+      fields.push('email = ?');
+      args.push(updates.email.toLowerCase().trim());
+    }
+    if (updates.username !== undefined) {
+      fields.push('username = ?');
+      args.push(updates.username ? updates.username.toLowerCase().trim() : null);
+    }
+    if (updates.kdf_salt !== undefined) {
+      fields.push('kdf_salt = ?');
+      args.push(updates.kdf_salt);
+    }
+    if (updates.kdf_version !== undefined) {
+      fields.push('kdf_version = ?');
+      args.push(updates.kdf_version);
+    }
     if (updates.auth_key_hash !== undefined) {
       fields.push('auth_key_hash = ?');
       args.push(updates.auth_key_hash);
@@ -366,6 +448,30 @@ export class TesseraDatabase implements ITesseraDatabase {
       fields.push('backup_codes = ?');
       args.push(updates.backup_codes);
     }
+    if (updates.recovery_email !== undefined) {
+      fields.push('recovery_email = ?');
+      args.push(updates.recovery_email ? updates.recovery_email.toLowerCase().trim() : null);
+    }
+    if (updates.recovery_email_verified !== undefined) {
+      fields.push('recovery_email_verified = ?');
+      args.push(Number(Boolean(updates.recovery_email_verified)));
+    }
+    if (updates.recovery_wrapped_master_key !== undefined) {
+      fields.push('recovery_wrapped_master_key = ?');
+      args.push(updates.recovery_wrapped_master_key);
+    }
+    if (updates.recovery_wrapped_master_key_nonce !== undefined) {
+      fields.push('recovery_wrapped_master_key_nonce = ?');
+      args.push(updates.recovery_wrapped_master_key_nonce);
+    }
+    if (updates.recovery_key_hash !== undefined) {
+      fields.push('recovery_key_hash = ?');
+      args.push(updates.recovery_key_hash);
+    }
+    if (updates.recovery_updated_at !== undefined) {
+      fields.push('recovery_updated_at = ?');
+      args.push(updates.recovery_updated_at);
+    }
     if (fields.length === 0) return;
 
     fields.push('updated_at = ?');
@@ -376,6 +482,21 @@ export class TesseraDatabase implements ITesseraDatabase {
       sql: `UPDATE users SET ${fields.join(', ')} WHERE id = ?`,
       args,
     });
+  }
+
+  public async resetUserVault(id: string): Promise<void> {
+    await this.initTables();
+    await this.client.execute({ sql: `DELETE FROM sync_changelog WHERE user_id = ?`, args: [id] });
+    await this.client.execute({ sql: `DELETE FROM user_sync_state WHERE user_id = ?`, args: [id] });
+    await this.client.execute({ sql: `DELETE FROM sessions WHERE user_id = ?`, args: [id] });
+    try {
+      await this.client.execute({
+        sql: `UPDATE user_blobs SET status = 'deleted', deleted_at = ?, user_id = NULL WHERE user_id = ?`,
+        args: [new Date().toISOString(), id],
+      });
+    } catch {
+      await this.client.execute({ sql: `DELETE FROM user_blobs WHERE user_id = ?`, args: [id] });
+    }
   }
 
   public async deleteUser(id: string): Promise<void> {

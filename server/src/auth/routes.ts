@@ -3,13 +3,26 @@ import crypto from 'node:crypto';
 import {
   RegisterRequestSchema,
   SendOtpRequestSchema,
+  LoginParamsRequestSchema,
   LoginRequestSchema,
   Verify2FARequestSchema,
   Enable2FARequestSchema,
   Disable2FARequestSchema,
   RefreshTokenRequestSchema,
   ChangePasswordRequestSchema,
+  SetUsernameRequestSchema,
+  SendEmailChangeOtpRequestSchema,
+  ChangeEmailRequestSchema,
+  SendRecoveryEmailOtpRequestSchema,
+  VerifyRecoveryEmailRequestSchema,
+  SetRecoveryKeyRequestSchema,
+  RecoverStartRequestSchema,
+  RecoverFetchEnvelopeRequestSchema,
+  RecoverCompleteRequestSchema,
+  ResetAccountVaultRequestSchema,
+  DeleteAccountRequestSchema,
   LogoutRequestSchema,
+  type User,
 } from '@tessera/schemas';
 import {
   generateTotpSecret,
@@ -17,7 +30,7 @@ import {
   verifyTotpCode,
   generateBackupCodes,
 } from '@tessera/core';
-import type { ITesseraDatabase } from '../db/types.js';
+import type { DbUser, ITesseraDatabase } from '../db/types.js';
 import type { ICacheStore } from '../cache/redis.js';
 import {
   signAccessToken,
@@ -50,6 +63,43 @@ const MAX_2FA_ATTEMPTS = 5;
 const TWO_FACTOR_WINDOW_SECONDS = 10 * 60;
 const OTP_TTL_SECONDS = 10 * 60;
 const MAX_OTP_ATTEMPTS = 5;
+const RECOVERY_WINDOW_SECONDS = 15 * 60;
+const MAX_RECOVERY_IP_ATTEMPTS = 15;
+const EPHEMERAL_SALT_KEY = crypto.randomBytes(32);
+
+function deriveFakeKdfSalt(identifier: string): string {
+  const secret = process.env['JWT_SECRET'] || EPHEMERAL_SALT_KEY;
+  return crypto
+    .createHmac('sha256', secret)
+    .update(`fake-kdf-salt:${identifier.toLowerCase().trim()}`)
+    .digest('hex');
+}
+
+function formatUserProfile(user: DbUser): User {
+  return {
+    id: user.id,
+    email: user.email,
+    username: user.username ?? null,
+    kdfVersion: Number(user.kdf_version ?? 1) === 2 ? 2 : 1,
+    totpEnabled: Boolean(user.totp_enabled),
+    recoveryEmail: user.recovery_email ?? null,
+    recoveryEmailVerified: Boolean(user.recovery_email_verified),
+    hasRecoveryKey: Boolean(user.recovery_wrapped_master_key && user.recovery_key_hash),
+    recoveryUpdatedAt: user.recovery_updated_at ?? null,
+    createdAt: user.created_at,
+  };
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+  const code = (err as { code?: unknown })?.code;
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    code === '23505' ||
+    code === 'SQLITE_CONSTRAINT' ||
+    code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+    /unique constraint|duplicate key/i.test(msg)
+  );
+}
 
 interface CachedOtpRecord {
   otpCodeHash: string;
@@ -123,6 +173,127 @@ export const registerAuthRoutes = (
       email: tokenPayload.email,
       deviceId: tokenPayload.deviceId,
     };
+  };
+
+  const issueOtpForKey = async (
+    otpKey: string,
+    recipientEmail: string,
+    purpose: string,
+  ): Promise<{ ok: true; devOtp?: string } | { ok: false; status: number; error: string }> => {
+    const existingOtp = cache.isRemote
+      ? await cache.getJson<CachedOtpRecord>(`otp:${otpKey}`)
+      : await db.getEmailOtp(otpKey);
+
+    if (existingOtp) {
+      const lastSentRaw = 'lastSentAt' in existingOtp ? existingOtp.lastSentAt : existingOtp.last_sent_at;
+      const lastSent = new Date(lastSentRaw).getTime();
+      if (Date.now() - lastSent < 45_000) {
+        return { ok: false, status: 429, error: 'Please wait before requesting another code.' };
+      }
+    }
+
+    const code = String(crypto.randomInt(100_000, 1_000_000));
+    const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000).toISOString();
+    const otpCodeHash = hashOtpCode(code);
+
+    if (cache.isRemote) {
+      await cache.setJson(
+        `otp:${otpKey}`,
+        {
+          otpCodeHash,
+          attempts: 0,
+          expiresAt,
+          lastSentAt: new Date().toISOString(),
+        } satisfies CachedOtpRecord,
+        OTP_TTL_SECONDS,
+      );
+    } else {
+      await db.upsertEmailOtp(otpKey, otpCodeHash, expiresAt);
+    }
+
+    const mailRes = await sendVerificationEmail({
+      to: recipientEmail,
+      code,
+      expiresInMinutes: 10,
+      purpose,
+    });
+    if (!mailRes.success) {
+      return { ok: false, status: 500, error: mailRes.error || 'Failed to send verification code.' };
+    }
+    return { ok: true, ...(mailRes.devOtp ? { devOtp: mailRes.devOtp } : {}) };
+  };
+
+  const checkOtpForKey = async (
+    otpKey: string,
+    otpCode: string,
+    burnOnSuccess: boolean,
+  ): Promise<{ ok: true } | { ok: false; status: number; error: string }> => {
+    if (cache.isRemote) {
+      const cachedOtp = await cache.getJson<CachedOtpRecord>(`otp:${otpKey}`);
+      if (!cachedOtp) {
+        return { ok: false, status: 400, error: 'No verification code found. Please request a new code.' };
+      }
+      if (new Date(cachedOtp.expiresAt) < new Date()) {
+        await cache.del(`otp:${otpKey}`);
+        return { ok: false, status: 400, error: 'Verification code has expired. Please request a new code.' };
+      }
+      if (cachedOtp.attempts >= MAX_OTP_ATTEMPTS) {
+        await cache.del(`otp:${otpKey}`);
+        return { ok: false, status: 429, error: 'Too many incorrect attempts. Please request a new code.' };
+      }
+      const isMatch = timingSafeHexEqual(hashOtpCode(otpCode), cachedOtp.otpCodeHash);
+      if (!isMatch) {
+        const nextAttempts = cachedOtp.attempts + 1;
+        const remainingTtl = Math.max(
+          1,
+          Math.floor((new Date(cachedOtp.expiresAt).getTime() - Date.now()) / 1000),
+        );
+        await cache.setJson(
+          `otp:${otpKey}`,
+          { ...cachedOtp, attempts: nextAttempts } satisfies CachedOtpRecord,
+          remainingTtl,
+        );
+        const remaining = MAX_OTP_ATTEMPTS - nextAttempts;
+        return {
+          ok: false,
+          status: remaining > 0 ? 400 : 429,
+          error:
+            remaining > 0
+              ? `Invalid verification code. ${remaining} attempt(s) remaining.`
+              : 'Too many incorrect attempts. Please request a new code.',
+        };
+      }
+      if (burnOnSuccess) await cache.del(`otp:${otpKey}`);
+      return { ok: true };
+    }
+
+    const otpRecord = await db.getEmailOtp(otpKey);
+    if (!otpRecord) {
+      return { ok: false, status: 400, error: 'No verification code found. Please request a new code.' };
+    }
+    if (new Date(otpRecord.expires_at) < new Date()) {
+      await db.deleteEmailOtp(otpKey);
+      return { ok: false, status: 400, error: 'Verification code has expired. Please request a new code.' };
+    }
+    if (otpRecord.attempts >= MAX_OTP_ATTEMPTS) {
+      await db.deleteEmailOtp(otpKey);
+      return { ok: false, status: 429, error: 'Too many incorrect attempts. Please request a new code.' };
+    }
+    const isMatch = timingSafeHexEqual(hashOtpCode(otpCode), otpRecord.otp_code_hash);
+    if (!isMatch) {
+      const attempts = await db.incrementOtpAttempts(otpKey);
+      const remaining = MAX_OTP_ATTEMPTS - attempts;
+      return {
+        ok: false,
+        status: remaining > 0 ? 400 : 429,
+        error:
+          remaining > 0
+            ? `Invalid verification code. ${remaining} attempt(s) remaining.`
+            : 'Too many incorrect attempts. Please request a new code.',
+      };
+    }
+    if (burnOnSuccess) await db.deleteEmailOtp(otpKey);
+    return { ok: true };
   };
 
   // 0. Send Email Verification OTP
@@ -256,6 +427,8 @@ export const registerAuthRoutes = (
       deviceId,
       deviceName,
       otpCode,
+      kdfSalt,
+      kdfVersion,
     } = parsed.data;
 
     // Check existing email
@@ -360,6 +533,8 @@ export const registerAuthRoutes = (
       user = await db.createUser({
         id: userId,
         email,
+        kdfSalt: kdfVersion === 2 && kdfSalt ? kdfSalt : null,
+        kdfVersion: kdfVersion === 2 && kdfSalt ? 2 : 1,
         authKeyHash: hashHex,
         authKeySalt: saltHex,
         wrappedMasterKey,
@@ -409,27 +584,48 @@ export const registerAuthRoutes = (
       accessToken,
       refreshToken,
       expiresIn: 900,
-      user: {
-        id: user.id,
-        email: user.email,
-        totpEnabled: Boolean(user.totp_enabled),
-        createdAt: user.created_at,
-      },
+      user: formatUserProfile(user),
       wrappedMasterKey: user.wrapped_master_key,
       wrappedMasterKeyNonce: user.wrapped_master_key_nonce,
     });
   });
 
-  // 2. Login
+  // 1.5 Lookup opaque KDF salt before login (never leaks email for username lookups)
+  app.post('/api/auth/login/params', async (request, reply) => {
+    const parsed = LoginParamsRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.message });
+    }
+
+    const ipHits = await cache.incrementRateLimit(
+      `rl:login-params:ip:${request.ip}`,
+      60,
+    );
+    if (ipHits > 60) {
+      return reply.status(429).send({ error: 'Too many requests. Please try again shortly.' });
+    }
+
+    const identifier = parsed.data.identifier.trim().toLowerCase();
+    const user = await db.getUserByIdentifier(identifier);
+    if (user && Number(user.kdf_version ?? 1) === 2 && user.kdf_salt) {
+      return reply.send({ kdfSalt: user.kdf_salt, kdfVersion: 2 });
+    }
+    if (user && identifier.includes('@')) {
+      return reply.send({ kdfSalt: user.email, kdfVersion: 1 });
+    }
+    return reply.send({ kdfSalt: deriveFakeKdfSalt(identifier), kdfVersion: 2 });
+  });
+
+  // 2. Login (supports email or username via `identifier`, plus legacy `email`)
   app.post('/api/auth/login', async (request, reply) => {
     const parsed = LoginRequestSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: parsed.error.message });
     }
 
-    const { email, authKeyHash, deviceId, deviceName } = parsed.data;
-    const normalizedEmail = email.trim().toLowerCase();
-    const emailLimitKey = `rl:login:email:${sha256Hex(normalizedEmail)}`;
+    const { email, identifier, authKeyHash, deviceId, deviceName } = parsed.data;
+    const normalizedIdentifier = (identifier || email || '').trim().toLowerCase();
+    const limitKey = `rl:login:id:${sha256Hex(normalizedIdentifier)}`;
 
     const ipHits = await cache.incrementRateLimit(`rl:login:ip:${request.ip}`, LOGIN_LOCKOUT_SECONDS);
     if (ipHits > 20) {
@@ -439,33 +635,32 @@ export const registerAuthRoutes = (
       });
     }
 
-    const priorEmailFailures = (await cache.getJson<number>(emailLimitKey)) ?? 0;
-    if (priorEmailFailures >= MAX_LOGIN_ATTEMPTS) {
+    const priorFailures = (await cache.getJson<number>(limitKey)) ?? 0;
+    if (priorFailures >= MAX_LOGIN_ATTEMPTS) {
       reply.header('Retry-After', String(LOGIN_LOCKOUT_SECONDS));
       return reply.status(429).send({
         error: 'Too many failed login attempts. Please wait 15 minute(s) before trying again.',
       });
     }
 
-    const user = await db.getUserByEmail(email);
+    const user = await db.getUserByIdentifier(normalizedIdentifier);
     if (!user) {
-      await cache.incrementRateLimit(emailLimitKey, LOGIN_LOCKOUT_SECONDS);
-      return reply.status(401).send({ error: 'Invalid email or password.' });
+      await cache.incrementRateLimit(limitKey, LOGIN_LOCKOUT_SECONDS);
+      return reply.status(401).send({ error: 'Invalid credentials.' });
     }
 
     const isValid = verifyAuthKey(authKeyHash, user.auth_key_hash, user.auth_key_salt);
     if (!isValid) {
-      await cache.incrementRateLimit(emailLimitKey, LOGIN_LOCKOUT_SECONDS);
-      return reply.status(401).send({ error: 'Invalid email or password.' });
+      await cache.incrementRateLimit(limitKey, LOGIN_LOCKOUT_SECONDS);
+      return reply.status(401).send({ error: 'Invalid credentials.' });
     }
 
-    // Clear failed login attempts on success (skip Redis DEL when none recorded)
-    if (priorEmailFailures > 0) {
-      await cache.del(emailLimitKey);
+    if (priorFailures > 0) {
+      await cache.del(limitKey);
     }
 
     // Check if 2FA is required
-    if (user.totp_enabled === 1 && user.totp_secret) {
+    if (Boolean(user.totp_enabled) && user.totp_secret) {
       const challengeToken = sign2FAChallengeToken(user.id, user.email, deviceId);
       return reply.send({
         requires2FA: true,
@@ -503,12 +698,7 @@ export const registerAuthRoutes = (
       accessToken,
       refreshToken,
       expiresIn: 900,
-      user: {
-        id: user.id,
-        email: user.email,
-        totpEnabled: false,
-        createdAt: user.created_at,
-      },
+      user: formatUserProfile(user),
       wrappedMasterKey: user.wrapped_master_key,
       wrappedMasterKeyNonce: user.wrapped_master_key_nonce,
     });
@@ -608,12 +798,7 @@ export const registerAuthRoutes = (
       accessToken,
       refreshToken,
       expiresIn: 900,
-      user: {
-        id: user.id,
-        email: user.email,
-        totpEnabled: true,
-        createdAt: user.created_at,
-      },
+      user: formatUserProfile(user),
       wrappedMasterKey: user.wrapped_master_key,
       wrappedMasterKeyNonce: user.wrapped_master_key_nonce,
     });
@@ -880,12 +1065,7 @@ export const registerAuthRoutes = (
       }
 
       return reply.send({
-        user: {
-          id: user.id,
-          email: user.email,
-          totpEnabled: Boolean(user.totp_enabled),
-          createdAt: user.created_at,
-        },
+        user: formatUserProfile(user),
       });
     },
   );
@@ -927,6 +1107,506 @@ export const registerAuthRoutes = (
       await db.incrementTokenVersion(user.id);
       await db.deleteSessionsForUser(user.id);
 
+      return reply.send({ success: true });
+    },
+  );
+
+  // 11. Set / Change / Clear Username (upgrades v1 accounts to opaque v2 KDF salt)
+  app.post(
+    '/api/auth/username',
+    { preHandler: [requireAuth] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = SetUsernameRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: parsed.error.message });
+      }
+
+      const { username, authKeyHash, kdfUpgrade } = parsed.data;
+      const { userId } = request.authContext!;
+      const user = await db.getUserById(userId);
+      if (!user) return reply.status(404).send({ error: 'User not found.' });
+
+      if (!verifyAuthKey(authKeyHash, user.auth_key_hash, user.auth_key_salt)) {
+        return reply.status(401).send({ error: 'Current password is incorrect.' });
+      }
+
+      if (username !== null) {
+        const existingOwner = await db.getUserByUsername(username);
+        if (existingOwner && existingOwner.id !== user.id) {
+          return reply.status(409).send({ error: 'That username is already taken.' });
+        }
+        const isV2 = Number(user.kdf_version ?? 1) === 2 && Boolean(user.kdf_salt);
+        if (!isV2 && !kdfUpgrade) {
+          return reply.status(400).send({
+            error: 'Security upgrade payload required to enable username login without leaking your email.',
+          });
+        }
+      }
+
+      const updates: Parameters<ITesseraDatabase['updateUser']>[1] = { username };
+      if (kdfUpgrade) {
+        const { hashHex, saltHex } = hashAuthKey(kdfUpgrade.newAuthKeyHash);
+        updates.kdf_salt = kdfUpgrade.newKdfSalt;
+        updates.kdf_version = 2;
+        updates.auth_key_hash = hashHex;
+        updates.auth_key_salt = saltHex;
+        updates.wrapped_master_key = kdfUpgrade.newWrappedMasterKey;
+        updates.wrapped_master_key_nonce = kdfUpgrade.newWrappedMasterKeyNonce;
+      }
+
+      try {
+        await db.updateUser(user.id, updates);
+      } catch (err: unknown) {
+        if (isUniqueConstraintError(err)) {
+          return reply.status(409).send({ error: 'That username is already taken.' });
+        }
+        throw err;
+      }
+
+      const updated = await db.getUserById(user.id);
+      return reply.send({ success: true, user: updated ? formatUserProfile(updated) : null });
+    },
+  );
+
+  // 12. Change Primary Email (Step 1: Verify password & send OTP to new email)
+  app.post(
+    '/api/auth/email/change/send-otp',
+    { preHandler: [requireAuth] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = SendEmailChangeOtpRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: parsed.error.message });
+      }
+
+      const { newEmail, authKeyHash } = parsed.data;
+      const { userId } = request.authContext!;
+      const user = await db.getUserById(userId);
+      if (!user) return reply.status(404).send({ error: 'User not found.' });
+
+      if (!verifyAuthKey(authKeyHash, user.auth_key_hash, user.auth_key_salt)) {
+        return reply.status(401).send({ error: 'Current password is incorrect.' });
+      }
+      if (newEmail === user.email.toLowerCase()) {
+        return reply.status(400).send({ error: 'New email must be different from your current email.' });
+      }
+      const existing = await db.getUserByEmail(newEmail);
+      if (existing) {
+        return reply.status(409).send({ error: 'An account with this email already exists.' });
+      }
+
+      const otpKey = `email-change:${userId}:${sha256Hex(newEmail)}`;
+      const issued = await issueOtpForKey(otpKey, newEmail, 'email_change');
+      if (!issued.ok) {
+        return reply.status(issued.status).send({ error: issued.error });
+      }
+
+      return reply.send({
+        success: true,
+        message: 'Verification code sent to your new email.',
+        expiresIn: OTP_TTL_SECONDS,
+        ...(issued.devOtp ? { devOtp: issued.devOtp } : {}),
+      });
+    },
+  );
+
+  // 13. Change Primary Email (Step 2: Confirm OTP + apply v2 KDF upgrade if needed)
+  app.post(
+    '/api/auth/email/change',
+    { preHandler: [requireAuth] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = ChangeEmailRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: parsed.error.message });
+      }
+
+      const { newEmail, otpCode, authKeyHash, kdfUpgrade } = parsed.data;
+      const { userId, deviceId } = request.authContext!;
+      const user = await db.getUserById(userId);
+      if (!user) return reply.status(404).send({ error: 'User not found.' });
+
+      if (!verifyAuthKey(authKeyHash, user.auth_key_hash, user.auth_key_salt)) {
+        return reply.status(401).send({ error: 'Current password is incorrect.' });
+      }
+
+      const isV2 = Number(user.kdf_version ?? 1) === 2 && Boolean(user.kdf_salt);
+      if (!isV2 && !kdfUpgrade) {
+        return reply.status(400).send({
+          error: 'Security upgrade payload required when changing email on legacy accounts.',
+        });
+      }
+
+      const existing = await db.getUserByEmail(newEmail);
+      if (existing && existing.id !== user.id) {
+        return reply.status(409).send({ error: 'An account with this email already exists.' });
+      }
+
+      const otpKey = `email-change:${userId}:${sha256Hex(newEmail)}`;
+      const check = await checkOtpForKey(otpKey, otpCode, true);
+      if (!check.ok) {
+        return reply.status(check.status).send({ error: check.error });
+      }
+
+      const updates: Parameters<ITesseraDatabase['updateUser']>[1] = { email: newEmail };
+      if (kdfUpgrade) {
+        const { hashHex, saltHex } = hashAuthKey(kdfUpgrade.newAuthKeyHash);
+        updates.kdf_salt = kdfUpgrade.newKdfSalt;
+        updates.kdf_version = 2;
+        updates.auth_key_hash = hashHex;
+        updates.auth_key_salt = saltHex;
+        updates.wrapped_master_key = kdfUpgrade.newWrappedMasterKey;
+        updates.wrapped_master_key_nonce = kdfUpgrade.newWrappedMasterKeyNonce;
+      }
+
+      try {
+        await db.updateUser(user.id, updates);
+      } catch (err: unknown) {
+        if (isUniqueConstraintError(err)) {
+          return reply.status(409).send({ error: 'An account with this email already exists.' });
+        }
+        throw err;
+      }
+
+      // Bump token_version, clear old sessions, and issue a fresh token pair for this device.
+      const nextTokenVersion = await db.incrementTokenVersion(user.id);
+      await db.deleteSessionsForUser(user.id);
+
+      const updated = await db.getUserById(user.id);
+      const accessToken = signAccessToken(user.id, newEmail, deviceId, nextTokenVersion);
+      const refreshToken = generateRefreshToken();
+      await db.createSession({
+        id: crypto.randomUUID(),
+        userId: user.id,
+        deviceId,
+        refreshTokenHash: hashRefreshToken(refreshToken),
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      });
+
+      return reply.send({
+        success: true,
+        accessToken,
+        refreshToken,
+        expiresIn: 900,
+        user: updated ? formatUserProfile(updated) : null,
+      });
+    },
+  );
+
+  // 14. Backup Recovery Email (send OTP, verify, remove)
+  app.post(
+    '/api/auth/recovery/email/send-otp',
+    { preHandler: [requireAuth] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = SendRecoveryEmailOtpRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: parsed.error.message });
+      }
+      const { recoveryEmail } = parsed.data;
+      const { userId } = request.authContext!;
+      const user = await db.getUserById(userId);
+      if (!user) return reply.status(404).send({ error: 'User not found.' });
+
+      if (recoveryEmail === user.email.toLowerCase()) {
+        return reply.status(400).send({
+          error: 'Backup recovery email must be different from your primary email.',
+        });
+      }
+
+      const otpKey = `recovery-email:${userId}:${sha256Hex(recoveryEmail)}`;
+      const issued = await issueOtpForKey(otpKey, recoveryEmail, 'recovery_email');
+      if (!issued.ok) {
+        return reply.status(issued.status).send({ error: issued.error });
+      }
+
+      return reply.send({
+        success: true,
+        message: 'Verification code sent to your backup email.',
+        expiresIn: OTP_TTL_SECONDS,
+        ...(issued.devOtp ? { devOtp: issued.devOtp } : {}),
+      });
+    },
+  );
+
+  app.post(
+    '/api/auth/recovery/email/verify',
+    { preHandler: [requireAuth] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = VerifyRecoveryEmailRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: parsed.error.message });
+      }
+      const { recoveryEmail, otpCode } = parsed.data;
+      const { userId } = request.authContext!;
+      const otpKey = `recovery-email:${userId}:${sha256Hex(recoveryEmail)}`;
+      const check = await checkOtpForKey(otpKey, otpCode, true);
+      if (!check.ok) {
+        return reply.status(check.status).send({ error: check.error });
+      }
+
+      await db.updateUser(userId, {
+        recovery_email: recoveryEmail,
+        recovery_email_verified: 1,
+        recovery_updated_at: new Date().toISOString(),
+      });
+      const updated = await db.getUserById(userId);
+      return reply.send({ success: true, user: updated ? formatUserProfile(updated) : null });
+    },
+  );
+
+  app.delete(
+    '/api/auth/recovery/email',
+    { preHandler: [requireAuth] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { userId } = request.authContext!;
+      await db.updateUser(userId, {
+        recovery_email: null,
+        recovery_email_verified: 0,
+        recovery_updated_at: new Date().toISOString(),
+      });
+      const updated = await db.getUserById(userId);
+      return reply.send({ success: true, user: updated ? formatUserProfile(updated) : null });
+    },
+  );
+
+  // 15. Store or Rotate Account Recovery Key Envelope
+  app.post(
+    '/api/auth/recovery/key',
+    { preHandler: [requireAuth] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = SetRecoveryKeyRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: parsed.error.message });
+      }
+      const { authKeyHash, recoveryWrappedMasterKey, recoveryWrappedMasterKeyNonce, recoveryKeyHash } =
+        parsed.data;
+      const { userId } = request.authContext!;
+      const user = await db.getUserById(userId);
+      if (!user) return reply.status(404).send({ error: 'User not found.' });
+
+      if (!verifyAuthKey(authKeyHash, user.auth_key_hash, user.auth_key_salt)) {
+        return reply.status(401).send({ error: 'Current password is incorrect.' });
+      }
+
+      await db.updateUser(userId, {
+        recovery_wrapped_master_key: recoveryWrappedMasterKey,
+        recovery_wrapped_master_key_nonce: recoveryWrappedMasterKeyNonce,
+        recovery_key_hash: sha256Hex(recoveryKeyHash.toLowerCase()),
+        recovery_updated_at: new Date().toISOString(),
+      });
+      const updated = await db.getUserById(userId);
+      return reply.send({ success: true, user: updated ? formatUserProfile(updated) : null });
+    },
+  );
+
+  // 16. Forgot Password / Lossless Recovery (Step 1: Send OTP to primary or verified backup email)
+  app.post('/api/auth/recovery/start', async (request, reply) => {
+    const parsed = RecoverStartRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.message });
+    }
+
+    const ipHits = await cache.incrementRateLimit(
+      `rl:recovery:ip:${request.ip}`,
+      RECOVERY_WINDOW_SECONDS,
+    );
+    if (ipHits > MAX_RECOVERY_IP_ATTEMPTS) {
+      return reply.status(429).send({ error: 'Too many recovery attempts. Please try again later.' });
+    }
+
+    const email = parsed.data.email.toLowerCase().trim();
+    const user = (await db.getUserByEmail(email)) || (await db.getUserByRecoveryEmail(email));
+
+    let devOtp: string | undefined;
+    if (user) {
+      const otpKey = `account-recovery:${sha256Hex(email)}`;
+      const issued = await issueOtpForKey(otpKey, email, 'account_recovery');
+      if (!issued.ok && issued.status === 429) {
+        return reply.status(429).send({ error: issued.error });
+      }
+      if (issued.ok) {
+        devOtp = issued.devOtp;
+      }
+    }
+
+    // Anti-enumeration generic response regardless of whether email matched an account.
+    return reply.send({
+      success: true,
+      message: 'If an account matches that email, a 6-digit recovery code has been sent.',
+      expiresIn: OTP_TTL_SECONDS,
+      ...(devOtp ? { devOtp } : {}),
+    });
+  });
+
+  // 17. Forgot Password / Lossless Recovery (Step 2: Fetch wrapped Master Key with OTP + Recovery Key)
+  app.post('/api/auth/recovery/envelope', async (request, reply) => {
+    const parsed = RecoverFetchEnvelopeRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.message });
+    }
+
+    const ipHits = await cache.incrementRateLimit(
+      `rl:recovery:ip:${request.ip}`,
+      RECOVERY_WINDOW_SECONDS,
+    );
+    if (ipHits > MAX_RECOVERY_IP_ATTEMPTS) {
+      return reply.status(429).send({ error: 'Too many recovery attempts. Please try again later.' });
+    }
+
+    const { email, otpCode, recoveryKeyHash } = parsed.data;
+    const otpKey = `account-recovery:${sha256Hex(email)}`;
+    const check = await checkOtpForKey(otpKey, otpCode, false);
+    if (!check.ok) {
+      return reply.status(check.status).send({ error: check.error });
+    }
+
+    const user = (await db.getUserByEmail(email)) || (await db.getUserByRecoveryEmail(email));
+    if (
+      !user ||
+      !user.recovery_wrapped_master_key ||
+      !user.recovery_wrapped_master_key_nonce ||
+      !user.recovery_key_hash
+    ) {
+      return reply.status(400).send({
+        error: 'Account recovery key is not configured for this account or the key is invalid.',
+      });
+    }
+
+    const presentedDigest = sha256Hex(recoveryKeyHash.toLowerCase());
+    if (!timingSafeHexEqual(presentedDigest, user.recovery_key_hash)) {
+      return reply.status(401).send({ error: 'Invalid Account Recovery Key.' });
+    }
+
+    return reply.send({
+      recoveryWrappedMasterKey: user.recovery_wrapped_master_key,
+      recoveryWrappedMasterKeyNonce: user.recovery_wrapped_master_key_nonce,
+      kdfVersion: Number(user.kdf_version ?? 1) === 2 ? 2 : 1,
+      kdfSalt: Number(user.kdf_version ?? 1) === 2 && user.kdf_salt ? user.kdf_salt : user.email,
+    });
+  });
+
+  // 18. Forgot Password / Lossless Recovery (Step 3: Burn OTP & set new password wrap)
+  app.post('/api/auth/recovery/complete', async (request, reply) => {
+    const parsed = RecoverCompleteRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.message });
+    }
+
+    const {
+      email,
+      otpCode,
+      recoveryKeyHash,
+      newKdfSalt,
+      newKdfVersion,
+      newAuthKeyHash,
+      newWrappedMasterKey,
+      newWrappedMasterKeyNonce,
+    } = parsed.data;
+    const otpKey = `account-recovery:${sha256Hex(email)}`;
+    const check = await checkOtpForKey(otpKey, otpCode, false);
+    if (!check.ok) {
+      return reply.status(check.status).send({ error: check.error });
+    }
+
+    const user = (await db.getUserByEmail(email)) || (await db.getUserByRecoveryEmail(email));
+    if (!user || !user.recovery_key_hash) {
+      return reply.status(400).send({ error: 'Invalid recovery request.' });
+    }
+
+    const presentedDigest = sha256Hex(recoveryKeyHash.toLowerCase());
+    if (!timingSafeHexEqual(presentedDigest, user.recovery_key_hash)) {
+      return reply.status(401).send({ error: 'Invalid Account Recovery Key.' });
+    }
+
+    await checkOtpForKey(otpKey, otpCode, true);
+    const { hashHex, saltHex } = hashAuthKey(newAuthKeyHash);
+    await db.updateUser(user.id, {
+      auth_key_hash: hashHex,
+      auth_key_salt: saltHex,
+      wrapped_master_key: newWrappedMasterKey,
+      wrapped_master_key_nonce: newWrappedMasterKeyNonce,
+      ...(newKdfSalt && newKdfVersion === 2
+        ? { kdf_salt: newKdfSalt, kdf_version: 2 }
+        : {}),
+    });
+
+    await db.incrementTokenVersion(user.id);
+    await db.deleteSessionsForUser(user.id);
+
+    return reply.send({ success: true });
+  });
+
+  // 19. Destructive Account Vault Reset (when both password & Recovery Key are lost)
+  app.post('/api/auth/recovery/reset-vault', async (request, reply) => {
+    const parsed = ResetAccountVaultRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.message });
+    }
+
+    const { email, otpCode, newKdfSalt, newKdfVersion, newAuthKeyHash, newWrappedMasterKey, newWrappedMasterKeyNonce } =
+      parsed.data;
+    const otpKey = `account-recovery:${sha256Hex(email)}`;
+    const check = await checkOtpForKey(otpKey, otpCode, true);
+    if (!check.ok) {
+      return reply.status(check.status).send({ error: check.error });
+    }
+
+    const user = (await db.getUserByEmail(email)) || (await db.getUserByRecoveryEmail(email));
+    if (!user) {
+      return reply.status(404).send({ error: 'No account found for that email.' });
+    }
+
+    await db.resetUserVault(user.id);
+    const { hashHex, saltHex } = hashAuthKey(newAuthKeyHash);
+    await db.updateUser(user.id, {
+      auth_key_hash: hashHex,
+      auth_key_salt: saltHex,
+      wrapped_master_key: newWrappedMasterKey,
+      wrapped_master_key_nonce: newWrappedMasterKeyNonce,
+      kdf_salt: newKdfSalt ?? null,
+      kdf_version: newKdfVersion === 2 && newKdfSalt ? 2 : 1,
+      recovery_wrapped_master_key: null,
+      recovery_wrapped_master_key_nonce: null,
+      recovery_key_hash: null,
+      recovery_updated_at: new Date().toISOString(),
+    });
+    await db.incrementTokenVersion(user.id);
+
+    return reply.send({ success: true });
+  });
+
+  // 20. Permanently Delete Account
+  app.delete(
+    '/api/auth/account',
+    { preHandler: [requireAuth] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = DeleteAccountRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: parsed.error.message });
+      }
+      const { authKeyHash, totpCode } = parsed.data;
+      const { userId } = request.authContext!;
+      const user = await db.getUserById(userId);
+      if (!user) return reply.status(404).send({ error: 'User not found.' });
+
+      if (!verifyAuthKey(authKeyHash, user.auth_key_hash, user.auth_key_salt)) {
+        return reply.status(401).send({ error: 'Current password is incorrect.' });
+      }
+
+      if (Boolean(user.totp_enabled) && user.totp_secret) {
+        if (!totpCode) {
+          return reply.status(400).send({ error: '2FA verification code is required to delete your account.' });
+        }
+        const decryptedSecret = decryptDatabaseSecret(user.totp_secret);
+        let isValid2FA = verifyTotpCode(decryptedSecret, totpCode);
+        if (!isValid2FA && user.backup_codes) {
+          isValid2FA = matchBackupCode(user.backup_codes, totpCode).matched;
+        }
+        if (!isValid2FA) {
+          return reply.status(401).send({ error: 'Invalid 2FA verification code.' });
+        }
+      }
+
+      await db.incrementTokenVersion(user.id);
+      await db.deleteUser(user.id);
       return reply.send({ success: true });
     },
   );

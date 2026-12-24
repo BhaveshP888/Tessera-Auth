@@ -22,6 +22,14 @@ import {
   unsealRecord,
   deriveAuthAndEncryptionKeys,
   deriveAuthAndEncryptionKeysAsync,
+  deriveAuthAndEncryptionKeysWithSaltAsync,
+  buildAuthKdfSaltString,
+  generateOpaqueKdfSalt,
+  generateAccountRecoveryKey,
+  deriveAccountRecoveryKeys,
+  wrapMasterKeyWithRecoveryKey,
+  unwrapMasterKeyWithRecoveryKey,
+  serializeAccountEmergencyKit,
   wrapMasterKey,
   unwrapMasterKey,
   createVaultRecoveryKit,
@@ -1433,6 +1441,33 @@ export class LocalStoreEngine {
     }
   }
 
+  private async fetchLoginParams(
+    identifier: string,
+  ): Promise<{ kdfSalt: string; kdfVersion: 1 | 2 }> {
+    const serverUrl = this.getSyncServerUrl();
+    const trimmed = identifier.trim().toLowerCase();
+    if (!serverUrl) {
+      return { kdfSalt: trimmed, kdfVersion: 1 };
+    }
+    try {
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/login/params`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: trimmed }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { kdfSalt?: string; kdfVersion?: number };
+        if (typeof data.kdfSalt === 'string' && (data.kdfVersion === 1 || data.kdfVersion === 2)) {
+          return { kdfSalt: data.kdfSalt, kdfVersion: data.kdfVersion };
+        }
+      }
+    } catch {
+      // Fall back to v1 email salt when talking to legacy servers.
+    }
+    return { kdfSalt: trimmed, kdfVersion: 1 };
+  }
+
   public async registerAccount(
     email: string,
     password: string,
@@ -1446,7 +1481,12 @@ export class LocalStoreEngine {
     }
 
     try {
-      const { authKeyHash, encKey } = await deriveAuthAndEncryptionKeysAsync(email, password, pbkdf2Rounds);
+      const kdfSalt = generateOpaqueKdfSalt();
+      const { authKeyHash, encKey } = await deriveAuthAndEncryptionKeysWithSaltAsync(
+        buildAuthKdfSaltString(kdfSalt, 2),
+        password,
+        pbkdf2Rounds,
+      );
       const envelope = wrapMasterKey(this.masterKey, encKey);
 
       const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
@@ -1461,6 +1501,8 @@ export class LocalStoreEngine {
           deviceId: this.deviceId,
           deviceName,
           otpCode,
+          kdfSalt,
+          kdfVersion: 2,
         }),
       });
 
@@ -1487,7 +1529,7 @@ export class LocalStoreEngine {
   }
 
   public async loginAccount(
-    email: string,
+    identifier: string,
     password: string,
     deviceName?: string,
     pbkdf2Rounds?: number,
@@ -1495,6 +1537,8 @@ export class LocalStoreEngine {
     success: boolean;
     requires2FA?: boolean;
     challengeToken?: string;
+    kdfSalt?: string;
+    kdfVersion?: 1 | 2;
     user?: User;
     error?: string;
   }> {
@@ -1504,14 +1548,21 @@ export class LocalStoreEngine {
     }
 
     try {
-      const { authKeyHash, encKey } = await deriveAuthAndEncryptionKeysAsync(email, password, pbkdf2Rounds);
+      const normalized = identifier.trim().toLowerCase();
+      const params = await this.fetchLoginParams(normalized);
+      const { authKeyHash, encKey } = await deriveAuthAndEncryptionKeysWithSaltAsync(
+        buildAuthKdfSaltString(params.kdfSalt, params.kdfVersion),
+        password,
+        pbkdf2Rounds,
+      );
       const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
 
       const res = await fetchFn(`${serverUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email,
+          ...(normalized.includes('@') ? { email: normalized } : {}),
+          identifier: normalized,
           authKeyHash,
           deviceId: this.deviceId,
           deviceName,
@@ -1530,6 +1581,8 @@ export class LocalStoreEngine {
           success: true,
           requires2FA: true,
           challengeToken: data.challengeToken,
+          kdfSalt: params.kdfSalt,
+          kdfVersion: params.kdfVersion,
         };
       }
 
@@ -1562,9 +1615,10 @@ export class LocalStoreEngine {
   public async verify2FALogin(
     challengeToken: string,
     code: string,
-    email: string,
+    identifier: string,
     password: string,
     pbkdf2Rounds?: number,
+    kdfOverride?: { kdfSalt: string; kdfVersion: 1 | 2 },
   ): Promise<{ success: boolean; user?: User; error?: string }> {
     const serverUrl = this.getSyncServerUrl();
     if (!serverUrl) {
@@ -1589,7 +1643,12 @@ export class LocalStoreEngine {
       }
 
       const data = await res.json();
-      const { encKey } = await deriveAuthAndEncryptionKeysAsync(email, password, pbkdf2Rounds);
+      const params = kdfOverride ?? (await this.fetchLoginParams(identifier));
+      const { encKey } = await deriveAuthAndEncryptionKeysWithSaltAsync(
+        buildAuthKdfSaltString(params.kdfSalt, params.kdfVersion),
+        password,
+        pbkdf2Rounds,
+      );
 
       if (data.wrappedMasterKey && data.wrappedMasterKeyNonce) {
         const unwrapRes = unwrapMasterKey(data.wrappedMasterKey, data.wrappedMasterKeyNonce, encKey);
@@ -1612,6 +1671,543 @@ export class LocalStoreEngine {
       return { success: true, user: data.user };
     } catch (err) {
       return { success: false, error: (err as Error).message || '2FA verification request failed' };
+    }
+  }
+
+  public async listDevices(): Promise<{
+    success: boolean;
+    devices?: Array<{ id: string; name: string; last_seen_at: string; created_at: string }>;
+    error?: string;
+  }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl || !this.authToken) return { success: false, error: 'Not authenticated' };
+    try {
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/devices`, {
+        headers: { Authorization: `Bearer ${this.authToken}` },
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        return { success: false, error: errData.error || 'Failed to load devices' };
+      }
+      const data = await res.json();
+      return { success: true, devices: Array.isArray(data.devices) ? data.devices : [] };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Failed to load devices' };
+    }
+  }
+
+  public async logoutAllDevices(): Promise<{ success: boolean; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    const refreshToken = this.storage.getItem(`${this.prefix}refreshToken`);
+    if (serverUrl) {
+      try {
+        const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+        await fetchFn(`${serverUrl}/api/auth/logout`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(this.authToken ? { Authorization: `Bearer ${this.authToken}` } : {}),
+          },
+          body: JSON.stringify({ refreshToken, allDevices: true }),
+        });
+      } catch {}
+    }
+    this.setAuthToken(null);
+    this.setAuthUser(null);
+    this.storage.removeItem(`${this.prefix}refreshToken`);
+    this.clearSyncTrackingState();
+    this.notify();
+    return { success: true };
+  }
+
+  private async deriveCurrentAndOptionalV2Upgrade(currentPassword: string, pbkdf2Rounds?: number) {
+    const identifier = this.authUser?.username || this.authUser?.email || '';
+    const params = await this.fetchLoginParams(identifier);
+    const currentKeys = await deriveAuthAndEncryptionKeysWithSaltAsync(
+      buildAuthKdfSaltString(params.kdfSalt, params.kdfVersion),
+      currentPassword,
+      pbkdf2Rounds,
+    );
+
+    let kdfUpgrade:
+      | {
+          newKdfSalt: string;
+          newKdfVersion: 2;
+          newAuthKeyHash: string;
+          newWrappedMasterKey: string;
+          newWrappedMasterKeyNonce: string;
+        }
+      | undefined;
+
+    if (params.kdfVersion !== 2) {
+      const newKdfSalt = generateOpaqueKdfSalt();
+      const newKeys = await deriveAuthAndEncryptionKeysWithSaltAsync(
+        buildAuthKdfSaltString(newKdfSalt, 2),
+        currentPassword,
+        pbkdf2Rounds,
+      );
+      const wrap = wrapMasterKey(this.masterKey, newKeys.encKey);
+      kdfUpgrade = {
+        newKdfSalt,
+        newKdfVersion: 2,
+        newAuthKeyHash: newKeys.authKeyHash,
+        newWrappedMasterKey: wrap.wrappedMasterKey,
+        newWrappedMasterKeyNonce: wrap.wrappedMasterKeyNonce,
+      };
+    }
+
+    return { params, currentKeys, kdfUpgrade };
+  }
+
+  public async setUsername(
+    username: string | null,
+    currentPassword: string,
+    pbkdf2Rounds?: number,
+  ): Promise<{ success: boolean; user?: User; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl || !this.authToken || !this.authUser) {
+      return { success: false, error: 'Not authenticated' };
+    }
+    try {
+      const { currentKeys, kdfUpgrade } = await this.deriveCurrentAndOptionalV2Upgrade(
+        currentPassword,
+        pbkdf2Rounds,
+      );
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/username`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.authToken}`,
+        },
+        body: JSON.stringify({
+          username: username ? username.trim().toLowerCase() : null,
+          authKeyHash: currentKeys.authKeyHash,
+          ...(username && kdfUpgrade ? { kdfUpgrade } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Failed to update username' };
+      if (data.user) {
+        this.setAuthUser(data.user);
+        this.notify();
+      }
+      return { success: true, user: data.user };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Username update failed' };
+    }
+  }
+
+  public async sendEmailChangeOtp(
+    newEmail: string,
+    currentPassword: string,
+    pbkdf2Rounds?: number,
+  ): Promise<{ success: boolean; message?: string; devOtp?: string; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl || !this.authToken || !this.authUser) {
+      return { success: false, error: 'Not authenticated' };
+    }
+    try {
+      const { currentKeys } = await this.deriveCurrentAndOptionalV2Upgrade(
+        currentPassword,
+        pbkdf2Rounds,
+      );
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/email/change/send-otp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.authToken}`,
+        },
+        body: JSON.stringify({
+          newEmail: newEmail.trim().toLowerCase(),
+          authKeyHash: currentKeys.authKeyHash,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Failed to send verification code' };
+      return { success: true, message: data.message, devOtp: data.devOtp };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Failed to send verification code' };
+    }
+  }
+
+  public async changeEmail(
+    newEmail: string,
+    otpCode: string,
+    currentPassword: string,
+    pbkdf2Rounds?: number,
+  ): Promise<{ success: boolean; user?: User; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl || !this.authToken || !this.authUser) {
+      return { success: false, error: 'Not authenticated' };
+    }
+    try {
+      const { currentKeys, kdfUpgrade } = await this.deriveCurrentAndOptionalV2Upgrade(
+        currentPassword,
+        pbkdf2Rounds,
+      );
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/email/change`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.authToken}`,
+        },
+        body: JSON.stringify({
+          newEmail: newEmail.trim().toLowerCase(),
+          otpCode: otpCode.trim(),
+          authKeyHash: currentKeys.authKeyHash,
+          ...(kdfUpgrade ? { kdfUpgrade } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Failed to change email' };
+      if (data.accessToken) this.setAuthToken(data.accessToken);
+      if (data.refreshToken) this.storage.setItem(`${this.prefix}refreshToken`, data.refreshToken);
+      if (data.user) this.setAuthUser(data.user);
+      this.notify();
+      return { success: true, user: data.user };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Failed to change email' };
+    }
+  }
+
+  public async changePassword(
+    currentPassword: string,
+    newPassword: string,
+    pbkdf2Rounds?: number,
+  ): Promise<{ success: boolean; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl || !this.authToken || !this.authUser) {
+      return { success: false, error: 'Not authenticated' };
+    }
+    try {
+      const identifier = this.authUser.username || this.authUser.email;
+      const params = await this.fetchLoginParams(identifier);
+      const saltString = buildAuthKdfSaltString(params.kdfSalt, params.kdfVersion);
+      const oldKeys = await deriveAuthAndEncryptionKeysWithSaltAsync(
+        saltString,
+        currentPassword,
+        pbkdf2Rounds,
+      );
+      const newKeys = await deriveAuthAndEncryptionKeysWithSaltAsync(
+        saltString,
+        newPassword,
+        pbkdf2Rounds,
+      );
+      const newWrap = wrapMasterKey(this.masterKey, newKeys.encKey);
+
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/password/change`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.authToken}`,
+        },
+        body: JSON.stringify({
+          oldAuthKeyHash: oldKeys.authKeyHash,
+          newAuthKeyHash: newKeys.authKeyHash,
+          newWrappedMasterKey: newWrap.wrappedMasterKey,
+          newWrappedMasterKeyNonce: newWrap.wrappedMasterKeyNonce,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Failed to change password' };
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Password change failed' };
+    }
+  }
+
+  public async sendRecoveryEmailOtp(
+    recoveryEmail: string,
+  ): Promise<{ success: boolean; message?: string; devOtp?: string; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl || !this.authToken) return { success: false, error: 'Not authenticated' };
+    try {
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/recovery/email/send-otp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.authToken}`,
+        },
+        body: JSON.stringify({ recoveryEmail: recoveryEmail.trim().toLowerCase() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Failed to send verification code' };
+      return { success: true, message: data.message, devOtp: data.devOtp };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Request failed' };
+    }
+  }
+
+  public async verifyRecoveryEmail(
+    recoveryEmail: string,
+    otpCode: string,
+  ): Promise<{ success: boolean; user?: User; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl || !this.authToken) return { success: false, error: 'Not authenticated' };
+    try {
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/recovery/email/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.authToken}`,
+        },
+        body: JSON.stringify({
+          recoveryEmail: recoveryEmail.trim().toLowerCase(),
+          otpCode: otpCode.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Verification failed' };
+      if (data.user) {
+        this.setAuthUser(data.user);
+        this.notify();
+      }
+      return { success: true, user: data.user };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Request failed' };
+    }
+  }
+
+  public async removeRecoveryEmail(): Promise<{ success: boolean; user?: User; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl || !this.authToken) return { success: false, error: 'Not authenticated' };
+    try {
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/recovery/email`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${this.authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Failed to remove backup email' };
+      if (data.user) {
+        this.setAuthUser(data.user);
+        this.notify();
+      }
+      return { success: true, user: data.user };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Request failed' };
+    }
+  }
+
+  public async generateAndSaveRecoveryKey(
+    currentPassword: string,
+    pbkdf2Rounds?: number,
+  ): Promise<{
+    success: boolean;
+    recoveryKey?: string;
+    emergencyKitText?: string;
+    user?: User;
+    error?: string;
+  }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl || !this.authToken || !this.authUser) {
+      return { success: false, error: 'Not authenticated' };
+    }
+    try {
+      const { currentKeys } = await this.deriveCurrentAndOptionalV2Upgrade(
+        currentPassword,
+        pbkdf2Rounds,
+      );
+      const recoveryKey = generateAccountRecoveryKey();
+      const envelope = wrapMasterKeyWithRecoveryKey(this.masterKey, recoveryKey);
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/recovery/key`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.authToken}`,
+        },
+        body: JSON.stringify({
+          authKeyHash: currentKeys.authKeyHash,
+          ...envelope,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Failed to save Recovery Key' };
+      if (data.user) {
+        this.setAuthUser(data.user);
+        this.notify();
+      }
+      const emergencyKitText = serializeAccountEmergencyKit({
+        email: this.authUser.email,
+        username: data.user?.username ?? this.authUser.username,
+        recoveryKey,
+      });
+      return { success: true, recoveryKey, emergencyKitText, user: data.user };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Failed to generate Recovery Key' };
+    }
+  }
+
+  public async startAccountRecovery(
+    email: string,
+  ): Promise<{ success: boolean; message?: string; devOtp?: string; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl) return { success: false, error: 'Sync server URL is not configured' };
+    try {
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/recovery/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim().toLowerCase() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Failed to send recovery code' };
+      return { success: true, message: data.message, devOtp: data.devOtp };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Recovery request failed' };
+    }
+  }
+
+  public async completeAccountRecovery(
+    email: string,
+    otpCode: string,
+    recoveryKey: string,
+    newPassword: string,
+    pbkdf2Rounds?: number,
+  ): Promise<{ success: boolean; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl) return { success: false, error: 'Sync server URL is not configured' };
+    try {
+      const { recoveryKeyHash } = deriveAccountRecoveryKeys(recoveryKey);
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const envRes = await fetchFn(`${serverUrl}/api/auth/recovery/envelope`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          otpCode: otpCode.trim(),
+          recoveryKeyHash,
+        }),
+      });
+      const envData = await envRes.json().catch(() => ({}));
+      if (!envRes.ok) return { success: false, error: envData.error || 'Verification failed' };
+
+      const unwrapped = unwrapMasterKeyWithRecoveryKey(
+        envData.recoveryWrappedMasterKey,
+        envData.recoveryWrappedMasterKeyNonce,
+        recoveryKey,
+      );
+      if (!unwrapped.masterKey) {
+        return { success: false, error: unwrapped.error || 'Incorrect Recovery Key.' };
+      }
+
+      const newKdfSalt = generateOpaqueKdfSalt();
+      const newKeys = await deriveAuthAndEncryptionKeysWithSaltAsync(
+        buildAuthKdfSaltString(newKdfSalt, 2),
+        newPassword,
+        pbkdf2Rounds,
+      );
+      const newWrap = wrapMasterKey(unwrapped.masterKey, newKeys.encKey);
+
+      const completeRes = await fetchFn(`${serverUrl}/api/auth/recovery/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          otpCode: otpCode.trim(),
+          recoveryKeyHash,
+          newKdfSalt,
+          newKdfVersion: 2,
+          newAuthKeyHash: newKeys.authKeyHash,
+          newWrappedMasterKey: newWrap.wrappedMasterKey,
+          newWrappedMasterKeyNonce: newWrap.wrappedMasterKeyNonce,
+        }),
+      });
+      const completeData = await completeRes.json().catch(() => ({}));
+      if (!completeRes.ok) {
+        return { success: false, error: completeData.error || 'Failed to complete recovery' };
+      }
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Account recovery failed' };
+    }
+  }
+
+  public async resetAccountVault(
+    email: string,
+    otpCode: string,
+    newPassword: string,
+    pbkdf2Rounds?: number,
+  ): Promise<{ success: boolean; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl) return { success: false, error: 'Sync server URL is not configured' };
+    try {
+      const freshMasterKey = generateMasterKey();
+      const newKdfSalt = generateOpaqueKdfSalt();
+      const newKeys = await deriveAuthAndEncryptionKeysWithSaltAsync(
+        buildAuthKdfSaltString(newKdfSalt, 2),
+        newPassword,
+        pbkdf2Rounds,
+      );
+      const newWrap = wrapMasterKey(freshMasterKey, newKeys.encKey);
+
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/recovery/reset-vault`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          otpCode: otpCode.trim(),
+          confirmReset: true,
+          newKdfSalt,
+          newKdfVersion: 2,
+          newAuthKeyHash: newKeys.authKeyHash,
+          newWrappedMasterKey: newWrap.wrappedMasterKey,
+          newWrappedMasterKeyNonce: newWrap.wrappedMasterKeyNonce,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Vault reset failed' };
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Vault reset failed' };
+    }
+  }
+
+  public async deleteAccount(
+    currentPassword: string,
+    totpCode?: string,
+    pbkdf2Rounds?: number,
+  ): Promise<{ success: boolean; error?: string }> {
+    const serverUrl = this.getSyncServerUrl();
+    if (!serverUrl || !this.authToken || !this.authUser) {
+      return { success: false, error: 'Not authenticated' };
+    }
+    try {
+      const { currentKeys } = await this.deriveCurrentAndOptionalV2Upgrade(
+        currentPassword,
+        pbkdf2Rounds,
+      );
+      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+      const res = await fetchFn(`${serverUrl}/api/auth/account`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.authToken}`,
+        },
+        body: JSON.stringify({
+          authKeyHash: currentKeys.authKeyHash,
+          ...(totpCode?.trim() ? { totpCode: totpCode.trim() } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error || 'Failed to delete account' };
+      this.setAuthToken(null);
+      this.setAuthUser(null);
+      this.storage.removeItem(`${this.prefix}refreshToken`);
+      this.clearSyncTrackingState();
+      this.notify();
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: (err as Error).message || 'Account deletion failed' };
     }
   }
 

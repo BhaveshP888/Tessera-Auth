@@ -26,6 +26,9 @@ function mapUserRow(row: Record<string, unknown>): DbUser {
   return {
     id: String(row['id']),
     email: String(row['email']),
+    username: row['username'] != null ? String(row['username']) : null,
+    kdf_salt: row['kdf_salt'] != null ? String(row['kdf_salt']) : null,
+    kdf_version: row['kdf_version'] !== undefined ? Number(row['kdf_version']) : 1,
     auth_key_hash: String(row['auth_key_hash']),
     auth_key_salt: String(row['auth_key_salt'] ?? ''),
     wrapped_master_key: String(row['wrapped_master_key']),
@@ -33,6 +36,20 @@ function mapUserRow(row: Record<string, unknown>): DbUser {
     totp_secret: row['totp_secret'] != null ? String(row['totp_secret']) : null,
     totp_enabled: Boolean(row['totp_enabled']) ? 1 : 0,
     backup_codes: row['backup_codes'] != null ? String(row['backup_codes']) : null,
+    recovery_email: row['recovery_email'] != null ? String(row['recovery_email']) : null,
+    recovery_email_verified: Boolean(row['recovery_email_verified']),
+    recovery_wrapped_master_key:
+      row['recovery_wrapped_master_key'] != null
+        ? String(row['recovery_wrapped_master_key'])
+        : null,
+    recovery_wrapped_master_key_nonce:
+      row['recovery_wrapped_master_key_nonce'] != null
+        ? String(row['recovery_wrapped_master_key_nonce'])
+        : null,
+    recovery_key_hash:
+      row['recovery_key_hash'] != null ? String(row['recovery_key_hash']) : null,
+    recovery_updated_at:
+      row['recovery_updated_at'] != null ? toIsoString(row['recovery_updated_at']) : null,
     storage_quota_bytes:
       row['storage_quota_bytes'] !== undefined ? Number(row['storage_quota_bytes']) : undefined,
     storage_used_bytes:
@@ -152,6 +169,9 @@ export class PostgresDatabase implements ITesseraDatabase {
   public async createUser(user: {
     id: string;
     email: string;
+    username?: string | null;
+    kdfSalt?: string | null;
+    kdfVersion?: number;
     authKeyHash: string;
     authKeySalt: string;
     wrappedMasterKey: string;
@@ -160,14 +180,18 @@ export class PostgresDatabase implements ITesseraDatabase {
     const res = await this.pool.query(
       `
         INSERT INTO users (
-          id, email, auth_key_hash, auth_key_salt,
+          id, email, username, kdf_salt, kdf_version,
+          auth_key_hash, auth_key_salt,
           wrapped_master_key, wrapped_master_key_nonce
-        ) VALUES ($1, $2, $3, $4, $5, $6)
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING *
       `,
       [
         user.id,
         user.email.toLowerCase().trim(),
+        user.username ? user.username.toLowerCase().trim() : null,
+        user.kdfSalt ?? null,
+        user.kdfVersion ?? 1,
         user.authKeyHash,
         user.authKeySalt,
         user.wrappedMasterKey,
@@ -178,9 +202,32 @@ export class PostgresDatabase implements ITesseraDatabase {
   }
 
   public async getUserByEmail(email: string): Promise<DbUser | null> {
-    const res = await this.pool.query(`SELECT * FROM users WHERE email = $1`, [
+    const res = await this.pool.query(`SELECT * FROM users WHERE lower(email) = $1`, [
       email.toLowerCase().trim(),
     ]);
+    return res.rows[0] ? mapUserRow(res.rows[0]) : null;
+  }
+
+  public async getUserByUsername(username: string): Promise<DbUser | null> {
+    const res = await this.pool.query(`SELECT * FROM users WHERE lower(username) = $1`, [
+      username.toLowerCase().trim(),
+    ]);
+    return res.rows[0] ? mapUserRow(res.rows[0]) : null;
+  }
+
+  public async getUserByIdentifier(identifier: string): Promise<DbUser | null> {
+    const normalized = identifier.toLowerCase().trim();
+    if (!normalized) return null;
+    return normalized.includes('@')
+      ? this.getUserByEmail(normalized)
+      : this.getUserByUsername(normalized);
+  }
+
+  public async getUserByRecoveryEmail(email: string): Promise<DbUser | null> {
+    const res = await this.pool.query(
+      `SELECT * FROM users WHERE lower(recovery_email) = $1 AND recovery_email_verified = TRUE LIMIT 1`,
+      [email.toLowerCase().trim()],
+    );
     return res.rows[0] ? mapUserRow(res.rows[0]) : null;
   }
 
@@ -192,6 +239,10 @@ export class PostgresDatabase implements ITesseraDatabase {
   public async updateUser(
     id: string,
     updates: {
+      email?: string;
+      username?: string | null;
+      kdf_salt?: string | null;
+      kdf_version?: number;
       auth_key_hash?: string;
       auth_key_salt?: string;
       wrapped_master_key?: string;
@@ -199,37 +250,79 @@ export class PostgresDatabase implements ITesseraDatabase {
       totp_secret?: string | null;
       totp_enabled?: number | boolean;
       backup_codes?: string | null;
+      recovery_email?: string | null;
+      recovery_email_verified?: number | boolean;
+      recovery_wrapped_master_key?: string | null;
+      recovery_wrapped_master_key_nonce?: string | null;
+      recovery_key_hash?: string | null;
+      recovery_updated_at?: string | null;
     },
   ): Promise<void> {
-    const hasTotpSecret = updates.totp_secret !== undefined;
-    const hasBackupCodes = updates.backup_codes !== undefined;
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
 
-    await this.pool.query(
-      `
-        UPDATE users SET
-          auth_key_hash = COALESCE($1, auth_key_hash),
-          auth_key_salt = COALESCE($2, auth_key_salt),
-          wrapped_master_key = COALESCE($3, wrapped_master_key),
-          wrapped_master_key_nonce = COALESCE($4, wrapped_master_key_nonce),
-          totp_secret = CASE WHEN $5::boolean THEN $6 ELSE totp_secret END,
-          totp_enabled = COALESCE($7, totp_enabled),
-          backup_codes = CASE WHEN $8::boolean THEN $9 ELSE backup_codes END,
-          updated_at = NOW()
-        WHERE id = $10
-      `,
-      [
-        updates.auth_key_hash ?? null,
-        updates.auth_key_salt ?? null,
-        updates.wrapped_master_key ?? null,
-        updates.wrapped_master_key_nonce ?? null,
-        hasTotpSecret,
-        updates.totp_secret ?? null,
-        updates.totp_enabled !== undefined ? Boolean(updates.totp_enabled) : null,
-        hasBackupCodes,
-        updates.backup_codes ?? null,
-        id,
-      ],
-    );
+    const push = (col: string, val: unknown) => {
+      sets.push(`${col} = $${idx++}`);
+      params.push(val);
+    };
+
+    if (updates.email !== undefined) push('email', updates.email.toLowerCase().trim());
+    if (updates.username !== undefined) {
+      push('username', updates.username ? updates.username.toLowerCase().trim() : null);
+    }
+    if (updates.kdf_salt !== undefined) push('kdf_salt', updates.kdf_salt);
+    if (updates.kdf_version !== undefined) push('kdf_version', updates.kdf_version);
+    if (updates.auth_key_hash !== undefined) push('auth_key_hash', updates.auth_key_hash);
+    if (updates.auth_key_salt !== undefined) push('auth_key_salt', updates.auth_key_salt);
+    if (updates.wrapped_master_key !== undefined) push('wrapped_master_key', updates.wrapped_master_key);
+    if (updates.wrapped_master_key_nonce !== undefined) {
+      push('wrapped_master_key_nonce', updates.wrapped_master_key_nonce);
+    }
+    if (updates.totp_secret !== undefined) push('totp_secret', updates.totp_secret);
+    if (updates.totp_enabled !== undefined) push('totp_enabled', Boolean(updates.totp_enabled));
+    if (updates.backup_codes !== undefined) push('backup_codes', updates.backup_codes);
+    if (updates.recovery_email !== undefined) {
+      push('recovery_email', updates.recovery_email ? updates.recovery_email.toLowerCase().trim() : null);
+    }
+    if (updates.recovery_email_verified !== undefined) {
+      push('recovery_email_verified', Boolean(updates.recovery_email_verified));
+    }
+    if (updates.recovery_wrapped_master_key !== undefined) {
+      push('recovery_wrapped_master_key', updates.recovery_wrapped_master_key);
+    }
+    if (updates.recovery_wrapped_master_key_nonce !== undefined) {
+      push('recovery_wrapped_master_key_nonce', updates.recovery_wrapped_master_key_nonce);
+    }
+    if (updates.recovery_key_hash !== undefined) push('recovery_key_hash', updates.recovery_key_hash);
+    if (updates.recovery_updated_at !== undefined) push('recovery_updated_at', updates.recovery_updated_at);
+
+    if (sets.length === 0) return;
+    sets.push('updated_at = NOW()');
+    params.push(id);
+
+    await this.pool.query(`UPDATE users SET ${sets.join(', ')} WHERE id = $${idx}`, params);
+  }
+
+  public async resetUserVault(id: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`DELETE FROM sync_changelog WHERE user_id = $1`, [id]);
+      await client.query(`DELETE FROM user_sync_state WHERE user_id = $1`, [id]);
+      await client.query(`DELETE FROM sessions WHERE user_id = $1`, [id]);
+      await client.query(
+        `UPDATE user_blobs SET status = 'deleted', deleted_at = NOW(), user_id = NULL WHERE user_id = $1`,
+        [id],
+      );
+      await client.query(`UPDATE users SET storage_used_bytes = 0, updated_at = NOW() WHERE id = $1`, [id]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   public async deleteUser(id: string): Promise<void> {
