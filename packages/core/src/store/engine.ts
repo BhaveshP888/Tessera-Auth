@@ -53,6 +53,7 @@ import {
   type GistConfig,
 } from '../backup/gist-backup.js';
 import { MutationLog } from './mutation-log.js';
+import { normalizeCollectionIcon } from './collection-icons.js';
 import { RelayHttpTransport, type SyncTransport } from '../sync/transport.js';
 
 export type { GistConfig, VaultConfig, User };
@@ -2512,6 +2513,7 @@ export class LocalStoreEngine {
     color?: string,
     parentId: string | null = null,
     description?: string,
+    icon?: string,
   ): Collection {
     const trimmed = name.trim();
     const normalizedParentId = parentId || null;
@@ -2529,6 +2531,7 @@ export class LocalStoreEngine {
         : null;
 
     const assignedColor = getCollectionColor(trimmed, color);
+    const normalizedIcon = normalizeCollectionIcon(icon);
     const siblingCount = this.collections.filter(
       (c) => (c.parentId || null) === resolvedParentId,
     ).length;
@@ -2538,6 +2541,7 @@ export class LocalStoreEngine {
       name: trimmed,
       ...(description ? { description } : {}),
       color: assignedColor,
+      ...(normalizedIcon ? { icon: normalizedIcon } : {}),
       parentId: resolvedParentId,
       sortOrder: siblingCount,
       createdAt: new Date().toISOString(),
@@ -2567,7 +2571,9 @@ export class LocalStoreEngine {
 
   public updateCollection(
     id: string,
-    updates: Partial<Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>>,
+    updates: Partial<
+      Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
+    > & { icon?: string | null },
   ): Collection | null {
     const existingIndex = this.collections.findIndex((c) => c.id === id);
     if (existingIndex < 0) return null;
@@ -2585,13 +2591,28 @@ export class LocalStoreEngine {
     const trimmedName = updates.name !== undefined ? updates.name.trim() : existing.name;
     if (!trimmedName) return null;
 
-    const updated: Collection = {
+    const { icon: rawIcon, ...restUpdates } = updates;
+    const baseUpdated: Collection = {
       ...existing,
-      ...updates,
+      ...restUpdates,
       name: trimmedName,
       parentId: nextParentId,
       updatedAt: new Date().toISOString(),
     };
+
+    let updated: Collection = baseUpdated;
+    if (rawIcon === null || rawIcon === '') {
+      const { icon: _removed, ...withoutIcon } = baseUpdated;
+      updated = withoutIcon;
+    } else if (rawIcon !== undefined) {
+      const normalizedIcon = normalizeCollectionIcon(rawIcon);
+      if (normalizedIcon) {
+        updated = { ...baseUpdated, icon: normalizedIcon };
+      } else {
+        const { icon: _removed, ...withoutIcon } = baseUpdated;
+        updated = withoutIcon;
+      }
+    }
 
     this.collections = [
       ...this.collections.slice(0, existingIndex),

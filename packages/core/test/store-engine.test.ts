@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'bun:test';
-import { LocalStoreEngine, MemoryStorageAdapter } from '../src/store/engine.js';
+import {
+  LocalStoreEngine,
+  MemoryStorageAdapter,
+  getCollectionDescendantIds,
+} from '../src/store/engine.js';
+import {
+  formatLucideCollectionIcon,
+  getCollectionSelectPrefix,
+  normalizeCollectionIcon,
+  parseCollectionIcon,
+} from '../src/store/collection-icons.js';
 import type { SyncDelta } from '@tessera/schemas';
 
 describe('LocalStoreEngine Deep Module', () => {
@@ -426,5 +436,113 @@ describe('LocalStoreEngine Deep Module', () => {
     expect(engine.getBookmarks().length).toBe(0);
     expect(engine.getVaultConfig().isConfigured).toBe(false);
     expect(engine.isVaultUnlocked()).toBe(false);
+  });
+
+  it('normalizes and parses curated Lucide and Unicode emoji collection icons safely', () => {
+    expect(normalizeCollectionIcon('lucide:code')).toBe('lucide:code');
+    expect(normalizeCollectionIcon(formatLucideCollectionIcon('graduation-cap'))).toBe(
+      'lucide:graduation-cap',
+    );
+    expect(parseCollectionIcon('lucide:shield')).toEqual({ kind: 'lucide', name: 'shield' });
+    expect(parseCollectionIcon('📚')).toEqual({ kind: 'emoji', value: '📚' });
+    expect(getCollectionSelectPrefix('📚')).toBe('📚 ');
+    expect(getCollectionSelectPrefix('lucide:book')).toBe('');
+
+    // Reject unknown keys, URLs, markup, plain identifiers, and oversized values.
+    expect(normalizeCollectionIcon('lucide:non-existent')).toBeUndefined();
+    expect(normalizeCollectionIcon('https://example.com/icon.png')).toBeUndefined();
+    expect(normalizeCollectionIcon('data:image/svg+xml,<svg/>')).toBeUndefined();
+    expect(normalizeCollectionIcon('folder')).toBeUndefined();
+    expect(normalizeCollectionIcon('📚'.repeat(20))).toBeUndefined();
+    expect(normalizeCollectionIcon('   ')).toBeUndefined();
+  });
+
+  it('creates, updates, clears, and syncs collection icons and nested subcollections', async () => {
+    const globalChangelog: { cursor: number; delta: SyncDelta }[] = [];
+    let globalCursor = 0;
+
+    const mockFetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const urlStr = url.toString();
+      const body = init?.body ? JSON.parse(init.body as string) : {};
+
+      if (urlStr.includes('/api/sync/push')) {
+        const deltas = body.deltas as SyncDelta[];
+        for (const delta of deltas) {
+          globalCursor++;
+          globalChangelog.push({ cursor: globalCursor, delta });
+        }
+        return new Response(JSON.stringify({ globalCursor, acceptedCount: deltas.length }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (urlStr.includes('/api/sync/pull')) {
+        const since = body.sinceCursor || 0;
+        const matching = globalChangelog.filter((c) => c.cursor > since);
+        const nextCursor = matching.length > 0 ? matching[matching.length - 1]!.cursor : since;
+        return new Response(
+          JSON.stringify({
+            deltas: matching.map((m) => m.delta),
+            nextCursor,
+            hasMore: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const engineA = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      deviceId: 'device-a',
+      fetchFn: mockFetch as typeof fetch,
+    });
+    const engineB = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      deviceId: 'device-b',
+      fetchFn: mockFetch as typeof fetch,
+    });
+    engineB.setMasterKey(engineA.getMasterKeyBase64());
+
+    const work = engineA.addCollection('Work', '#38bdf8', null, 'Job & projects', 'lucide:briefcase');
+    const personal = engineA.addCollection('Personal', '#10b981', null, undefined, '🏠');
+    const workDocs = engineA.addCollection('Docs', '#6366f1', work.id, undefined, '📄');
+    const personalDocs = engineA.addCollection('Docs', '#f59e0b', personal.id, undefined, 'lucide:book');
+
+    expect(work.icon).toBe('lucide:briefcase');
+    expect(personal.icon).toBe('🏠');
+    expect(workDocs.parentId).toBe(work.id);
+    expect(personalDocs.parentId).toBe(personal.id);
+    expect(getCollectionDescendantIds(engineA.getCollections(), work.id)).toEqual([workDocs.id]);
+
+    // Prevent circular reparenting (root cannot move under its own child).
+    expect(engineA.updateCollection(work.id, { parentId: workDocs.id })).toBeNull();
+
+    // Preserves existing icon when renaming/updating description only.
+    const renamed = engineA.updateCollection(work.id, { name: 'Engineering' });
+    expect(renamed?.name).toBe('Engineering');
+    expect(renamed?.icon).toBe('lucide:briefcase');
+
+    // Clears icon cleanly when passed empty string or null.
+    const cleared = engineA.updateCollection(personalDocs.id, { icon: '' });
+    expect(cleared?.icon).toBeUndefined();
+
+    // Rejects unsafe URL icons on add/update.
+    const unsafe = engineA.addCollection('Unsafe', '#ef4444', null, undefined, 'https://evil.test/x.png');
+    expect(unsafe.icon).toBeUndefined();
+
+    await engineA.sync();
+    await engineB.sync();
+
+    const syncedCols = engineB.getCollections();
+    expect(syncedCols.length).toBe(5);
+    expect(syncedCols.find((c) => c.id === work.id)?.icon).toBe('lucide:briefcase');
+    expect(syncedCols.find((c) => c.id === work.id)?.name).toBe('Engineering');
+    expect(syncedCols.find((c) => c.id === personal.id)?.icon).toBe('🏠');
+    expect(syncedCols.find((c) => c.id === workDocs.id)?.parentId).toBe(work.id);
+    expect(syncedCols.find((c) => c.id === personalDocs.id)?.parentId).toBe(personal.id);
+    expect(syncedCols.find((c) => c.id === personalDocs.id)?.icon).toBeUndefined();
   });
 });

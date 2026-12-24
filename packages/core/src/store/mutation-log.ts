@@ -637,17 +637,23 @@ export class MutationLog {
 
             if (isDeleted) {
               this.recordTombstone(delta.entityId, delta.createdAt);
+              const incomingParentId = incomingCol.parentId || null;
               collections = collections.filter(
                 (c) =>
                   c.id !== delta.entityId &&
-                  c.name.toLowerCase() !== incomingCol.name?.toLowerCase(),
+                  !(
+                    c.name.toLowerCase() === incomingCol.name?.toLowerCase() &&
+                    (c.parentId || null) === incomingParentId
+                  ),
               );
             } else {
               pulledCount++;
+              const incomingParentId = incomingCol.parentId || null;
               const existingIdx = collections.findIndex(
                 (c) =>
                   c.id === incomingCol.id ||
-                  c.name.toLowerCase() === incomingCol.name.toLowerCase(),
+                  (c.name.toLowerCase() === incomingCol.name.toLowerCase() &&
+                    (c.parentId || null) === incomingParentId),
               );
               const incomingHlc =
                 incomingCol.hlc ??
