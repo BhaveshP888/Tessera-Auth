@@ -28,34 +28,46 @@ export interface WrappedMasterKeyEnvelope {
 }
 
 /**
- * Derives the authKey (for server authentication) and encKey (for wrapping the local master key)
- * deterministically from the user's email and master password using PBKDF2-SHA256 and HKDF-SHA256.
- *
- * Neither the master password, nor the master PRF, nor the encKey is EVER transmitted to the server.
+ * Generates an opaque 32-byte random hex salt for v2 accounts so changing
+ * email or logging in with a username never couples keys to the email address.
  */
-export const deriveAuthAndEncryptionKeys = (
-  email: string,
+export const generateOpaqueKdfSalt = (): string => {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return uint8ArrayToHex(bytes);
+};
+
+/**
+ * Formats the domain-separated KDF salt string for v1 (email) or v2 (opaque random salt).
+ */
+export const buildAuthKdfSaltString = (kdfSalt: string, kdfVersion: 1 | 2): string => {
+  const normalized = kdfVersion === 1 ? kdfSalt.trim().toLowerCase() : kdfSalt.trim();
+  return kdfVersion === 1
+    ? `tessera_auth_salt_v1:${normalized}`
+    : `tessera_auth_salt_v2:${normalized}`;
+};
+
+/**
+ * Derives authKey, encKey, and authKeyHash from an already-formatted KDF salt string.
+ */
+export const deriveAuthAndEncryptionKeysWithSalt = (
+  saltString: string,
   password: string,
   iterations = DEFAULT_AUTH_PBKDF2_ROUNDS,
 ): DerivedAuthKeys => {
-  const normalizedEmail = email.trim().toLowerCase();
-  const salt = new TextEncoder().encode(`tessera_auth_salt_v1:${normalizedEmail}`);
+  const salt = new TextEncoder().encode(saltString);
   const passwordBytes = new TextEncoder().encode(password);
 
-  // 1. Master PRF via PBKDF2
   const masterPrf = pbkdf2(sha256, passwordBytes, salt, {
     c: iterations,
     dkLen: 32,
   });
 
-  // 2. Separate authKey and encKey using domain-separated HKDF
   const authInfo = new TextEncoder().encode('tessera-v1-auth-key');
   const encInfo = new TextEncoder().encode('tessera-v1-encryption-key');
 
   const authKey = hkdf(sha256, masterPrf, salt, authInfo, 32);
   const encKey = hkdf(sha256, masterPrf, salt, encInfo, 32);
-
-  // 3. Client auth key hash (SHA-256)
   const authKeyHash = uint8ArrayToHex(sha256(authKey));
 
   return {
@@ -66,18 +78,14 @@ export const deriveAuthAndEncryptionKeys = (
 };
 
 /**
- * Asynchronous hardware-accelerated version of deriveAuthAndEncryptionKeys.
- * Utilizes the browser/runtime Web Cryptography API (crypto.subtle) when available,
- * performing PBKDF2 in native C++ via hardware SIMD instructions in ~50-100ms
- * instead of freezing the JavaScript event loop for 1-2 minutes.
+ * Asynchronous Web Crypto (crypto.subtle) version of deriveAuthAndEncryptionKeysWithSalt.
  */
-export const deriveAuthAndEncryptionKeysAsync = async (
-  email: string,
+export const deriveAuthAndEncryptionKeysWithSaltAsync = async (
+  saltString: string,
   password: string,
   iterations = DEFAULT_AUTH_PBKDF2_ROUNDS,
 ): Promise<DerivedAuthKeys> => {
-  const normalizedEmail = email.trim().toLowerCase();
-  const salt = new TextEncoder().encode(`tessera_auth_salt_v1:${normalizedEmail}`);
+  const salt = new TextEncoder().encode(saltString);
   const passwordBytes = new TextEncoder().encode(password);
 
   let masterPrf: Uint8Array;
@@ -119,7 +127,6 @@ export const deriveAuthAndEncryptionKeysAsync = async (
 
   const authKey = hkdf(sha256, masterPrf, salt, authInfo, 32);
   const encKey = hkdf(sha256, masterPrf, salt, encInfo, 32);
-
   const authKeyHash = uint8ArrayToHex(sha256(authKey));
 
   return {
@@ -127,6 +134,39 @@ export const deriveAuthAndEncryptionKeysAsync = async (
     encKey,
     authKeyHash,
   };
+};
+
+/**
+ * Derives the authKey (for server authentication) and encKey (for wrapping the local master key)
+ * deterministically from the user's email and master password (legacy v1 scheme).
+ *
+ * Neither the master password, nor the master PRF, nor the encKey is EVER transmitted to the server.
+ */
+export const deriveAuthAndEncryptionKeys = (
+  email: string,
+  password: string,
+  iterations = DEFAULT_AUTH_PBKDF2_ROUNDS,
+): DerivedAuthKeys => {
+  return deriveAuthAndEncryptionKeysWithSalt(
+    buildAuthKdfSaltString(email, 1),
+    password,
+    iterations,
+  );
+};
+
+/**
+ * Asynchronous hardware-accelerated version of deriveAuthAndEncryptionKeys (legacy v1 scheme).
+ */
+export const deriveAuthAndEncryptionKeysAsync = async (
+  email: string,
+  password: string,
+  iterations = DEFAULT_AUTH_PBKDF2_ROUNDS,
+): Promise<DerivedAuthKeys> => {
+  return deriveAuthAndEncryptionKeysWithSaltAsync(
+    buildAuthKdfSaltString(email, 1),
+    password,
+    iterations,
+  );
 };
 
 /**

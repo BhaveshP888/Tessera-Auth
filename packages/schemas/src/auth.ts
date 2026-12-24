@@ -1,22 +1,67 @@
 import { z } from 'zod';
 
 /**
+ * Valid account username (lowercase alphanumeric with `.`, `_`, or `-`, no `@`).
+ */
+export const UsernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(3, 'Username must be at least 3 characters')
+  .max(32, 'Username must be at most 32 characters')
+  .regex(
+    /^[a-z0-9](?:[a-z0-9._-]{1,30}[a-z0-9])$/,
+    'Username must start and end with a letter or number and contain only letters, numbers, dots, underscores, or hyphens',
+  );
+export type Username = z.infer<typeof UsernameSchema>;
+
+/**
  * User representation returned to the client.
  */
 export const UserSchema = z.object({
   id: z.string().uuid(),
   email: z.string().email(),
+  username: UsernameSchema.nullable().optional(),
+  kdfVersion: z.number().int().min(1).max(2).optional(),
   totpEnabled: z.boolean(),
+  recoveryEmail: z.string().email().nullable().optional(),
+  recoveryEmailVerified: z.boolean().optional(),
+  hasRecoveryKey: z.boolean().optional(),
+  recoveryUpdatedAt: z.string().datetime().nullable().optional(),
   createdAt: z.string().datetime(),
 });
 export type User = z.infer<typeof UserSchema>;
+
+/**
+ * Shared 64-character hex SHA-256 authKeyHash validator.
+ */
+const AuthKeyHashSchema = z
+  .string()
+  .trim()
+  .regex(/^[0-9a-f]{64}$/i, 'authKeyHash must be a 64-character hex SHA-256 digest');
+
+const OtpCodeSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{6}$/, 'Verification code must be 6 digits');
+
+const KdfUpgradeSchema = z.object({
+  newKdfSalt: z.string().trim().min(16).max(128),
+  newKdfVersion: z.literal(2),
+  newAuthKeyHash: AuthKeyHashSchema,
+  newWrappedMasterKey: z.string().min(1),
+  newWrappedMasterKeyNonce: z.string().min(1),
+});
+export type KdfUpgradePayload = z.infer<typeof KdfUpgradeSchema>;
 
 /**
  * Request to send an Email OTP for registration or verification.
  */
 export const SendOtpRequestSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
-  purpose: z.enum(['registration']).default('registration'),
+  purpose: z
+    .enum(['registration', 'email_change', 'recovery_email', 'account_recovery'])
+    .default('registration'),
 });
 export type SendOtpRequest = z.infer<typeof SendOtpRequestSchema>;
 
@@ -24,11 +69,6 @@ export type SendOtpRequest = z.infer<typeof SendOtpRequestSchema>;
  * Account registration request.
  * Contains client-derived authKeyHash, the wrapped Master Key, and the verified email OTP.
  */
-const AuthKeyHashSchema = z
-  .string()
-  .trim()
-  .regex(/^[0-9a-f]{64}$/i, 'authKeyHash must be a 64-character hex SHA-256 digest');
-
 export const RegisterRequestSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   authKeyHash: AuthKeyHashSchema, // SHA-256 of client authKey in hex
@@ -37,18 +77,39 @@ export const RegisterRequestSchema = z.object({
   deviceId: z.string().min(1).max(128),
   deviceName: z.string().min(1).max(100).optional(),
   otpCode: z.string().length(6), // 6-digit numeric email verification code
+  kdfSalt: z.string().trim().min(16).max(128).optional(),
+  kdfVersion: z.union([z.literal(1), z.literal(2)]).optional(),
 });
 export type RegisterRequest = z.infer<typeof RegisterRequestSchema>;
 
 /**
- * Account login request.
+ * Lookup opaque KDF parameters before login so username login never leaks email.
  */
-export const LoginRequestSchema = z.object({
-  email: z.string().trim().toLowerCase().email(),
-  authKeyHash: AuthKeyHashSchema,
-  deviceId: z.string().min(1).max(128),
-  deviceName: z.string().min(1).max(100).optional(),
+export const LoginParamsRequestSchema = z.object({
+  identifier: z.string().trim().toLowerCase().min(1).max(254),
 });
+export type LoginParamsRequest = z.infer<typeof LoginParamsRequestSchema>;
+
+export const LoginParamsResponseSchema = z.object({
+  kdfSalt: z.string().min(1),
+  kdfVersion: z.union([z.literal(1), z.literal(2)]),
+});
+export type LoginParamsResponse = z.infer<typeof LoginParamsResponseSchema>;
+
+/**
+ * Account login request (supports legacy `email` or new `identifier` for email/username).
+ */
+export const LoginRequestSchema = z
+  .object({
+    email: z.string().trim().toLowerCase().email().optional(),
+    identifier: z.string().trim().toLowerCase().min(1).max(254).optional(),
+    authKeyHash: AuthKeyHashSchema,
+    deviceId: z.string().min(1).max(128),
+    deviceName: z.string().min(1).max(100).optional(),
+  })
+  .refine((data) => Boolean(data.email || data.identifier), {
+    message: 'Either email or identifier (email/username) is required',
+  });
 
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 
@@ -130,6 +191,119 @@ export const ChangePasswordRequestSchema = z.object({
   newWrappedMasterKeyNonce: z.string().min(1),
 });
 export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequestSchema>;
+
+/**
+ * Set or change username. Accounts still on v1 KDF must supply a v2 opaque salt
+ * upgrade so username login never exposes the account email.
+ */
+export const SetUsernameRequestSchema = z.object({
+  username: UsernameSchema.nullable(),
+  authKeyHash: AuthKeyHashSchema,
+  kdfUpgrade: KdfUpgradeSchema.optional(),
+});
+export type SetUsernameRequest = z.infer<typeof SetUsernameRequestSchema>;
+
+/**
+ * Send OTP to verify ownership of a new primary email before changing it.
+ */
+export const SendEmailChangeOtpRequestSchema = z.object({
+  newEmail: z.string().trim().toLowerCase().email(),
+  authKeyHash: AuthKeyHashSchema,
+});
+export type SendEmailChangeOtpRequest = z.infer<typeof SendEmailChangeOtpRequestSchema>;
+
+/**
+ * Change primary email after verifying current password and OTP sent to newEmail.
+ * Accounts still on v1 KDF supply a v2 opaque salt upgrade so future logins succeed.
+ */
+export const ChangeEmailRequestSchema = z.object({
+  newEmail: z.string().trim().toLowerCase().email(),
+  otpCode: OtpCodeSchema,
+  authKeyHash: AuthKeyHashSchema,
+  kdfUpgrade: KdfUpgradeSchema.optional(),
+});
+export type ChangeEmailRequest = z.infer<typeof ChangeEmailRequestSchema>;
+
+/**
+ * Backup recovery email verification.
+ */
+export const SendRecoveryEmailOtpRequestSchema = z.object({
+  recoveryEmail: z.string().trim().toLowerCase().email(),
+});
+export type SendRecoveryEmailOtpRequest = z.infer<typeof SendRecoveryEmailOtpRequestSchema>;
+
+export const VerifyRecoveryEmailRequestSchema = z.object({
+  recoveryEmail: z.string().trim().toLowerCase().email(),
+  otpCode: OtpCodeSchema,
+});
+export type VerifyRecoveryEmailRequest = z.infer<typeof VerifyRecoveryEmailRequestSchema>;
+
+/**
+ * Store or rotate the Account Recovery Key envelope.
+ */
+export const SetRecoveryKeyRequestSchema = z.object({
+  authKeyHash: AuthKeyHashSchema,
+  recoveryWrappedMasterKey: z.string().min(1),
+  recoveryWrappedMasterKeyNonce: z.string().min(1),
+  recoveryKeyHash: AuthKeyHashSchema,
+});
+export type SetRecoveryKeyRequest = z.infer<typeof SetRecoveryKeyRequestSchema>;
+
+/**
+ * Lossless account recovery (requires verified OTP to primary or backup email + Recovery Key).
+ */
+export const RecoverStartRequestSchema = z.object({
+  email: z.string().trim().toLowerCase().email(),
+});
+export type RecoverStartRequest = z.infer<typeof RecoverStartRequestSchema>;
+
+export const RecoverFetchEnvelopeRequestSchema = z.object({
+  email: z.string().trim().toLowerCase().email(),
+  otpCode: OtpCodeSchema,
+  recoveryKeyHash: AuthKeyHashSchema,
+});
+export type RecoverFetchEnvelopeRequest = z.infer<typeof RecoverFetchEnvelopeRequestSchema>;
+
+export const RecoverCompleteRequestSchema = z.object({
+  email: z.string().trim().toLowerCase().email(),
+  otpCode: OtpCodeSchema,
+  recoveryKeyHash: AuthKeyHashSchema,
+  newKdfSalt: z.string().trim().min(16).max(128).optional(),
+  newKdfVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+  newAuthKeyHash: AuthKeyHashSchema,
+  newWrappedMasterKey: z.string().min(1),
+  newWrappedMasterKeyNonce: z.string().min(1),
+});
+export type RecoverCompleteRequest = z.infer<typeof RecoverCompleteRequestSchema>;
+
+/**
+ * Destructive account vault reset when both password and Recovery Key are lost.
+ */
+export const ResetAccountVaultRequestSchema = z.object({
+  email: z.string().trim().toLowerCase().email(),
+  otpCode: OtpCodeSchema,
+  confirmReset: z.literal(true),
+  newKdfSalt: z.string().trim().min(16).max(128).optional(),
+  newKdfVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+  newAuthKeyHash: AuthKeyHashSchema,
+  newWrappedMasterKey: z.string().min(1),
+  newWrappedMasterKeyNonce: z.string().min(1),
+});
+export type ResetAccountVaultRequest = z.infer<typeof ResetAccountVaultRequestSchema>;
+
+/**
+ * Permanently delete the user account and synced cloud data.
+ */
+export const DeleteAccountRequestSchema = z.object({
+  authKeyHash: AuthKeyHashSchema,
+  totpCode: z
+    .string()
+    .min(6)
+    .max(16)
+    .transform((v) => v.trim().replace(/\s+/g, ''))
+    .optional(),
+});
+export type DeleteAccountRequest = z.infer<typeof DeleteAccountRequestSchema>;
 
 export const LogoutRequestSchema = z.object({
   refreshToken: z.string().min(1).optional(),

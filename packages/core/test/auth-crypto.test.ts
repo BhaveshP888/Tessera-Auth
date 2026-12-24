@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import {
   deriveAuthAndEncryptionKeys,
+  deriveAuthAndEncryptionKeysWithSalt,
+  buildAuthKdfSaltString,
+  generateOpaqueKdfSalt,
+  generateAccountRecoveryKey,
+  normalizeAccountRecoveryKey,
+  wrapMasterKeyWithRecoveryKey,
+  unwrapMasterKeyWithRecoveryKey,
+  serializeAccountEmergencyKit,
   wrapMasterKey,
   unwrapMasterKey,
   generateMasterKey,
@@ -90,5 +98,80 @@ describe('Auth Cryptography & Zero-Knowledge Key Exchange', () => {
     const backupCodes = generateBackupCodes(10);
     expect(backupCodes).toHaveLength(10);
     expect(backupCodes[0]).toMatch(/^[a-z0-9]{4}-[a-z0-9]{4}$/);
+  });
+
+  it('derives v2 keys from opaque random salt independent of email/username', () => {
+    const masterKey = generateMasterKey();
+    const v1Keys = deriveAuthAndEncryptionKeys('alice@example.com', 'MyPassword123!', 5_000);
+    const v1Envelope = wrapMasterKey(masterKey, v1Keys.encKey);
+
+    // Upgrade to opaque v2 salt (as performed when setting a username or changing email).
+    const salt = generateOpaqueKdfSalt();
+    expect(salt).toHaveLength(64);
+    const saltString = buildAuthKdfSaltString(salt, 2);
+    expect(saltString.startsWith('tessera_auth_salt_v2:')).toBe(true);
+
+    const v2Keys = deriveAuthAndEncryptionKeysWithSalt(saltString, 'MyPassword123!', 5_000);
+    const unwrappedV1 = unwrapMasterKey(
+      v1Envelope.wrappedMasterKey,
+      v1Envelope.wrappedMasterKeyNonce,
+      v1Keys.encKey,
+    );
+    expect(unwrappedV1.masterKey).toEqual(masterKey);
+
+    const v2Envelope = wrapMasterKey(unwrappedV1.masterKey!, v2Keys.encKey);
+    const unwrappedV2 = unwrapMasterKey(
+      v2Envelope.wrappedMasterKey,
+      v2Envelope.wrappedMasterKeyNonce,
+      v2Keys.encKey,
+    );
+    expect(unwrappedV2.masterKey).toEqual(masterKey);
+    expect(v2Keys.authKeyHash).not.toEqual(v1Keys.authKeyHash);
+  });
+
+  it('generates, normalizes, wraps, and unwraps Master Key using Account Recovery Key', () => {
+    const masterKey = generateMasterKey();
+    const recoveryKey = generateAccountRecoveryKey();
+    expect(recoveryKey).toMatch(/^TESSERA-([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
+
+    // Normalization ignores prefix, dashes, spaces, and case.
+    const messyInput = `  ${recoveryKey.toLowerCase().replace(/-/g, ' ')}  `;
+    expect(normalizeAccountRecoveryKey(messyInput)).toBe(
+      normalizeAccountRecoveryKey(recoveryKey),
+    );
+    expect(normalizeAccountRecoveryKey('too-short')).toBeNull();
+    expect(normalizeAccountRecoveryKey('TESSERA-0000-1111-8888-9999-AAAA-BBBB-CCCC-DDDD')).toBeNull();
+
+    const envelope = wrapMasterKeyWithRecoveryKey(masterKey, recoveryKey);
+    expect(envelope.recoveryKeyHash).toHaveLength(64);
+
+    // Unwrap works with messy formatted user input.
+    const restored = unwrapMasterKeyWithRecoveryKey(
+      envelope.recoveryWrappedMasterKey,
+      envelope.recoveryWrappedMasterKeyNonce,
+      messyInput,
+    );
+    expect(restored.error).toBeNull();
+    expect(restored.masterKey).toEqual(masterKey);
+
+    // Wrong recovery key fails cleanly.
+    const otherKey = generateAccountRecoveryKey();
+    const failed = unwrapMasterKeyWithRecoveryKey(
+      envelope.recoveryWrappedMasterKey,
+      envelope.recoveryWrappedMasterKeyNonce,
+      otherKey,
+    );
+    expect(failed.masterKey).toBeNull();
+    expect(failed.error).toBeTruthy();
+
+    // Emergency kit text contains required details and never leaks plaintext master key.
+    const kit = serializeAccountEmergencyKit({
+      email: 'alice@example.com',
+      username: 'alice',
+      recoveryKey,
+    });
+    expect(kit).toContain(recoveryKey);
+    expect(kit).toContain('@alice');
+    expect(kit).toContain('alice@example.com');
   });
 });
