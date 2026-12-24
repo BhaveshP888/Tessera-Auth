@@ -10,6 +10,7 @@ import {
   Lock,
   Pencil,
   RotateCcw,
+  Globe,
 } from 'lucide-react';
 import type { Bookmark, Collection } from '@tessera/schemas';
 import { getCollectionColor, isPrivateOrLocalHost, sanitizeFaviconUrl } from '@tessera/core';
@@ -33,6 +34,8 @@ export interface BookmarkCardProps {
   isSelected?: boolean;
   onToggleSelect?: (id: string) => void;
 }
+
+const failedFaviconUrls = new Set<string>();
 
 const getFallbackFavicon = (urlStr: string): string => {
   try {
@@ -102,6 +105,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   const [copied, setCopied] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
+  const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
 
   const collection = (collections || []).find((c) => c && c.id === bookmark.collectionId);
 
@@ -123,6 +127,15 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   const domain = getHostname(bookmark.url);
   const storedFavicon = sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url);
   const favicon = storedFavicon || getFallbackFavicon(bookmark.url);
+  const showFavicon = Boolean(
+    favicon && failedFaviconUrl !== favicon && !failedFaviconUrls.has(favicon),
+  );
+  const handleFaviconError = () => {
+    if (favicon) {
+      failedFaviconUrls.add(favicon);
+      setFailedFaviconUrl(favicon);
+    }
+  };
   const safePreviewImage = (() => {
     const raw = (bookmark.previewImageUrl || '').trim();
     if (!raw || previewFailed) return '';
@@ -176,16 +189,29 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                 label={`Select ${bookmark.title}`}
               />
             )}
-            {favicon && (
-              <img
-                src={favicon}
-                alt=""
-                style={{ width: '16px', height: '16px', borderRadius: '3px', flexShrink: 0 }}
-                onError={(e) => {
-                  (e.target as HTMLElement).style.display = 'none';
-                }}
-              />
-            )}
+            <span
+              style={{
+                width: '16px',
+                height: '16px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {showFavicon ? (
+                <img
+                  src={favicon}
+                  alt=""
+                  width={16}
+                  height={16}
+                  style={{ width: '16px', height: '16px', borderRadius: '3px', display: 'block' }}
+                  onError={handleFaviconError}
+                />
+              ) : (
+                <Globe size={13} aria-hidden="true" style={{ color: 'var(--text-muted)', opacity: 0.7 }} />
+              )}
+            </span>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
               {isTrashed && (
@@ -431,16 +457,29 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               label={`Select ${bookmark.title}`}
             />
           )}
-          {favicon && (
-            <img
-              src={favicon}
-              alt=""
-              style={{ width: '15px', height: '15px', borderRadius: '3px', flexShrink: 0 }}
-              onError={(e) => {
-                (e.target as HTMLElement).style.display = 'none';
-              }}
-            />
-          )}
+          <span
+            style={{
+              width: '15px',
+              height: '15px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            {showFavicon ? (
+              <img
+                src={favicon}
+                alt=""
+                width={15}
+                height={15}
+                style={{ width: '15px', height: '15px', borderRadius: '3px', display: 'block' }}
+                onError={handleFaviconError}
+              />
+            ) : (
+              <Globe size={12} aria-hidden="true" style={{ color: 'var(--text-muted)', opacity: 0.7 }} />
+            )}
+          </span>
           <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '140px' }}>
             {domain}
           </span>

@@ -157,6 +157,24 @@ kbd {
   animation: fadeIn 0.12s ease-out forwards;
 }
 
+@keyframes syncDotPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.sync-indicator-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sync-indicator-dot.is-active {
+  animation: syncDotPulse 1s ease-in-out infinite;
+}
+
 /* Custom Scrollbars */
 ::-webkit-scrollbar {
   width: 5px;

@@ -2,7 +2,6 @@ import React, { useRef, useEffect, useState } from 'react';
 import {
   Search,
   Plus,
-  RefreshCw,
   Key,
   Shield,
   Puzzle,
@@ -358,25 +357,37 @@ export const Header: React.FC<HeaderProps> = (props) => {
           <button
             onClick={onSync}
             disabled={isSyncing}
-            title="Sync deltas with zero-knowledge relay"
+            title={isSyncing ? 'Syncing with zero-knowledge relay...' : 'Sync deltas with zero-knowledge relay'}
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
+              gap: '7px',
               padding: '6px 10px',
               borderRadius: 'var(--radius-sm)',
               background: 'var(--surface)',
               border: '1px solid var(--border)',
               fontSize: '12px',
               fontWeight: 500,
-              color: pendingDeltasCount > 0 ? 'var(--amber)' : 'var(--text-secondary)',
+              color: isSyncing
+                ? '#22c55e'
+                : pendingDeltasCount > 0
+                  ? 'var(--amber)'
+                  : 'var(--text-secondary)',
             }}
           >
-            <RefreshCw
-              size={13}
-              style={{ animation: isSyncing ? 'spin 1s linear infinite' : 'none' }}
+            <span
+              aria-hidden="true"
+              className={isSyncing ? 'sync-indicator-dot is-active' : 'sync-indicator-dot'}
+              style={{
+                background: isSyncing
+                  ? '#22c55e'
+                  : pendingDeltasCount > 0
+                    ? '#f59e0b'
+                    : 'var(--text-muted)',
+                boxShadow: isSyncing ? '0 0 8px rgba(34, 197, 94, 0.75)' : 'none',
+              }}
             />
-            <span>{isSyncing ? 'Syncing' : 'Sync'}</span>
+            <span>Sync</span>
             {pendingDeltasCount > 0 && (
               <span
                 style={{
@@ -542,14 +553,19 @@ export const Header: React.FC<HeaderProps> = (props) => {
                 onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <RefreshCw
-                    size={13}
+                  <span
+                    aria-hidden="true"
+                    className={isSyncing ? 'sync-indicator-dot is-active' : 'sync-indicator-dot'}
                     style={{
-                      animation: isSyncing ? 'spin 1s linear infinite' : 'none',
-                      color: pendingDeltasCount > 0 ? 'var(--amber)' : 'inherit',
+                      background: isSyncing
+                        ? '#22c55e'
+                        : pendingDeltasCount > 0
+                          ? '#f59e0b'
+                          : 'var(--text-muted)',
+                      boxShadow: isSyncing ? '0 0 8px rgba(34, 197, 94, 0.75)' : 'none',
                     }}
                   />
-                  <span>{isSyncing ? 'Syncing...' : 'Sync Now'}</span>
+                  <span>Sync Now</span>
                 </div>
                 {pendingDeltasCount > 0 && (
                   <span
