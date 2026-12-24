@@ -108,7 +108,7 @@ button {
   border: none;
   background: none;
   color: inherit;
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
 }
 
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
@@ -261,5 +261,15 @@ kbd {
 }
 
 
-.bookmark-window-item { content-visibility: auto; contain-intrinsic-size: auto 140px; min-width: 0; }
+/* Only apply content-visibility in single-column list mode; inside CSS multi-column
+   masonry it causes column re-balancing jumps and blank flashes on view switches. */
+.bookmark-list-container > .bookmark-window-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+  min-width: 0;
+}
+
+.bookmark-window-item {
+  min-width: 0;
+}
 

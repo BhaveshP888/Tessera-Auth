@@ -140,7 +140,6 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   if (isCompact) {
     return (
       <div
-        className="animate-fade"
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
         style={{
@@ -165,7 +164,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
           }`,
           borderRadius: 'var(--radius-sm)',
           gap: '6px',
-          transition: 'all 0.12s ease',
+          transition: 'background-color 0.12s ease, border-color 0.12s ease',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '14px' }}>
@@ -397,7 +396,6 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   // Grid Card Layout
   return (
     <div
-      className="animate-fade"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
@@ -420,7 +418,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
         gap: '9px',
         position: 'relative',
         boxShadow: isHovered ? 'var(--shadow-md)' : 'var(--shadow-sm)',
-        transition: 'all 0.15s cubic-bezier(0.16, 1, 0.3, 1)',
+        transition: 'background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease',
       }}
     >
       {/* Header: domain, badge, action bar */}
@@ -663,6 +661,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               style={{
                 display: 'block',
                 width: '100%',
+                aspectRatio: '16 / 9',
                 maxHeight: '160px',
                 objectFit: 'cover',
                 background: 'var(--bg)',

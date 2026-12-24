@@ -98,7 +98,7 @@ export const App: React.FC = () => {
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
         <Sidebar />
 
-        <main style={{ flex: 1, overflowY: 'auto', maxHeight: 'calc(100vh - 57px)', width: '100%', minWidth: 0 }}>
+        <main style={{ flex: 1, overflowY: 'auto', scrollbarGutter: 'stable', maxHeight: 'calc(100vh - 57px)', width: '100%', minWidth: 0 }}>
           {/* Vault locked hero state */}
           {isViewingVault && !isVaultUnlocked ? (
             <div

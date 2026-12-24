@@ -472,7 +472,21 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
               marginBottom: '14px',
             }}
           >
-            {renderCard(bookmark, false)}
+            <BookmarkCard
+              bookmark={bookmark}
+              collections={props.collections}
+              onToggleFavorite={props.onToggleFavorite}
+              onTogglePin={props.onTogglePin}
+              onToggleArchive={props.onToggleArchive}
+              onDelete={props.onDelete}
+              onRestore={props.onRestore}
+              onPurge={props.onPurge}
+              onSelectTag={props.onSelectTag}
+              onEdit={props.onEditBookmark}
+              isCompact={false}
+              isSelected={selectedIds.has(bookmark.id)}
+              onToggleSelect={toggleSelect}
+            />
           </div>
         ))}
       </div>
