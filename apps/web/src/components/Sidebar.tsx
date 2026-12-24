@@ -7,6 +7,7 @@ import {
   Folder,
   Tag as TagIcon,
   Plus,
+  Pencil,
   Lock,
   Unlock,
   Radio,
@@ -21,6 +22,8 @@ import {
   getCollectionColor,
   type CollectionTreeNode,
 } from '@tessera/core';
+import { CollectionIcon } from './CollectionIcon.js';
+import { CollectionEditorModal } from './CollectionEditorModal.js';
 import {
   useLibraryStore,
   useBookmarkCounts,
@@ -35,7 +38,19 @@ export interface SidebarProps {
   collections?: Collection[];
   selectedCollectionId?: string | null;
   onSelectCollection?: (id: string | null) => void;
-  onAddCollection?: (name: string, color?: string, parentId?: string | null) => void;
+  onAddCollection?: (
+    name: string,
+    color?: string,
+    parentId?: string | null,
+    description?: string,
+    icon?: string,
+  ) => void;
+  onUpdateCollection?: (
+    id: string,
+    updates: Partial<
+      Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
+    > & { icon?: string | null },
+  ) => void;
   onDeleteCollection?: (id: string) => void;
   tags?: Tag[];
   selectedTag?: string | null;
@@ -62,7 +77,9 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const storeSelectedCollectionId = useLibraryStore((s) => s.selectedCollectionId);
   const storeSetSelectedCollectionId = useLibraryStore((s) => s.setSelectedCollectionId);
   const storeAddCollection = useLibraryStore((s) => s.addCollection);
+  const storeUpdateCollection = useLibraryStore((s) => s.updateCollection);
   const storeDeleteCollection = useLibraryStore((s) => s.deleteCollection);
+  const storeBookmarks = useLibraryStore((s) => s.bookmarks);
   const storeTags = useLibraryStore((s) => s.tags);
   const storeSelectedTag = useLibraryStore((s) => s.selectedTag);
   const storeSetSelectedTag = useLibraryStore((s) => s.setSelectedTag);
@@ -103,6 +120,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
       : storeSelectedCollectionId;
   const onSelectCollection = props.onSelectCollection || storeSetSelectedCollectionId;
   const onAddCollection = props.onAddCollection || storeAddCollection;
+  const onUpdateCollection = props.onUpdateCollection || storeUpdateCollection;
   const onDeleteCollection = props.onDeleteCollection || storeDeleteCollection;
   const tags = props.tags || storeTags;
   const selectedTag = props.selectedTag !== undefined ? props.selectedTag : storeSelectedTag;
@@ -133,11 +151,37 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const [isAddingTag, setIsAddingTag] = useState(false);
   const [newTagName, setNewTagName] = useState('');
   const [collapsedCollections, setCollapsedCollections] = useState<Set<string>>(new Set());
+  const [editingCollection, setEditingCollection] = useState<Collection | null>(null);
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [createModalParentId, setCreateModalParentId] = useState<string | null>(null);
 
   const collectionTree = React.useMemo(
     () => buildCollectionTree(collections || []),
     [collections],
   );
+
+  // Direct + descendant bookmark counts matching the library view (excludes vault/archived/trashed).
+  const collectionBookmarkCounts = React.useMemo(() => {
+    const directCounts = new Map<string, number>();
+    for (const b of storeBookmarks) {
+      if (b.deletedAt || b.isVault || b.isArchived || !b.collectionId) continue;
+      directCounts.set(b.collectionId, (directCounts.get(b.collectionId) || 0) + 1);
+    }
+
+    const totalCounts = new Map<string, number>();
+    const sumNode = (node: CollectionTreeNode): number => {
+      let total = directCounts.get(node.collection.id) || 0;
+      for (const child of node.children) {
+        total += sumNode(child);
+      }
+      totalCounts.set(node.collection.id, total);
+      return total;
+    };
+    for (const root of collectionTree) {
+      sumNode(root);
+    }
+    return totalCounts;
+  }, [storeBookmarks, collectionTree]);
 
   const flatCollectionNodes = React.useMemo(() => {
     const flat: CollectionTreeNode[] = [];
@@ -233,6 +277,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
     const isCollapsedNode = collapsedCollections.has(col.id);
     const isSelected = selectedCollectionId === col.id && activeSection === 'library';
     const colColor = getCollectionColor(col.name, col.color);
+    const bookmarkCount = collectionBookmarkCounts.get(col.id) || 0;
 
     return (
       <React.Fragment key={col.id}>
@@ -292,18 +337,46 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
               textAlign: 'left',
             }}
           >
-            <div
-              style={{
-                width: '7px',
-                height: '7px',
-                borderRadius: '50%',
-                background: colColor,
-                flexShrink: 0,
-              }}
-            />
+            <CollectionIcon icon={col.icon} color={colColor} size={14} dotSize={7} fallback="dot" />
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {col.name}
             </span>
+          </button>
+
+          {bookmarkCount > 0 && (
+            <span
+              style={{
+                fontSize: '10.5px',
+                color: 'var(--text-muted)',
+                fontVariantNumeric: 'tabular-nums',
+                padding: '0 4px',
+                flexShrink: 0,
+              }}
+            >
+              {bookmarkCount}
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingCollection(col);
+            }}
+            title={`Edit "${col.name}"`}
+            aria-label={`Edit "${col.name}"`}
+            style={{
+              padding: '3px',
+              color: 'var(--text-muted)',
+              borderRadius: 'var(--radius-sm)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
+            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
+          >
+            <Pencil size={11} />
           </button>
 
           <button
@@ -313,6 +386,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
               openNewCollectionForm(col.id);
             }}
             title={`New subcollection in "${col.name}"`}
+            aria-label={`New subcollection in "${col.name}"`}
             style={{
               padding: '3px',
               color: 'var(--text-muted)',
@@ -584,15 +658,13 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 cursor: 'pointer',
               }}
             >
-              <div
-                style={{
-                  width: isSelected ? '10px' : '8px',
-                  height: isSelected ? '10px' : '8px',
-                  borderRadius: '50%',
-                  background: colColor,
-                  border: isSelected ? '2px solid var(--text-primary)' : 'none',
-                  transition: 'all 0.15s ease',
-                }}
+              <CollectionIcon
+                icon={col.icon}
+                color={colColor}
+                size={16}
+                dotSize={isSelected ? 10 : 8}
+                fallback="dot"
+                ring={isSelected}
               />
             </button>
           );
@@ -910,13 +982,59 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             Collections
           </span>
           <button
-            onClick={() => openNewCollectionForm(null)}
+            onClick={() => {
+              setCreateModalParentId(null);
+              setIsCreateModalOpen(true);
+            }}
             style={{ color: 'var(--text-muted)', padding: '2px' }}
             title="New Collection"
+            aria-label="New Collection"
           >
             <Plus size={13} />
           </button>
         </div>
+
+        <CollectionEditorModal
+          isOpen={isCreateModalOpen || editingCollection !== null}
+          mode={editingCollection ? 'edit' : 'create'}
+          collection={editingCollection}
+          initialParentId={createModalParentId}
+          collections={collections || []}
+          onClose={() => {
+            setIsCreateModalOpen(false);
+            setEditingCollection(null);
+            setCreateModalParentId(null);
+          }}
+          onSave={(payload) => {
+            if (editingCollection) {
+              onUpdateCollection(editingCollection.id, {
+                name: payload.name,
+                description: payload.description,
+                color: payload.color,
+                parentId: payload.parentId,
+                icon: payload.icon,
+              });
+            } else {
+              onAddCollection(
+                payload.name,
+                payload.color,
+                payload.parentId,
+                payload.description,
+                payload.icon || undefined,
+              );
+            }
+          }}
+          onDelete={
+            onDeleteCollection
+              ? (id) => {
+                  onDeleteCollection(id);
+                  if (selectedCollectionId === id) {
+                    onSelectCollection(null);
+                  }
+                }
+              : undefined
+          }
+        />
 
         {isAddingCollection && newColParentId === null && renderAddCollectionForm(null)}
 

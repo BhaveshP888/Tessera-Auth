@@ -6,6 +6,8 @@ import { Header } from './components/Header.js';
 import { Sidebar } from './components/Sidebar.js';
 import { BookmarkList } from './components/BookmarkList.js';
 import { Lock, Shield, KeyRound, Trash2, X } from 'lucide-react';
+import { getCollectionColor } from '@tessera/core';
+import { CollectionIcon } from './components/CollectionIcon.js';
 import type { SortOption } from './store/useLibraryStore.js';
 import { DEMO_BOOKMARK_PREFIX } from './store/demo-data.js';
 
@@ -189,6 +191,19 @@ export const App: React.FC = () => {
               >
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    {!isViewingVault && !selectedTag && selectedCollectionId && (() => {
+                      const activeCol = collections.find((c) => c.id === selectedCollectionId);
+                      if (!activeCol) return null;
+                      return (
+                        <CollectionIcon
+                          icon={activeCol.icon}
+                          color={getCollectionColor(activeCol.name, activeCol.color)}
+                          size={16}
+                          dotSize={9}
+                          fallback="dot"
+                        />
+                      );
+                    })()}
                     <h2 style={{ fontSize: '16px', fontWeight: 600, letterSpacing: '-0.3px', color: 'var(--text-primary)' }}>
                       {isViewingVault
                         ? 'Private Vault'

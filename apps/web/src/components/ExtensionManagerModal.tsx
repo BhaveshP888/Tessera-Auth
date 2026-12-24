@@ -25,6 +25,7 @@ export interface ExtensionManagerModalProps {
     color?: string,
     parentId?: string | null,
     description?: string,
+    icon?: string,
   ) => Collection | undefined;
   onLogAudit?: (
     type: any,
@@ -181,7 +182,7 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
               colId = collectionCache.get(lowerCol);
             }
             if (!colId && onAddCollection) {
-              const newCol = onAddCollection(cleanCol, undefined, parentId);
+              const newCol: Collection | undefined = onAddCollection(cleanCol, undefined, parentId);
               if (newCol && newCol.id) {
                 colId = newCol.id;
                 collectionCache.set(key, colId);

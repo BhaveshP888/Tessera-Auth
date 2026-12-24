@@ -3,6 +3,7 @@ import { X, Globe, Sparkles, Pin, Star, Lock, CheckCircle, Pencil } from 'lucide
 import type { Bookmark, Collection, Tag } from '@tessera/schemas';
 import {
   buildCollectionTree,
+  getCollectionSelectPrefix,
   getOriginFaviconUrl,
   isPrivateOrLocalHost,
   sanitizeFaviconUrl,
@@ -633,7 +634,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                 <option value="">No Collection</option>
                 {collectionOptions.map(({ collection: c, depth }) => (
                   <option key={c.id} value={c.id}>
-                    {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${c.name}`}
+                    {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(c.icon)}${c.name}`}
                   </option>
                 ))}
               </select>

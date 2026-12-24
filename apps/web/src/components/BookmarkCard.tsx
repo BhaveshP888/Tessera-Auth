@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Bookmark, Collection } from '@tessera/schemas';
 import { getCollectionColor, isPrivateOrLocalHost, sanitizeFaviconUrl } from '@tessera/core';
+import { CollectionIcon } from './CollectionIcon.js';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
@@ -772,13 +773,12 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               color: 'var(--text-muted)',
             }}
           >
-            <div
-              style={{
-                width: '6px',
-                height: '6px',
-                borderRadius: '50%',
-                background: getCollectionColor(collection.name, collection.color),
-              }}
+            <CollectionIcon
+              icon={collection.icon}
+              color={getCollectionColor(collection.name, collection.color)}
+              size={11}
+              dotSize={6}
+              fallback="dot"
             />
             <span>{collection.name}</span>
           </div>

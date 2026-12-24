@@ -2,6 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BookmarkCard } from './BookmarkCard.js';
 import type { Bookmark, Collection } from '@tessera/schemas';
 import {
+  buildCollectionTree,
+  getCollectionSelectPrefix,
+  type CollectionTreeNode,
+} from '@tessera/core';
+import {
   Archive,
   Bookmark as BookmarkIcon,
   Check,
@@ -369,11 +374,21 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
                 }}
               >
                 <option value="">Move to…</option>
-                {(collections || []).map((col) => (
-                  <option key={col.id} value={col.id}>
-                    {col.name}
-                  </option>
-                ))}
+                {(() => {
+                  const flat: CollectionTreeNode[] = [];
+                  const visit = (nodes: CollectionTreeNode[]) => {
+                    for (const node of nodes) {
+                      flat.push(node);
+                      visit(node.children);
+                    }
+                  };
+                  visit(buildCollectionTree(collections || []));
+                  return flat.map(({ collection: col, depth }) => (
+                    <option key={col.id} value={col.id}>
+                      {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(col.icon)}${col.name}`}
+                    </option>
+                  ));
+                })()}
               </select>
               <button
                 type="button"
