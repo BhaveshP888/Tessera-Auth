@@ -453,6 +453,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
       <aside
         style={{
           width: '56px',
+          flexShrink: 0,
           borderRight: '1px solid var(--border)',
           background: 'var(--bg-secondary)',
           display: 'flex',
@@ -463,7 +464,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
           padding: '14px 6px',
           userSelect: 'none',
           gap: '4px',
-          transition: 'all 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
+          contain: 'layout style',
         }}
       >
         {/* Library */}
@@ -1266,6 +1267,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
     <aside
       style={{
         width: '240px',
+        flexShrink: 0,
         borderRight: '1px solid var(--border)',
         background: 'var(--bg-secondary)',
         display: 'flex',
@@ -1274,7 +1276,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
         overflowY: 'auto',
         padding: '16px 12px',
         userSelect: 'none',
-        transition: 'all 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
+        contain: 'layout style',
       }}
     >
       {renderNavigationContent()}

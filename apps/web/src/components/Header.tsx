@@ -227,7 +227,7 @@ export const Header: React.FC<HeaderProps> = (props) => {
             border: '1px solid var(--border)',
             color: isSidebarOpen ? 'var(--text-primary)' : 'var(--text-muted)',
             cursor: 'pointer',
-            transition: 'all 0.15s ease',
+            transition: 'background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease',
           }}
           onMouseEnter={(e) => {
             e.currentTarget.style.color = 'var(--text-primary)';
