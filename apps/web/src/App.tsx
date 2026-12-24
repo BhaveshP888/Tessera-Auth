@@ -10,8 +10,10 @@ import { getCollectionColor } from '@tessera/core';
 import { CollectionIcon } from './components/CollectionIcon.js';
 import type { SortOption } from './store/useLibraryStore.js';
 import { DEMO_BOOKMARK_PREFIX } from './store/demo-data.js';
+import { ManageAccountModal } from './components/ManageAccountModal.js';
+import { SettingsModal } from './components/SettingsModal.js';
 
-// Lazy-loaded modals for fast initial page load and code splitting
+// Lazy-loaded modals for fast initial page load and true on-demand code splitting
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal.js').then((m) => ({ default: m.AddBookmarkModal })));
 const KeyManagementModal = lazy(() => import('./components/KeyManagementModal.js').then((m) => ({ default: m.KeyManagementModal })));
 const AuditLogModal = lazy(() => import('./components/AuditLogModal.js').then((m) => ({ default: m.AuditLogModal })));
@@ -21,8 +23,6 @@ const VaultSettingsModal = lazy(() => import('./components/VaultSettingsModal.js
 const CommandPalette = lazy(() => import('./components/CommandPalette.js').then((m) => ({ default: m.CommandPalette })));
 const AuthModal = lazy(() => import('./components/AuthModal.js').then((m) => ({ default: m.AuthModal })));
 const TwoFactorSettingsModal = lazy(() => import('./components/TwoFactorSettingsModal.js').then((m) => ({ default: m.TwoFactorSettingsModal })));
-const ManageAccountModal = lazy(() => import('./components/ManageAccountModal.js').then((m) => ({ default: m.ManageAccountModal })));
-const SettingsModal = lazy(() => import('./components/SettingsModal.js').then((m) => ({ default: m.SettingsModal })));
 
 export const App: React.FC = () => {
   const activeSection = useLibraryStore((s) => s.activeSection);
@@ -41,6 +41,7 @@ export const App: React.FC = () => {
   const undoDelete = useLibraryStore((s) => s.undoDelete);
   const searchQuery = useLibraryStore((s) => s.searchQuery);
 
+  const activeModal = useUIStore((s) => s.activeModal);
   const openModal = useUIStore((s) => s.openModal);
   const checkSession = useAuthStore((s) => s.checkSession);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -373,19 +374,21 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* Modals & Command Palette (Lazy-loaded on demand) */}
+      {/* Eager modals for zero-delay first open */}
+      {activeModal === 'manage-account' && <ManageAccountModal />}
+      {activeModal === 'settings' && <SettingsModal />}
+
+      {/* Remaining modals load strictly on demand so they never block each other */}
       <Suspense fallback={null}>
-        <CommandPalette />
-        <AddBookmarkModal />
-        <KeyManagementModal />
-        <AuditLogModal />
-        <ExtensionManagerModal />
-        <VaultPinModal />
-        <VaultSettingsModal />
-        <AuthModal />
-        <TwoFactorSettingsModal />
-        <ManageAccountModal />
-        <SettingsModal />
+        {activeModal === 'command-palette' && <CommandPalette />}
+        {activeModal === 'add' && <AddBookmarkModal />}
+        {activeModal === 'key' && <KeyManagementModal />}
+        {activeModal === 'audit' && <AuditLogModal />}
+        {activeModal === 'extension' && <ExtensionManagerModal />}
+        {activeModal === 'vault-pin' && <VaultPinModal />}
+        {activeModal === 'vault-settings' && <VaultSettingsModal />}
+        {activeModal === 'auth' && <AuthModal />}
+        {activeModal === '2fa-settings' && <TwoFactorSettingsModal />}
       </Suspense>
 
       {/* Undo toast for soft-deleted bookmarks */}
