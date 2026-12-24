@@ -1216,21 +1216,19 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <div
+              <img
+                src="/favicon.svg"
+                alt=""
+                width={26}
+                height={26}
                 style={{
                   width: '26px',
                   height: '26px',
                   borderRadius: '6px',
-                  background: 'var(--surface-elevated)',
-                  border: '1px solid var(--border-hover)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: 'var(--accent)',
+                  display: 'block',
+                  flexShrink: 0,
                 }}
-              >
-                <span style={{ fontSize: '14px', fontWeight: 800 }}>T</span>
-              </div>
+              />
               <span style={{ fontSize: '15px', fontWeight: 700, letterSpacing: '-0.3px', color: 'var(--text-primary)' }}>
                 Tessera
               </span>

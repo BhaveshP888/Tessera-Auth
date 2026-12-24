@@ -186,21 +186,19 @@ export const Header: React.FC<HeaderProps> = (props) => {
           {/* Brand & Sidebar Toggle */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <div
+          <img
+            src="/favicon.svg"
+            alt=""
+            width={28}
+            height={28}
             style={{
               width: '28px',
               height: '28px',
               borderRadius: '7px',
-              background: 'var(--surface-elevated)',
-              border: '1px solid var(--border-hover)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--accent)',
+              display: 'block',
+              flexShrink: 0,
             }}
-          >
-            <span style={{ fontSize: '15px', fontWeight: 800 }}>T</span>
-          </div>
+          />
           <span
             style={{
               fontSize: '15px',
