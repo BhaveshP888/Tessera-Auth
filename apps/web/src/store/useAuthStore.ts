@@ -19,6 +19,8 @@ export interface AuthState {
   challengeToken: string | null;
   tempEmail: string | null;
   tempPassword: string | null;
+  tempKdfSalt: string | null;
+  tempKdfVersion: 1 | 2 | null;
 
   // 2FA Setup State
   twoFactorSetupData: TwoFactorSetupData | null;
@@ -34,7 +36,7 @@ export interface AuthState {
     deviceName?: string,
   ) => Promise<{ success: boolean; error?: string }>;
   login: (
-    email: string,
+    identifier: string,
     password: string,
     deviceName?: string,
   ) => Promise<{ success: boolean; requires2FA?: boolean; error?: string }>;
@@ -46,6 +48,63 @@ export interface AuthState {
     backupCodes: string[],
   ) => Promise<{ success: boolean; error?: string }>;
   disable2FA: (code: string) => Promise<{ success: boolean; error?: string }>;
+  setUsername: (
+    username: string | null,
+    currentPassword: string,
+  ) => Promise<{ success: boolean; error?: string }>;
+  sendEmailChangeOtp: (
+    newEmail: string,
+    currentPassword: string,
+  ) => Promise<{ success: boolean; message?: string; devOtp?: string; error?: string }>;
+  changeEmail: (
+    newEmail: string,
+    otpCode: string,
+    currentPassword: string,
+  ) => Promise<{ success: boolean; error?: string }>;
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<{ success: boolean; error?: string }>;
+  sendRecoveryEmailOtp: (
+    recoveryEmail: string,
+  ) => Promise<{ success: boolean; message?: string; devOtp?: string; error?: string }>;
+  verifyRecoveryEmail: (
+    recoveryEmail: string,
+    otpCode: string,
+  ) => Promise<{ success: boolean; error?: string }>;
+  removeRecoveryEmail: () => Promise<{ success: boolean; error?: string }>;
+  generateAndSaveRecoveryKey: (
+    currentPassword: string,
+  ) => Promise<{
+    success: boolean;
+    recoveryKey?: string;
+    emergencyKitText?: string;
+    error?: string;
+  }>;
+  startAccountRecovery: (
+    email: string,
+  ) => Promise<{ success: boolean; message?: string; devOtp?: string; error?: string }>;
+  completeAccountRecovery: (
+    email: string,
+    otpCode: string,
+    recoveryKey: string,
+    newPassword: string,
+  ) => Promise<{ success: boolean; error?: string }>;
+  resetAccountVault: (
+    email: string,
+    otpCode: string,
+    newPassword: string,
+  ) => Promise<{ success: boolean; error?: string }>;
+  listDevices: () => Promise<{
+    success: boolean;
+    devices?: Array<{ id: string; name: string; last_seen_at: string; created_at: string }>;
+    error?: string;
+  }>;
+  logoutAllDevices: () => Promise<void>;
+  deleteAccount: (
+    currentPassword: string,
+    totpCode?: string,
+  ) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   checkSession: () => Promise<void>;
   clearError: () => void;
@@ -77,6 +136,8 @@ export const useAuthStore = create<AuthState>()((set, get) => {
     challengeToken: null,
     tempEmail: null,
     tempPassword: null,
+    tempKdfSalt: null,
+    tempKdfVersion: null,
     twoFactorSetupData: null,
 
     sendRegistrationOtp: async (email: string) => {
@@ -137,6 +198,8 @@ export const useAuthStore = create<AuthState>()((set, get) => {
             challengeToken: result.challengeToken,
             tempEmail: email,
             tempPassword: password,
+            tempKdfSalt: result.kdfSalt || null,
+            tempKdfVersion: result.kdfVersion || null,
             error: null,
           });
           return { success: true, requires2FA: true };
@@ -152,6 +215,8 @@ export const useAuthStore = create<AuthState>()((set, get) => {
             challengeToken: null,
             tempEmail: null,
             tempPassword: null,
+            tempKdfSalt: null,
+            tempKdfVersion: null,
           });
 
           syncLibraryStateWithEngine();
@@ -172,7 +237,7 @@ export const useAuthStore = create<AuthState>()((set, get) => {
     },
 
     verify2FA: async (code: string) => {
-      const { challengeToken, tempEmail, tempPassword } = get();
+      const { challengeToken, tempEmail, tempPassword, tempKdfSalt, tempKdfVersion } = get();
       if (!challengeToken || !tempEmail || !tempPassword) {
         set({ error: '2FA session expired. Please enter your credentials again.' });
         return { success: false, error: '2FA session expired. Please enter your credentials again.' };
@@ -185,6 +250,8 @@ export const useAuthStore = create<AuthState>()((set, get) => {
           code,
           tempEmail,
           tempPassword,
+          undefined,
+          tempKdfSalt && tempKdfVersion ? { kdfSalt: tempKdfSalt, kdfVersion: tempKdfVersion } : undefined,
         );
 
         if (!result.success || !result.user) {
@@ -293,6 +360,117 @@ export const useAuthStore = create<AuthState>()((set, get) => {
         set({ isLoading: false, error: message });
         return { success: false, error: message };
       }
+    },
+
+    setUsername: async (username, currentPassword) => {
+      const res = await engine.setUsername(username, currentPassword);
+      if (res.success && res.user) {
+        set({ user: res.user });
+      }
+      return { success: res.success, error: res.error };
+    },
+
+    sendEmailChangeOtp: async (newEmail, currentPassword) => {
+      return engine.sendEmailChangeOtp(newEmail, currentPassword);
+    },
+
+    changeEmail: async (newEmail, otpCode, currentPassword) => {
+      const res = await engine.changeEmail(newEmail, otpCode, currentPassword);
+      if (res.success && res.user) {
+        set({ user: res.user });
+      }
+      return { success: res.success, error: res.error };
+    },
+
+    changePassword: async (currentPassword, newPassword) => {
+      const res = await engine.changePassword(currentPassword, newPassword);
+      if (res.success) {
+        // Server invalidates all sessions after password change; prompt clean sign-in.
+        await get().logout();
+      }
+      return res;
+    },
+
+    sendRecoveryEmailOtp: async (recoveryEmail) => {
+      return engine.sendRecoveryEmailOtp(recoveryEmail);
+    },
+
+    verifyRecoveryEmail: async (recoveryEmail, otpCode) => {
+      const res = await engine.verifyRecoveryEmail(recoveryEmail, otpCode);
+      if (res.success && res.user) {
+        set({ user: res.user });
+      }
+      return { success: res.success, error: res.error };
+    },
+
+    removeRecoveryEmail: async () => {
+      const res = await engine.removeRecoveryEmail();
+      if (res.success && res.user) {
+        set({ user: res.user });
+      }
+      return { success: res.success, error: res.error };
+    },
+
+    generateAndSaveRecoveryKey: async (currentPassword) => {
+      const res = await engine.generateAndSaveRecoveryKey(currentPassword);
+      if (res.success && res.user) {
+        set({ user: res.user });
+      }
+      return {
+        success: res.success,
+        recoveryKey: res.recoveryKey,
+        emergencyKitText: res.emergencyKitText,
+        error: res.error,
+      };
+    },
+
+    startAccountRecovery: async (email) => {
+      return engine.startAccountRecovery(email);
+    },
+
+    completeAccountRecovery: async (email, otpCode, recoveryKey, newPassword) => {
+      return engine.completeAccountRecovery(email, otpCode, recoveryKey, newPassword);
+    },
+
+    resetAccountVault: async (email, otpCode, newPassword) => {
+      return engine.resetAccountVault(email, otpCode, newPassword);
+    },
+
+    listDevices: async () => {
+      return engine.listDevices();
+    },
+
+    logoutAllDevices: async () => {
+      await engine.logoutAllDevices();
+      set({
+        user: null,
+        isAuthenticated: false,
+        requires2FA: false,
+        challengeToken: null,
+        tempEmail: null,
+        tempPassword: null,
+        tempKdfSalt: null,
+        tempKdfVersion: null,
+      });
+      syncLibraryStateWithEngine();
+    },
+
+    deleteAccount: async (currentPassword, totpCode) => {
+      const res = await engine.deleteAccount(currentPassword, totpCode);
+      if (res.success) {
+        set({
+          user: null,
+          isAuthenticated: false,
+          requires2FA: false,
+          challengeToken: null,
+          tempEmail: null,
+          tempPassword: null,
+          tempKdfSalt: null,
+          tempKdfVersion: null,
+        });
+        syncLibraryStateWithEngine();
+      }
+      return res;
     },
 
     logout: async () => {

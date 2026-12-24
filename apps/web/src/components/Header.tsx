@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   ChevronDown,
   MoreHorizontal,
+  Settings,
   X,
 } from 'lucide-react';
 import { useLibraryStore } from '../store/useLibraryStore.js';
@@ -732,18 +733,18 @@ export const Header: React.FC<HeaderProps> = (props) => {
                   justifyContent: 'center',
                 }}
               >
-                {user.email.charAt(0).toUpperCase()}
+                {(user.username || user.email).charAt(0).toUpperCase()}
               </div>
               <span
                 className="hide-on-mobile"
                 style={{
-                  maxWidth: '110px',
+                  maxWidth: '120px',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
                 }}
               >
-                {user.email.split('@')[0]}
+                {user.username ? `@${user.username}` : user.email.split('@')[0]}
               </span>
               {user.totpEnabled && (
                 <ShieldCheck size={12} className="hide-on-mobile" style={{ color: 'var(--green)', flexShrink: 0 }} />
@@ -751,26 +752,47 @@ export const Header: React.FC<HeaderProps> = (props) => {
               <ChevronDown size={11} style={{ color: 'var(--text-muted)' }} />
             </button>
           ) : (
-            <button
-              onClick={() => storeOpenModal('auth')}
-              title="Sign in or register for zero-knowledge cross-device sync"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '6px 10px',
-                borderRadius: 'var(--radius-sm)',
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-secondary)',
-                fontSize: '12px',
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-            >
-              <UserIcon size={13} />
-              <span className="hide-on-mobile">Sign In</span>
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <button
+                type="button"
+                onClick={() => storeOpenModal('settings')}
+                title="Settings & Themes"
+                aria-label="Settings"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: '6px 8px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--surface)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                }}
+              >
+                <Settings size={14} />
+              </button>
+              <button
+                onClick={() => storeOpenModal('auth')}
+                title="Sign in or register for zero-knowledge cross-device sync"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '6px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--surface)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-secondary)',
+                  fontSize: '12px',
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                <UserIcon size={13} />
+                <span className="hide-on-mobile">Sign In</span>
+              </button>
+            </div>
           )}
 
           {/* Account Dropdown Popover */}
@@ -811,8 +833,13 @@ export const Header: React.FC<HeaderProps> = (props) => {
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {user.email}
+                  {user.username ? `@${user.username}` : user.email}
                 </div>
+                {user.username && (
+                  <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {user.email}
+                  </div>
+                )}
                 <div
                   style={{
                     display: 'flex',
@@ -828,12 +855,12 @@ export const Header: React.FC<HeaderProps> = (props) => {
                 </div>
               </div>
 
-              {/* 2FA Settings button */}
+              {/* Manage Account button */}
               <button
                 type="button"
                 onClick={() => {
                   setIsAccountMenuOpen(false);
-                  storeOpenModal('2fa-settings');
+                  storeOpenModal('manage-account');
                 }}
                 style={{
                   display: 'flex',
@@ -852,9 +879,39 @@ export const Header: React.FC<HeaderProps> = (props) => {
                 onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
                 onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
               >
-                <Shield size={13} style={{ color: 'var(--accent)' }} />
-                <span>Two-Factor Security</span>
+                <UserIcon size={13} style={{ color: 'var(--accent)' }} />
+                <span>Manage Account</span>
               </button>
+
+              {/* Settings button */}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAccountMenuOpen(false);
+                  storeOpenModal('settings');
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '8px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-primary)',
+                  fontSize: '12px',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  width: '100%',
+                }}
+                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
+                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+              >
+                <Settings size={13} style={{ color: 'var(--text-muted)' }} />
+                <span>Settings</span>
+              </button>
+
+              <div style={{ height: '1px', background: 'var(--border)', margin: '4px 0' }} />
 
               {/* Logout button */}
               <button

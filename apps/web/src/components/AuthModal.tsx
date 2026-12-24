@@ -26,6 +26,9 @@ export const AuthModal: React.FC = () => {
     sendRegistrationOtp,
     register,
     verify2FA,
+    startAccountRecovery,
+    completeAccountRecovery,
+    resetAccountVault,
     requires2FA,
     resetTwoFactorChallenge,
     isLoading,
@@ -33,8 +36,15 @@ export const AuthModal: React.FC = () => {
     clearError,
   } = useAuthStore();
 
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'recover'>('login');
   const [registerStep, setRegisterStep] = useState<'form' | 'otp'>('form');
+  const [recoverStep, setRecoverStep] = useState<'email' | 'verify'>('email');
+  const [recoverMethod, setRecoverMethod] = useState<'key' | 'reset'>('key');
+  const [recoverOtp, setRecoverOtp] = useState('');
+  const [recoverKey, setRecoverKey] = useState('');
+  const [recoverNewPassword, setRecoverNewPassword] = useState('');
+  const [recoverMessage, setRecoverMessage] = useState<string | null>(null);
+  const [isRecoverBusy, setIsRecoverBusy] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -59,6 +69,11 @@ export const AuthModal: React.FC = () => {
   const handleClose = () => {
     clearError();
     setLocalValidation(null);
+    setRecoverMessage(null);
+    setRecoverStep('email');
+    setRecoverOtp('');
+    setRecoverKey('');
+    setRecoverNewPassword('');
     resetTwoFactorChallenge();
     setRegisterStep('form');
     setEmailOtp('');
@@ -147,8 +162,77 @@ export const AuthModal: React.FC = () => {
       return;
     }
 
-    if (!email.trim() || !email.includes('@')) {
-      setLocalValidation('Please enter a valid email address.');
+    if (mode === 'recover') {
+      if (recoverStep === 'email') {
+        if (!email.trim() || !email.includes('@')) {
+          setLocalValidation('Enter your primary or verified backup email address.');
+          return;
+        }
+        setIsRecoverBusy(true);
+        try {
+          const res = await startAccountRecovery(email.trim());
+          if (!res.success) {
+            setLocalValidation(res.error || 'Could not start recovery.');
+          } else {
+            setRecoverStep('verify');
+            setRecoverMessage(
+              res.message || 'If an account matches that email, a 6-digit code was sent.',
+            );
+          }
+        } finally {
+          setIsRecoverBusy(false);
+        }
+        return;
+      }
+
+      if (recoverOtp.trim().length !== 6) {
+        setLocalValidation('Enter the 6-digit verification code sent to your email.');
+        return;
+      }
+      if (recoverNewPassword.length < 8) {
+        setLocalValidation('New password must be at least 8 characters long.');
+        return;
+      }
+      if (recoverMethod === 'key' && !recoverKey.trim()) {
+        setLocalValidation('Enter your Account Recovery Key.');
+        return;
+      }
+
+      setIsRecoverBusy(true);
+      try {
+        const res =
+          recoverMethod === 'key'
+            ? await completeAccountRecovery(
+                email.trim(),
+                recoverOtp.trim(),
+                recoverKey.trim(),
+                recoverNewPassword,
+              )
+            : await resetAccountVault(email.trim(), recoverOtp.trim(), recoverNewPassword);
+
+        if (!res.success) {
+          setLocalValidation(res.error || 'Account recovery failed.');
+        } else {
+          setMode('login');
+          setRecoverStep('email');
+          setRecoverOtp('');
+          setRecoverKey('');
+          setRecoverNewPassword('');
+          setPassword('');
+          setRecoverMessage(
+            recoverMethod === 'key'
+              ? 'Password reset complete! Sign in with your new password to access your decrypted library.'
+              : 'Cloud vault reset complete. Sign in with your new password to start fresh.',
+          );
+        }
+      } finally {
+        setIsRecoverBusy(false);
+      }
+      return;
+    }
+
+    if (!email.trim()) {
+      setLocalValidation('Please enter your email or username.');
       return;
     }
 
@@ -222,11 +306,13 @@ export const AuthModal: React.FC = () => {
             <span style={{ fontSize: '14.5px', fontWeight: 600, color: 'var(--text-primary)' }}>
               {requires2FA
                 ? 'Two-Factor Authentication'
-                : mode === 'login'
-                  ? 'Sign In to Tessera'
-                  : registerStep === 'otp'
-                    ? 'Verify Your Email'
-                    : 'Create Zero-Knowledge Account'}
+                : mode === 'recover'
+                  ? 'Recover Your Account'
+                  : mode === 'login'
+                    ? 'Sign In to Tessera'
+                    : registerStep === 'otp'
+                      ? 'Verify Your Email'
+                      : 'Create Zero-Knowledge Account'}
             </span>
           </div>
           <button
@@ -243,8 +329,8 @@ export const AuthModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Tab Selector (Hidden if in 2FA Challenge or Register OTP step) */}
-        {!requires2FA && registerStep !== 'otp' && (
+        {/* Tab Selector (Hidden if in 2FA Challenge, Recovery, or Register OTP step) */}
+        {!requires2FA && registerStep !== 'otp' && mode !== 'recover' && (
           <div
             style={{
               display: 'flex',
@@ -303,6 +389,22 @@ export const AuthModal: React.FC = () => {
 
         {/* Body Content */}
         <form onSubmit={handleSubmit} style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          {recoverMessage && (
+            <div
+              role="status"
+              style={{
+                padding: '9px 12px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--green-dim)',
+                border: '1px solid var(--border)',
+                color: 'var(--green)',
+                fontSize: '12px',
+              }}
+            >
+              {recoverMessage}
+            </div>
+          )}
+
           {/* Error Alert */}
           {(error || localValidation) && (
             <div
@@ -576,8 +678,164 @@ export const AuthModal: React.FC = () => {
                 <span>{isLoading ? 'Deriving Keys & Registering...' : 'Verify & Create Account'}</span>
               </button>
             </div>
+          ) : mode === 'recover' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {recoverStep === 'email' ? (
+                <>
+                  <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                    Enter your primary email or verified backup recovery email. We will send a 6-digit code to verify ownership.
+                  </p>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@domain.com or backup@example.org"
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      fontSize: '13px',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </>
+              ) : (
+                <>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button
+                      type="button"
+                      onClick={() => setRecoverMethod('key')}
+                      style={{
+                        flex: 1,
+                        padding: '6px 8px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: recoverMethod === 'key' ? 'var(--surface-active)' : 'var(--surface)',
+                        border: `1px solid ${recoverMethod === 'key' ? 'var(--accent)' : 'var(--border)'}`,
+                        fontSize: '11.5px',
+                        fontWeight: 600,
+                      }}
+                    >
+                      Use Recovery Key
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRecoverMethod('reset')}
+                      style={{
+                        flex: 1,
+                        padding: '6px 8px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: recoverMethod === 'reset' ? 'rgba(239,68,68,0.12)' : 'var(--surface)',
+                        border: `1px solid ${recoverMethod === 'reset' ? 'rgba(239,68,68,0.45)' : 'var(--border)'}`,
+                        color: recoverMethod === 'reset' ? '#fca5a5' : 'var(--text-secondary)',
+                        fontSize: '11.5px',
+                        fontWeight: 600,
+                      }}
+                    >
+                      Lost Key (Reset Vault)
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={recoverOtp}
+                    onChange={(e) => setRecoverOtp(e.target.value.replace(/\D/g, ''))}
+                    placeholder="6-digit email code"
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      fontSize: '14px',
+                      letterSpacing: '4px',
+                      fontFamily: 'var(--font-mono)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                  {recoverMethod === 'key' ? (
+                    <input
+                      type="text"
+                      required
+                      value={recoverKey}
+                      onChange={(e) => setRecoverKey(e.target.value)}
+                      placeholder="TESSERA-XXXX-XXXX-..."
+                      style={{
+                        width: '100%',
+                        padding: '8px 12px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        fontSize: '12px',
+                        fontFamily: 'var(--font-mono)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  ) : (
+                    <p style={{ fontSize: '11.5px', color: '#fca5a5', lineHeight: 1.4 }}>
+                      Warning: Without your Recovery Key, old encrypted bookmarks cannot be decrypted. Proceeding permanently wipes synced cloud data and creates a new encryption key.
+                    </p>
+                  )}
+                  <input
+                    type="password"
+                    required
+                    value={recoverNewPassword}
+                    onChange={(e) => setRecoverNewPassword(e.target.value)}
+                    placeholder="New password (min 8 characters)"
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      fontSize: '13px',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </>
+              )}
+              <button
+                type="submit"
+                disabled={isRecoverBusy}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  padding: '10px 16px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: recoverMethod === 'reset' && recoverStep === 'verify' ? '#dc2626' : 'var(--accent)',
+                  color: recoverMethod === 'reset' && recoverStep === 'verify' ? '#ffffff' : 'var(--accent-contrast)',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                }}
+              >
+                {isRecoverBusy
+                  ? 'Working...'
+                  : recoverStep === 'email'
+                    ? 'Send Recovery Code'
+                    : recoverMethod === 'key'
+                      ? 'Restore Account & Set Password'
+                      : 'Wipe Cloud Vault & Reset'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setRecoverStep('email');
+                  setLocalValidation(null);
+                  setRecoverMessage(null);
+                }}
+                style={{ fontSize: '12px', color: 'var(--text-muted)', textDecoration: 'underline' }}
+              >
+                Back to Sign In
+              </button>
+            </div>
           ) : (
-            /* Email & Password Form */
+            /* Email / Username & Password Form */
             <>
               <div>
                 <label
@@ -591,7 +849,7 @@ export const AuthModal: React.FC = () => {
                     marginBottom: '6px',
                   }}
                 >
-                  Email Address
+                  {mode === 'login' ? 'Email or Username' : 'Email Address'}
                 </label>
                 <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                   <Mail
@@ -599,11 +857,11 @@ export const AuthModal: React.FC = () => {
                     style={{ position: 'absolute', left: '10px', color: 'var(--text-muted)', pointerEvents: 'none' }}
                   />
                   <input
-                    type="email"
+                    type={mode === 'login' ? 'text' : 'email'}
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@domain.com"
+                    placeholder={mode === 'login' ? 'you@domain.com or username' : 'you@domain.com'}
                     style={{
                       width: '100%',
                       padding: '8px 12px 8px 32px',
@@ -619,19 +877,34 @@ export const AuthModal: React.FC = () => {
               </div>
 
               <div>
-                <label
-                  style={{
-                    display: 'block',
-                    fontSize: '11.5px',
-                    fontWeight: 600,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.5px',
-                    color: 'var(--text-muted)',
-                    marginBottom: '6px',
-                  }}
-                >
-                  Password
-                </label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                  <label
+                    style={{
+                      fontSize: '11.5px',
+                      fontWeight: 600,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.5px',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    Password
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('recover');
+                        setRecoverStep('email');
+                        setRecoverMessage(null);
+                        setLocalValidation(null);
+                        clearError();
+                      }}
+                      style={{ fontSize: '11px', color: 'var(--accent)', padding: 0 }}
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
                 <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                   <Lock
                     size={14}

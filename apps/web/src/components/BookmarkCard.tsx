@@ -89,6 +89,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   const storePurge = useLibraryStore((s) => s.purgeBookmark);
   const storeSetSelectedTag = useLibraryStore((s) => s.setSelectedTag);
   const storeOpenAddBookmarkModal = useUIStore((s) => s.openAddBookmarkModal);
+  const showPreviewImages = useUIStore((s) => s.showPreviewImages);
 
   const { bookmark, isCompact = false, isSelected = false, onToggleSelect } = props;
   const collections = props.collections || storeCollections;
@@ -137,6 +138,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
     }
   };
   const safePreviewImage = (() => {
+    if (!showPreviewImages) return '';
     const raw = (bookmark.previewImageUrl || '').trim();
     if (!raw || previewFailed) return '';
     try {

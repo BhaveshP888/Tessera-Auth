@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { Bookmark } from '@tessera/schemas';
+import { applyTheme, getStoredTheme, type TesseraThemeId } from '../styles/themes.js';
 
 export type ModalType =
   | 'add'
@@ -10,7 +11,9 @@ export type ModalType =
   | 'vault-settings'
   | 'command-palette'
   | 'auth'
-  | '2fa-settings';
+  | '2fa-settings'
+  | 'manage-account'
+  | 'settings';
 
 export interface ShareDraft {
   url: string;
@@ -18,12 +21,25 @@ export interface ShareDraft {
   text: string;
 }
 
+const PREVIEW_IMAGES_KEY = 'tessera_show_previews';
+
+const getInitialShowPreviews = (): boolean => {
+  if (typeof window === 'undefined') return true;
+  try {
+    return localStorage.getItem(PREVIEW_IMAGES_KEY) !== '0';
+  } catch {
+    return true;
+  }
+};
+
 export interface UIState {
   isSidebarOpen: boolean;
   viewLayout: 'grid' | 'list';
   activeModal: ModalType | null;
   editingBookmark: Bookmark | null;
   shareDraft: ShareDraft | null;
+  theme: TesseraThemeId;
+  showPreviewImages: boolean;
 
   // Actions
   toggleSidebar: () => void;
@@ -33,6 +49,13 @@ export interface UIState {
   openAddBookmarkModal: (bookmark?: Bookmark | null) => void;
   closeModal: () => void;
   setShareDraft: (draft: ShareDraft | null) => void;
+  setTheme: (theme: TesseraThemeId) => void;
+  setShowPreviewImages: (show: boolean) => void;
+}
+
+const initialTheme = getStoredTheme();
+if (typeof document !== 'undefined') {
+  applyTheme(initialTheme);
 }
 
 export const useUIStore = create<UIState>()((set) => ({
@@ -41,6 +64,8 @@ export const useUIStore = create<UIState>()((set) => ({
   activeModal: null,
   editingBookmark: null,
   shareDraft: null,
+  theme: initialTheme,
+  showPreviewImages: getInitialShowPreviews(),
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
   setSidebarOpen: (isSidebarOpen) => set({ isSidebarOpen }),
@@ -50,4 +75,16 @@ export const useUIStore = create<UIState>()((set) => ({
     set({ activeModal: 'add', editingBookmark: bookmark }),
   closeModal: () => set({ activeModal: null, editingBookmark: null }),
   setShareDraft: (shareDraft) => set({ shareDraft }),
+  setTheme: (theme) => {
+    applyTheme(theme);
+    set({ theme });
+  },
+  setShowPreviewImages: (showPreviewImages) => {
+    try {
+      localStorage.setItem(PREVIEW_IMAGES_KEY, showPreviewImages ? '1' : '0');
+    } catch {
+      // Ignore storage access errors.
+    }
+    set({ showPreviewImages });
+  },
 }));

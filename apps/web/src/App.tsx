@@ -21,6 +21,8 @@ const VaultSettingsModal = lazy(() => import('./components/VaultSettingsModal.js
 const CommandPalette = lazy(() => import('./components/CommandPalette.js').then((m) => ({ default: m.CommandPalette })));
 const AuthModal = lazy(() => import('./components/AuthModal.js').then((m) => ({ default: m.AuthModal })));
 const TwoFactorSettingsModal = lazy(() => import('./components/TwoFactorSettingsModal.js').then((m) => ({ default: m.TwoFactorSettingsModal })));
+const ManageAccountModal = lazy(() => import('./components/ManageAccountModal.js').then((m) => ({ default: m.ManageAccountModal })));
+const SettingsModal = lazy(() => import('./components/SettingsModal.js').then((m) => ({ default: m.SettingsModal })));
 
 export const App: React.FC = () => {
   const activeSection = useLibraryStore((s) => s.activeSection);
@@ -382,6 +384,8 @@ export const App: React.FC = () => {
         <VaultSettingsModal />
         <AuthModal />
         <TwoFactorSettingsModal />
+        <ManageAccountModal />
+        <SettingsModal />
       </Suspense>
 
       {/* Undo toast for soft-deleted bookmarks */}
