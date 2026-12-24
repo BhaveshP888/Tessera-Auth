@@ -180,13 +180,12 @@ export interface ExtensionStoreState {
     parentId?: string | null,
     description?: string,
     icon?: string,
-    iconColor?: string,
   ) => Promise<CollectionMutationResult>;
   updateCollection: (
     id: string,
     updates: Partial<
       Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
-    > & { icon?: string | null; iconColor?: string | null },
+    > & { icon?: string | null },
   ) => Promise<CollectionMutationResult>;
   deleteCollection: (id: string) => Promise<DeleteMutationResult>;
 
@@ -1037,7 +1036,6 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     parentId: string | null = null,
     description?: string,
     icon?: string,
-    iconColor?: string,
   ): Promise<CollectionMutationResult> => {
     if (!engine || !adapter) {
       return { success: false, error: NOT_INITIALIZED_ERROR };
@@ -1047,7 +1045,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
       return { success: false, error: 'Collection name is required.' };
     }
 
-    const collection = engine.addCollection(trimmed, color, parentId, description, icon, iconColor);
+    const collection = engine.addCollection(trimmed, color, parentId, description, icon);
     await flushAndSyncState(engine);
     if (engine.getAuthToken()) {
       await get().performSync(false);
@@ -1061,7 +1059,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     id: string,
     updates: Partial<
       Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
-    > & { icon?: string | null; iconColor?: string | null },
+    > & { icon?: string | null },
   ): Promise<CollectionMutationResult> => {
     if (!engine || !adapter) {
       return { success: false, error: NOT_INITIALIZED_ERROR };

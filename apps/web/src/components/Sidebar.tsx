@@ -44,13 +44,12 @@ export interface SidebarProps {
     parentId?: string | null,
     description?: string,
     icon?: string,
-    iconColor?: string,
   ) => void;
   onUpdateCollection?: (
     id: string,
     updates: Partial<
       Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
-    > & { icon?: string | null; iconColor?: string | null },
+    > & { icon?: string | null },
   ) => void;
   onDeleteCollection?: (id: string) => void;
   tags?: Tag[];
@@ -278,7 +277,6 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
     const isCollapsedNode = collapsedCollections.has(col.id);
     const isSelected = selectedCollectionId === col.id && activeSection === 'library';
     const colColor = getCollectionColor(col.name, col.color);
-    const colIconColor = col.iconColor || colColor;
     const bookmarkCount = collectionBookmarkCounts.get(col.id) || 0;
 
     return (
@@ -339,7 +337,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
               textAlign: 'left',
             }}
           >
-            <CollectionIcon icon={col.icon} color={colIconColor} size={14} dotSize={7} fallback="dot" />
+            <CollectionIcon icon={col.icon} color={colColor} size={14} dotSize={7} fallback="dot" />
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {col.name}
             </span>
@@ -662,7 +660,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             >
               <CollectionIcon
                 icon={col.icon}
-                color={col.iconColor || colColor}
+                color={colColor}
                 size={16}
                 dotSize={isSelected ? 10 : 8}
                 fallback="dot"
@@ -1015,7 +1013,6 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 color: payload.color,
                 parentId: payload.parentId,
                 icon: payload.icon,
-                iconColor: payload.iconColor,
               });
             } else {
               onAddCollection(
@@ -1024,7 +1021,6 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 payload.parentId,
                 payload.description,
                 payload.icon || undefined,
-                payload.iconColor || undefined,
               );
             }
           }}

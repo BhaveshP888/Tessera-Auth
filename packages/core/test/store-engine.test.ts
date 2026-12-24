@@ -8,9 +8,7 @@ import {
   formatLucideCollectionIcon,
   getCollectionSelectPrefix,
   normalizeCollectionIcon,
-  normalizeHexColor,
   parseCollectionIcon,
-  searchCollectionEmojis,
 } from '../src/store/collection-icons.js';
 import type { SyncDelta } from '@tessera/schemas';
 
@@ -445,27 +443,17 @@ describe('LocalStoreEngine Deep Module', () => {
     expect(normalizeCollectionIcon(formatLucideCollectionIcon('graduation-cap'))).toBe(
       'lucide:graduation-cap',
     );
-    expect(normalizeCollectionIcon('lucide:align-horizontal-distribute-center')).toBe(
-      'lucide:align-horizontal-distribute-center',
-    );
     expect(parseCollectionIcon('lucide:shield')).toEqual({ kind: 'lucide', name: 'shield' });
     expect(parseCollectionIcon('📚')).toEqual({ kind: 'emoji', value: '📚' });
     expect(getCollectionSelectPrefix('📚')).toBe('📚 ');
     expect(getCollectionSelectPrefix('lucide:book')).toBe('');
-    expect(normalizeHexColor('#FF5733')).toBe('#ff5733');
-    expect(normalizeHexColor('red')).toBeUndefined();
-    expect(searchCollectionEmojis('rocket').some((e) => e.emoji === '🚀')).toBe(true);
-    expect(searchCollectionEmojis('', 'Travel & Places').length).toBeGreaterThan(10);
 
-    // Reject malformed keys, URLs, markup, plain identifiers, and oversized values.
-    expect(normalizeCollectionIcon('lucide:../../evil')).toBeUndefined();
-    expect(normalizeCollectionIcon('lucide:Bad Key!')).toBeUndefined();
-    expect(normalizeCollectionIcon('lucide:')).toBeUndefined();
-    expect(normalizeCollectionIcon(`lucide:${'a'.repeat(60)}`)).toBeUndefined();
+    // Reject unknown keys, URLs, markup, plain identifiers, and oversized values.
+    expect(normalizeCollectionIcon('lucide:non-existent')).toBeUndefined();
     expect(normalizeCollectionIcon('https://example.com/icon.png')).toBeUndefined();
     expect(normalizeCollectionIcon('data:image/svg+xml,<svg/>')).toBeUndefined();
     expect(normalizeCollectionIcon('folder')).toBeUndefined();
-    expect(normalizeCollectionIcon('📚'.repeat(40))).toBeUndefined();
+    expect(normalizeCollectionIcon('📚'.repeat(20))).toBeUndefined();
     expect(normalizeCollectionIcon('   ')).toBeUndefined();
   });
 
@@ -518,20 +506,12 @@ describe('LocalStoreEngine Deep Module', () => {
     });
     engineB.setMasterKey(engineA.getMasterKeyBase64());
 
-    const work = engineA.addCollection(
-      'Work',
-      '#38bdf8',
-      null,
-      'Job & projects',
-      'lucide:briefcase',
-      '#f97316',
-    );
+    const work = engineA.addCollection('Work', '#38bdf8', null, 'Job & projects', 'lucide:briefcase');
     const personal = engineA.addCollection('Personal', '#10b981', null, undefined, '🏠');
     const workDocs = engineA.addCollection('Docs', '#6366f1', work.id, undefined, '📄');
     const personalDocs = engineA.addCollection('Docs', '#f59e0b', personal.id, undefined, 'lucide:book');
 
     expect(work.icon).toBe('lucide:briefcase');
-    expect(work.iconColor).toBe('#f97316');
     expect(personal.icon).toBe('🏠');
     expect(workDocs.parentId).toBe(work.id);
     expect(personalDocs.parentId).toBe(personal.id);
@@ -540,16 +520,14 @@ describe('LocalStoreEngine Deep Module', () => {
     // Prevent circular reparenting (root cannot move under its own child).
     expect(engineA.updateCollection(work.id, { parentId: workDocs.id })).toBeNull();
 
-    // Preserves existing icon and iconColor when renaming/updating description only.
+    // Preserves existing icon when renaming/updating description only.
     const renamed = engineA.updateCollection(work.id, { name: 'Engineering' });
     expect(renamed?.name).toBe('Engineering');
     expect(renamed?.icon).toBe('lucide:briefcase');
-    expect(renamed?.iconColor).toBe('#f97316');
 
-    // Clears icon and iconColor cleanly when passed empty string or null.
-    const cleared = engineA.updateCollection(personalDocs.id, { icon: '', iconColor: null });
+    // Clears icon cleanly when passed empty string or null.
+    const cleared = engineA.updateCollection(personalDocs.id, { icon: '' });
     expect(cleared?.icon).toBeUndefined();
-    expect(cleared?.iconColor).toBeUndefined();
 
     // Rejects unsafe URL icons on add/update.
     const unsafe = engineA.addCollection('Unsafe', '#ef4444', null, undefined, 'https://evil.test/x.png');
@@ -561,7 +539,6 @@ describe('LocalStoreEngine Deep Module', () => {
     const syncedCols = engineB.getCollections();
     expect(syncedCols.length).toBe(5);
     expect(syncedCols.find((c) => c.id === work.id)?.icon).toBe('lucide:briefcase');
-    expect(syncedCols.find((c) => c.id === work.id)?.iconColor).toBe('#f97316');
     expect(syncedCols.find((c) => c.id === work.id)?.name).toBe('Engineering');
     expect(syncedCols.find((c) => c.id === personal.id)?.icon).toBe('🏠');
     expect(syncedCols.find((c) => c.id === workDocs.id)?.parentId).toBe(work.id);

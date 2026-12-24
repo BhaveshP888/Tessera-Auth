@@ -197,7 +197,7 @@ export const App: React.FC = () => {
                       return (
                         <CollectionIcon
                           icon={activeCol.icon}
-                          color={activeCol.iconColor || getCollectionColor(activeCol.name, activeCol.color)}
+                          color={getCollectionColor(activeCol.name, activeCol.color)}
                           size={16}
                           dotSize={9}
                           fallback="dot"

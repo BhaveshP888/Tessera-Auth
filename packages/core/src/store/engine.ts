@@ -53,7 +53,7 @@ import {
   type GistConfig,
 } from '../backup/gist-backup.js';
 import { MutationLog } from './mutation-log.js';
-import { normalizeCollectionIcon, normalizeHexColor } from './collection-icons.js';
+import { normalizeCollectionIcon } from './collection-icons.js';
 import { RelayHttpTransport, type SyncTransport } from '../sync/transport.js';
 
 export type { GistConfig, VaultConfig, User };
@@ -193,25 +193,17 @@ export function sanitizeFaviconUrl(
 
 export const COLLECTION_PALETTE = [
   '#38bdf8', // Sky Blue
-  '#0ea5e9', // Azure
-  '#6366f1', // Indigo
-  '#8b5cf6', // Purple
-  '#a855f7', // Violet
-  '#d946ef', // Fuchsia
-  '#ec4899', // Pink / Rose
-  '#f43f5e', // Crimson
-  '#ef4444', // Coral / Red
-  '#f97316', // Orange
   '#f59e0b', // Amber
-  '#eab308', // Yellow
-  '#84cc16', // Lime
-  '#22c55e', // Green
+  '#ec4899', // Pink / Rose
   '#10b981', // Emerald
-  '#14b8a6', // Turquoise
+  '#a855f7', // Violet
+  '#f97316', // Orange
   '#06b6d4', // Teal
-  '#64748b', // Slate
-  '#a8a29e', // Warm Stone
-  '#f8fafc', // Crisp White
+  '#6366f1', // Indigo
+  '#ef4444', // Coral / Red
+  '#14b8a6', // Turquoise
+  '#eab308', // Yellow
+  '#d946ef', // Fuchsia
 ];
 
 export function getCollectionColor(collectionNameOrId: string, customColor?: string): string {
@@ -2522,7 +2514,6 @@ export class LocalStoreEngine {
     parentId: string | null = null,
     description?: string,
     icon?: string,
-    iconColor?: string,
   ): Collection {
     const trimmed = name.trim();
     const normalizedParentId = parentId || null;
@@ -2541,7 +2532,6 @@ export class LocalStoreEngine {
 
     const assignedColor = getCollectionColor(trimmed, color);
     const normalizedIcon = normalizeCollectionIcon(icon);
-    const normalizedIconColor = normalizeHexColor(iconColor);
     const siblingCount = this.collections.filter(
       (c) => (c.parentId || null) === resolvedParentId,
     ).length;
@@ -2552,7 +2542,6 @@ export class LocalStoreEngine {
       ...(description ? { description } : {}),
       color: assignedColor,
       ...(normalizedIcon ? { icon: normalizedIcon } : {}),
-      ...(normalizedIconColor ? { iconColor: normalizedIconColor } : {}),
       parentId: resolvedParentId,
       sortOrder: siblingCount,
       createdAt: new Date().toISOString(),
@@ -2584,7 +2573,7 @@ export class LocalStoreEngine {
     id: string,
     updates: Partial<
       Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
-    > & { icon?: string | null; iconColor?: string | null },
+    > & { icon?: string | null },
   ): Collection | null {
     const existingIndex = this.collections.findIndex((c) => c.id === id);
     if (existingIndex < 0) return null;
@@ -2602,7 +2591,7 @@ export class LocalStoreEngine {
     const trimmedName = updates.name !== undefined ? updates.name.trim() : existing.name;
     if (!trimmedName) return null;
 
-    const { icon: rawIcon, iconColor: rawIconColor, ...restUpdates } = updates;
+    const { icon: rawIcon, ...restUpdates } = updates;
     const baseUpdated: Collection = {
       ...existing,
       ...restUpdates,
@@ -2622,19 +2611,6 @@ export class LocalStoreEngine {
       } else {
         const { icon: _removed, ...withoutIcon } = baseUpdated;
         updated = withoutIcon;
-      }
-    }
-
-    if (rawIconColor === null || rawIconColor === '') {
-      const { iconColor: _removedColor, ...withoutIconColor } = updated;
-      updated = withoutIconColor;
-    } else if (rawIconColor !== undefined) {
-      const normalizedIconColor = normalizeHexColor(rawIconColor);
-      if (normalizedIconColor) {
-        updated = { ...updated, iconColor: normalizedIconColor };
-      } else {
-        const { iconColor: _removedColor, ...withoutIconColor } = updated;
-        updated = withoutIconColor;
       }
     }
 

@@ -26,7 +26,6 @@ export interface ExtensionManagerModalProps {
     parentId?: string | null,
     description?: string,
     icon?: string,
-    iconColor?: string,
   ) => Collection | undefined;
   onLogAudit?: (
     type: any,

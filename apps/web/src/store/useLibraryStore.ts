@@ -253,13 +253,12 @@ export interface LibraryState {
     parentId?: string | null,
     description?: string,
     icon?: string,
-    iconColor?: string,
   ) => Collection;
   updateCollection: (
     id: string,
     updates: Partial<
       Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
-    > & { icon?: string | null; iconColor?: string | null },
+    > & { icon?: string | null },
   ) => Collection | null;
   deleteCollection: (id: string) => void;
 
@@ -629,8 +628,8 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     }
   },
 
-  addCollection: (name, color, parentId = null, description, icon, iconColor) => {
-    const created = engine.addCollection(name, color, parentId, description, icon, iconColor);
+  addCollection: (name, color, parentId = null, description, icon) => {
+    const created = engine.addCollection(name, color, parentId, description, icon);
     get().logAudit('sync_push', 'success', { action: 'create_collection', id: created.id });
     scheduleSyncAndNotifyBridge();
     return created;

@@ -100,7 +100,6 @@ export const SidePanelApp: React.FC = () => {
   const [newCollectionName, setNewCollectionName] = useState('');
   const [newCollectionParentId, setNewCollectionParentId] = useState('');
   const [newCollectionIcon, setNewCollectionIcon] = useState('');
-  const [newCollectionColor, setNewCollectionColor] = useState('#38bdf8');
   const [collectionError, setCollectionError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [readerBookmarkId, setReaderBookmarkId] = useState<string | null>(null);
@@ -435,11 +434,10 @@ export const SidePanelApp: React.FC = () => {
     setCollectionError(null);
     const result = await addCollection(
       trimmed,
-      newCollectionColor,
+      undefined,
       newCollectionParentId || null,
       undefined,
       newCollectionIcon || undefined,
-      newCollectionColor,
     );
     if (!result.success) {
       setCollectionError(result.error ?? 'Failed to create collection.');
@@ -785,8 +783,6 @@ export const SidePanelApp: React.FC = () => {
               <CollectionIconPicker
                 value={newCollectionIcon}
                 onChange={setNewCollectionIcon}
-                color={newCollectionColor}
-                onColorChange={setNewCollectionColor}
               />
               {collectionError && (
                 <div className="tessera-alert tessera-alert-danger" role="alert">

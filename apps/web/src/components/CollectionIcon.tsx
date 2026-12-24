@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   Book,
   Bookmark,
@@ -36,11 +36,10 @@ import {
 } from 'lucide-react';
 import {
   parseCollectionIcon,
-  type FeaturedCollectionLucideIconKey,
+  type CollectionLucideIconKey,
 } from '@tessera/core';
-import { getCachedLucideCatalog, loadFullLucideCatalog } from './lucide-catalog.js';
 
-const STARTER_LUCIDE_ICON_MAP: Record<FeaturedCollectionLucideIconKey, LucideIcon> = {
+const LUCIDE_ICON_MAP: Record<CollectionLucideIconKey, LucideIcon> = {
   folder: Folder,
   book: Book,
   code: Code,
@@ -75,19 +74,12 @@ const STARTER_LUCIDE_ICON_MAP: Record<FeaturedCollectionLucideIconKey, LucideIco
   lightbulb: Lightbulb,
 };
 
-function resolveLucideIconSync(key: string): LucideIcon | null {
-  const starter = STARTER_LUCIDE_ICON_MAP[key as FeaturedCollectionLucideIconKey];
-  if (starter) return starter;
-  const cached = getCachedLucideCatalog();
-  return cached?.byKey.get(key) || null;
-}
-
 export function renderLucideCollectionIcon(
-  key: string,
+  key: CollectionLucideIconKey,
   size: number,
   color: string,
 ): React.ReactNode {
-  const Icon = resolveLucideIconSync(key) || Folder;
+  const Icon = LUCIDE_ICON_MAP[key] || Folder;
   return (
     <Icon
       size={size}
@@ -116,24 +108,8 @@ export const CollectionIcon: React.FC<CollectionIconProps> = ({
   ring = false,
 }) => {
   const parsed = parseCollectionIcon(icon);
-  const [, setCatalogVersion] = useState(0);
-
-  const needsFullCatalog =
-    parsed?.kind === 'lucide' && !resolveLucideIconSync(parsed.name);
-
-  useEffect(() => {
-    if (!needsFullCatalog) return;
-    let isMounted = true;
-    void loadFullLucideCatalog().then(() => {
-      if (isMounted) setCatalogVersion((v) => v + 1);
-    });
-    return () => {
-      isMounted = false;
-    };
-  }, [needsFullCatalog]);
 
   if (parsed?.kind === 'lucide') {
-    const Icon = resolveLucideIconSync(parsed.name) || Folder;
     return (
       <span
         style={{
@@ -145,12 +121,7 @@ export const CollectionIcon: React.FC<CollectionIconProps> = ({
           flexShrink: 0,
         }}
       >
-        <Icon
-          size={size}
-          strokeWidth={1.9}
-          aria-hidden="true"
-          style={{ color, flexShrink: 0 }}
-        />
+        {renderLucideCollectionIcon(parsed.name, size, color)}
       </span>
     );
   }
