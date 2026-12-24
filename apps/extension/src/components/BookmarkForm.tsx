@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,8 +14,16 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import { getOriginFaviconUrl, sanitizeFaviconUrl } from '@tessera/core';
+import {
+  buildCollectionTree,
+  getCollectionSelectPrefix,
+  getOriginFaviconUrl,
+  sanitizeFaviconUrl,
+  type CollectionTreeNode,
+} from '@tessera/core';
 import type { Bookmark, CreateBookmarkInput } from '@tessera/schemas';
+
+import { CollectionIconPicker } from './CollectionIcon.js';
 
 import {
   deriveLocalPageMetadata,
@@ -101,7 +109,21 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
 
   const [isCreatingCollection, setIsCreatingCollection] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState('');
+  const [newCollectionParentId, setNewCollectionParentId] = useState('');
+  const [newCollectionIcon, setNewCollectionIcon] = useState('');
   const [isSavingCollection, setIsSavingCollection] = useState(false);
+
+  const flatCollectionOptions = useMemo(() => {
+    const flat: CollectionTreeNode[] = [];
+    const visit = (nodes: CollectionTreeNode[]) => {
+      for (const node of nodes) {
+        flat.push(node);
+        visit(node.children);
+      }
+    };
+    visit(buildCollectionTree(collections));
+    return flat;
+  }, [collections]);
 
   const [metadataMessage, setMetadataMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -206,10 +228,18 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
 
     setIsSavingCollection(true);
     try {
-      const res = await addCollection(trimmed);
+      const res = await addCollection(
+        trimmed,
+        undefined,
+        newCollectionParentId || null,
+        undefined,
+        newCollectionIcon || undefined,
+      );
       if (res.success && res.collection) {
         setCollectionId(res.collection.id);
         setNewCollectionName('');
+        setNewCollectionParentId('');
+        setNewCollectionIcon('');
         setIsCreatingCollection(false);
       } else {
         setErrorMessage(res.error ?? 'Failed to create collection.');
@@ -507,9 +537,9 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
           className="tessera-select"
         >
           <option value="">No Collection</option>
-          {collections.map((c) => (
+          {flatCollectionOptions.map(({ collection: c, depth }) => (
             <option key={c.id} value={c.id}>
-              {c.name}
+              {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(c.icon)}${c.name}`}
             </option>
           ))}
         </select>
@@ -519,51 +549,72 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
             className="animate-fade"
             style={{
               display: 'flex',
+              flexDirection: 'column',
               gap: '6px',
               marginTop: '6px',
-              alignItems: 'center',
             }}
           >
-            <label htmlFor={newCollectionId} className="tessera-label" style={{ position: 'absolute', left: '-9999px' }}>
-              New collection name
-            </label>
-            <input
-              id={newCollectionId}
-              type="text"
-              autoFocus
-              value={newCollectionName}
-              onChange={(e) => setNewCollectionName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleCreateCollection();
-                }
-              }}
-              placeholder="New collection name..."
-              className="tessera-input"
-              style={{ flex: 1, minWidth: 0 }}
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <label htmlFor={newCollectionId} className="tessera-label" style={{ position: 'absolute', left: '-9999px' }}>
+                New collection name
+              </label>
+              <input
+                id={newCollectionId}
+                type="text"
+                autoFocus
+                value={newCollectionName}
+                onChange={(e) => setNewCollectionName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleCreateCollection();
+                  }
+                }}
+                placeholder={newCollectionParentId ? 'New subcollection name...' : 'New collection name...'}
+                className="tessera-input"
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              <button
+                type="button"
+                disabled={isSavingCollection}
+                onClick={() => void handleCreateCollection()}
+                className="tessera-btn tessera-btn-primary"
+                style={{ padding: '7px 10px', fontSize: '11.5px' }}
+              >
+                {isSavingCollection ? '...' : 'Create'}
+              </button>
+              <button
+                type="button"
+                disabled={isSavingCollection}
+                onClick={() => {
+                  setIsCreatingCollection(false);
+                  setNewCollectionName('');
+                  setNewCollectionParentId('');
+                  setNewCollectionIcon('');
+                }}
+                className="tessera-btn tessera-btn-ghost"
+                style={{ padding: '7px 8px', fontSize: '11.5px' }}
+              >
+                Cancel
+              </button>
+            </div>
+            <select
+              aria-label="Parent collection"
+              value={newCollectionParentId}
+              onChange={(e) => setNewCollectionParentId(e.target.value)}
+              className="tessera-select"
+            >
+              <option value="">Top-level collection</option>
+              {flatCollectionOptions.map(({ collection: c, depth }) => (
+                <option key={c.id} value={c.id}>
+                  {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(c.icon)}${c.name}`}
+                </option>
+              ))}
+            </select>
+            <CollectionIconPicker
+              value={newCollectionIcon}
+              onChange={setNewCollectionIcon}
             />
-            <button
-              type="button"
-              disabled={isSavingCollection}
-              onClick={() => void handleCreateCollection()}
-              className="tessera-btn tessera-btn-primary"
-              style={{ padding: '7px 10px', fontSize: '11.5px' }}
-            >
-              {isSavingCollection ? '...' : 'Create'}
-            </button>
-            <button
-              type="button"
-              disabled={isSavingCollection}
-              onClick={() => {
-                setIsCreatingCollection(false);
-                setNewCollectionName('');
-              }}
-              className="tessera-btn tessera-btn-ghost"
-              style={{ padding: '7px 8px', fontSize: '11.5px' }}
-            >
-              Cancel
-            </button>
           </div>
         )}
       </div>

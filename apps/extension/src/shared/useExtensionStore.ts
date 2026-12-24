@@ -178,6 +178,14 @@ export interface ExtensionStoreState {
     name: string,
     color?: string,
     parentId?: string | null,
+    description?: string,
+    icon?: string,
+  ) => Promise<CollectionMutationResult>;
+  updateCollection: (
+    id: string,
+    updates: Partial<
+      Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
+    > & { icon?: string | null },
   ) => Promise<CollectionMutationResult>;
   deleteCollection: (id: string) => Promise<DeleteMutationResult>;
 
@@ -1026,6 +1034,8 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     name: string,
     color?: string,
     parentId: string | null = null,
+    description?: string,
+    icon?: string,
   ): Promise<CollectionMutationResult> => {
     if (!engine || !adapter) {
       return { success: false, error: NOT_INITIALIZED_ERROR };
@@ -1035,7 +1045,31 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
       return { success: false, error: 'Collection name is required.' };
     }
 
-    const collection = engine.addCollection(trimmed, color, parentId);
+    const collection = engine.addCollection(trimmed, color, parentId, description, icon);
+    await flushAndSyncState(engine);
+    if (engine.getAuthToken()) {
+      await get().performSync(false);
+    }
+    emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+
+    return { success: true, collection };
+  },
+
+  updateCollection: async (
+    id: string,
+    updates: Partial<
+      Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
+    > & { icon?: string | null },
+  ): Promise<CollectionMutationResult> => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+
+    const collection = engine.updateCollection(id, updates);
+    if (!collection) {
+      return { success: false, error: 'Collection update rejected or not found.' };
+    }
+
     await flushAndSyncState(engine);
     if (engine.getAuthToken()) {
       await get().performSync(false);

@@ -17,13 +17,22 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { SyncEventStream, findDuplicateGroups, searchBookmarksWithContent } from '@tessera/core';
+import {
+  SyncEventStream,
+  buildCollectionTree,
+  findDuplicateGroups,
+  getCollectionDescendantIds,
+  getCollectionSelectPrefix,
+  searchBookmarksWithContent,
+  type CollectionTreeNode,
+} from '@tessera/core';
 import type { Bookmark, Collection } from '@tessera/schemas';
 
 import { AccountMenu } from '../components/AccountMenu.js';
 import { AuthPanel } from '../components/AuthPanel.js';
 import { BookmarkCard } from '../components/BookmarkCard.js';
 import { BookmarkForm } from '../components/BookmarkForm.js';
+import { CollectionIconPicker } from '../components/CollectionIcon.js';
 import { DuplicateMergePanel } from '../components/DuplicateMergePanel.js';
 import { ReaderPanel } from '../components/ReaderPanel.js';
 import { VaultGate } from '../components/VaultGate.js';
@@ -89,6 +98,8 @@ export const SidePanelApp: React.FC = () => {
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
   const [showNewCollectionForm, setShowNewCollectionForm] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState('');
+  const [newCollectionParentId, setNewCollectionParentId] = useState('');
+  const [newCollectionIcon, setNewCollectionIcon] = useState('');
   const [collectionError, setCollectionError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [readerBookmarkId, setReaderBookmarkId] = useState<string | null>(null);
@@ -184,6 +195,8 @@ export const SidePanelApp: React.FC = () => {
       setShowAccountMenu(false);
       setShowNewCollectionForm(false);
       setNewCollectionName('');
+      setNewCollectionParentId('');
+      setNewCollectionIcon('');
       setCollectionError(null);
       setActionError(null);
       setReaderBookmarkId(null);
@@ -229,6 +242,8 @@ export const SidePanelApp: React.FC = () => {
         } else if (showNewCollectionForm) {
           setShowNewCollectionForm(false);
           setNewCollectionName('');
+          setNewCollectionParentId('');
+          setNewCollectionIcon('');
           setCollectionError(null);
         } else if (readerBookmarkId) {
           setReaderBookmarkId(null);
@@ -260,6 +275,18 @@ export const SidePanelApp: React.FC = () => {
       map.set(col.id, col);
     }
     return map;
+  }, [collections]);
+
+  const flatCollectionOptions = useMemo(() => {
+    const flat: CollectionTreeNode[] = [];
+    const visit = (nodes: CollectionTreeNode[]) => {
+      for (const node of nodes) {
+        flat.push(node);
+        visit(node.children);
+      }
+    };
+    visit(buildCollectionTree(collections));
+    return flat;
   }, [collections]);
 
   const availableTags = useMemo(() => {
@@ -301,8 +328,15 @@ export const SidePanelApp: React.FC = () => {
       }
     });
 
+    const collectionScope = selectedCollectionId
+      ? new Set([
+          selectedCollectionId,
+          ...getCollectionDescendantIds(collections, selectedCollectionId),
+        ])
+      : null;
+
     const facetFiltered = sectionFiltered.filter((bookmark) => {
-      if (selectedCollectionId && bookmark.collectionId !== selectedCollectionId) {
+      if (collectionScope && (!bookmark.collectionId || !collectionScope.has(bookmark.collectionId))) {
         return false;
       }
       if (selectedTag && !bookmark.tags.includes(selectedTag)) {
@@ -333,6 +367,7 @@ export const SidePanelApp: React.FC = () => {
   }, [
     activeSection,
     bookmarks,
+    collections,
     isVaultUnlocked,
     searchQuery,
     selectedCollectionId,
@@ -397,7 +432,13 @@ export const SidePanelApp: React.FC = () => {
       return;
     }
     setCollectionError(null);
-    const result = await addCollection(trimmed);
+    const result = await addCollection(
+      trimmed,
+      undefined,
+      newCollectionParentId || null,
+      undefined,
+      newCollectionIcon || undefined,
+    );
     if (!result.success) {
       setCollectionError(result.error ?? 'Failed to create collection.');
       return;
@@ -406,6 +447,8 @@ export const SidePanelApp: React.FC = () => {
       setSelectedCollectionId(result.collection.id);
     }
     setNewCollectionName('');
+    setNewCollectionParentId('');
+    setNewCollectionIcon('');
     setShowNewCollectionForm(false);
   };
 
@@ -636,9 +679,9 @@ export const SidePanelApp: React.FC = () => {
               onChange={(e) => setSelectedCollectionId(e.target.value)}
             >
               <option value="">All Collections</option>
-              {collections.map((col) => (
+              {flatCollectionOptions.map(({ collection: col, depth }) => (
                 <option key={col.id} value={col.id}>
-                  {col.name}
+                  {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(col.icon)}${col.name}`}
                 </option>
               ))}
             </select>
@@ -647,7 +690,13 @@ export const SidePanelApp: React.FC = () => {
               type="button"
               className="tessera-btn tessera-btn-secondary tessera-btn-compact"
               onClick={() => {
-                setShowNewCollectionForm((prev) => !prev);
+                setShowNewCollectionForm((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setNewCollectionParentId(selectedCollectionId);
+                  }
+                  return next;
+                });
                 setCollectionError(null);
               }}
             >
@@ -688,31 +737,53 @@ export const SidePanelApp: React.FC = () => {
           {showNewCollectionForm && (
             <form
               className="tessera-sidepanel-inline-form"
+              style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}
               onSubmit={(e) => void handleCreateCollection(e)}
             >
-              <input
-                type="text"
-                className="tessera-input"
-                placeholder="New collection name"
-                aria-label="New collection name"
-                value={newCollectionName}
-                onChange={(e) => setNewCollectionName(e.target.value)}
-                autoFocus
-              />
-              <button type="submit" className="tessera-btn tessera-btn-primary tessera-btn-compact">
-                Add
-              </button>
-              <button
-                type="button"
-                className="tessera-btn tessera-btn-ghost tessera-btn-compact"
-                onClick={() => {
-                  setShowNewCollectionForm(false);
-                  setNewCollectionName('');
-                  setCollectionError(null);
-                }}
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <input
+                  type="text"
+                  className="tessera-input"
+                  placeholder={newCollectionParentId ? 'New subcollection name' : 'New collection name'}
+                  aria-label="New collection name"
+                  value={newCollectionName}
+                  onChange={(e) => setNewCollectionName(e.target.value)}
+                  autoFocus
+                />
+                <button type="submit" className="tessera-btn tessera-btn-primary tessera-btn-compact">
+                  Add
+                </button>
+                <button
+                  type="button"
+                  className="tessera-btn tessera-btn-ghost tessera-btn-compact"
+                  onClick={() => {
+                    setShowNewCollectionForm(false);
+                    setNewCollectionName('');
+                    setNewCollectionParentId('');
+                    setNewCollectionIcon('');
+                    setCollectionError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+              <select
+                className="tessera-select"
+                aria-label="Parent collection"
+                value={newCollectionParentId}
+                onChange={(e) => setNewCollectionParentId(e.target.value)}
               >
-                Cancel
-              </button>
+                <option value="">Top-level collection</option>
+                {flatCollectionOptions.map(({ collection: col, depth }) => (
+                  <option key={col.id} value={col.id}>
+                    {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(col.icon)}${col.name}`}
+                  </option>
+                ))}
+              </select>
+              <CollectionIconPicker
+                value={newCollectionIcon}
+                onChange={setNewCollectionIcon}
+              />
               {collectionError && (
                 <div className="tessera-alert tessera-alert-danger" role="alert">
                   <AlertCircle size={14} aria-hidden="true" />
