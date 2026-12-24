@@ -111,6 +111,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
   const [newCollectionName, setNewCollectionName] = useState('');
   const [newCollectionParentId, setNewCollectionParentId] = useState('');
   const [newCollectionIcon, setNewCollectionIcon] = useState('');
+  const [newCollectionColor, setNewCollectionColor] = useState('#38bdf8');
   const [isSavingCollection, setIsSavingCollection] = useState(false);
 
   const flatCollectionOptions = useMemo(() => {
@@ -230,10 +231,11 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
     try {
       const res = await addCollection(
         trimmed,
-        undefined,
+        newCollectionColor,
         newCollectionParentId || null,
         undefined,
         newCollectionIcon || undefined,
+        newCollectionColor,
       );
       if (res.success && res.collection) {
         setCollectionId(res.collection.id);
@@ -614,6 +616,8 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
             <CollectionIconPicker
               value={newCollectionIcon}
               onChange={setNewCollectionIcon}
+              color={newCollectionColor}
+              onColorChange={setNewCollectionColor}
             />
           </div>
         )}

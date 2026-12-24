@@ -775,7 +775,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
           >
             <CollectionIcon
               icon={collection.icon}
-              color={getCollectionColor(collection.name, collection.color)}
+              color={collection.iconColor || getCollectionColor(collection.name, collection.color)}
               size={11}
               dotSize={6}
               fallback="dot"
