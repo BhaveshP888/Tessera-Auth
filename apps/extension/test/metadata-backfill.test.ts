@@ -128,6 +128,7 @@ describe('metadata-backfill', () => {
   it('fetches HTML locally with credentials omitted and blocks non-HTML or LAN redirects', async () => {
     let seenCredentials: RequestCredentials | undefined;
     const okResult = await fetchHtmlMetadataLocally('https://example.com/post', {
+      cache: null,
       fetchFn: (async (_url, init) => {
         seenCredentials = init?.credentials;
         return new Response('<html><title>Hi</title></html>', {
@@ -142,6 +143,7 @@ describe('metadata-backfill', () => {
 
     // Non-HTML response is skipped
     const pdfResult = await fetchHtmlMetadataLocally('https://example.com/report.pdf', {
+      cache: null,
       fetchFn: (async () =>
         new Response('%PDF-1.7', {
           status: 200,
@@ -152,6 +154,7 @@ describe('metadata-backfill', () => {
 
     // Redirect to private LAN address is skipped
     const lanRedirect = await fetchHtmlMetadataLocally('https://example.com/go', {
+      cache: null,
       fetchFn: (async () => {
         const res = new Response('<html></html>', {
           status: 200,
@@ -165,6 +168,7 @@ describe('metadata-backfill', () => {
 
     // TypeError (browser CORS / network block) is tagged with isCorsOrNetwork
     const corsBlock = await fetchHtmlMetadataLocally('https://blocked.example/post', {
+      cache: null,
       fetchFn: (async () => {
         throw new TypeError('Failed to fetch');
       }) as typeof fetch,
@@ -185,6 +189,7 @@ describe('metadata-backfill', () => {
 
     const summary = await runMetadataBackfill(items, {
       concurrency: 2,
+      cache: null,
       fetchFn: (async (input) => {
         const url = String(input);
         if (url.includes('fail.example')) {

@@ -1,5 +1,7 @@
-/* Tessera PWA service worker: offline app shell + static asset caching. */
+/* Tessera PWA service worker: offline app shell + static asset + public image caching. */
 const CACHE_NAME = 'tessera-shell-v1';
+const MEDIA_CACHE_NAME = 'tessera-media-v1';
+const MAX_MEDIA_CACHE_ENTRIES = 300;
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -9,6 +11,42 @@ const APP_SHELL = [
   '/icon-192.png',
   '/icon-512.png',
 ];
+
+function isPrivateOrLocalHostname(hostname) {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    lower === 'localhost' ||
+    lower === '0.0.0.0' ||
+    lower === '::1' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (!ipv4) return false;
+  const a = Number(ipv4[1]);
+  const b = Number(ipv4[2]);
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+async function trimMediaCache(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length <= MAX_MEDIA_CACHE_ENTRIES) return;
+    const toDelete = keys.length - MAX_MEDIA_CACHE_ENTRIES;
+    for (let i = 0; i < toDelete; i += 1) {
+      await cache.delete(keys[i]);
+    }
+  } catch {
+    // Ignore cache eviction errors.
+  }
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -21,12 +59,11 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
+  const keep = new Set([CACHE_NAME, MEDIA_CACHE_NAME]);
   event.waitUntil(
     caches
       .keys()
-      .then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))),
-      )
+      .then((keys) => Promise.all(keys.filter((key) => !keep.has(key)).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
@@ -36,7 +73,40 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+
+  // Cross-origin public image caching (favicons & OG preview images) with stale-while-revalidate.
+  if (url.origin !== self.location.origin) {
+    if (
+      request.destination !== 'image' ||
+      url.protocol !== 'https:' ||
+      isPrivateOrLocalHostname(url.hostname)
+    ) {
+      return;
+    }
+
+    event.respondWith(
+      caches.open(MEDIA_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        const networkPromise = fetch(request)
+          .then(async (response) => {
+            if (response && (response.ok || response.type === 'opaque')) {
+              await cache.put(request, response.clone());
+              void trimMediaCache(cache);
+            }
+            return response;
+          })
+          .catch(() => cached || Response.error());
+
+        if (cached) {
+          event.waitUntil(networkPromise);
+          return cached;
+        }
+        return networkPromise;
+      }),
+    );
+    return;
+  }
+
   if (url.pathname.startsWith('/api/')) return;
 
   if (request.mode === 'navigate') {

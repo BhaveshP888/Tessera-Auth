@@ -3,6 +3,7 @@ import { X, Globe, Sparkles, Pin, Star, Lock, CheckCircle, Pencil } from 'lucide
 import type { Bookmark, Collection, Tag } from '@tessera/schemas';
 import {
   buildCollectionTree,
+  fetchHtmlMetadataLocally,
   getCollectionSelectPrefix,
   getOriginFaviconUrl,
   isPrivateOrLocalHost,
@@ -67,79 +68,6 @@ function deriveReadableTitleFromUrl(parsed: URL): string {
   }
   const hostParts = host.split('.');
   return hostParts[0] ? hostParts[0].charAt(0).toUpperCase() + hostParts[0].slice(1) : host;
-}
-
-function parseDirectHtmlMetadata(
-  html: string,
-  baseUrl: string,
-): { title: string; description: string; faviconUrl: string; previewImageUrl: string } {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const getMeta = (selectors: string[]): string => {
-    for (const sel of selectors) {
-      const content = doc.querySelector(sel)?.getAttribute('content')?.trim();
-      if (content) return content;
-    }
-    return '';
-  };
-  const resolveSafeHttp = (raw: string | null | undefined): string => {
-    if (!raw) return '';
-    try {
-      const resolved = new URL(raw.trim(), baseUrl);
-      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return '';
-      if (isPrivateOrLocalHost(resolved.toString())) return '';
-      return resolved.toString();
-    } catch {
-      return '';
-    }
-  };
-
-  const title =
-    getMeta(['meta[property="og:title"]', 'meta[name="twitter:title"]']) ||
-    (doc.title || '').trim();
-  const description = getMeta([
-    'meta[property="og:description"]',
-    'meta[name="twitter:description"]',
-    'meta[name="description"]',
-  ]).slice(0, 1000);
-  const previewImageUrl = resolveSafeHttp(
-    getMeta([
-      'meta[property="og:image:secure_url"]',
-      'meta[property="og:image"]',
-      'meta[name="twitter:image:src"]',
-      'meta[name="twitter:image"]',
-    ]),
-  );
-
-  let faviconUrl = '';
-  let bestScore = -1;
-  const links = Array.from(
-    doc.querySelectorAll(
-      'link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"]',
-    ),
-  );
-  for (const link of links) {
-    const href = resolveSafeHttp(link.getAttribute('href'));
-    if (!href) continue;
-    const rel = (link.getAttribute('rel') || '').toLowerCase();
-    const type = (link.getAttribute('type') || '').toLowerCase();
-    const sizes = (link.getAttribute('sizes') || '').toLowerCase();
-    let score = 10;
-    if (type.includes('svg') || /\.svg(\?|#|$)/i.test(href)) score = 500;
-    else if (sizes === 'any') score = 400;
-    else {
-      for (const m of sizes.matchAll(/(\d+)x(\d+)/g)) {
-        const area = Number(m[1]) * Number(m[2]);
-        if (area > 0) score = Math.max(score, Math.min(399, Math.floor(Math.sqrt(area))));
-      }
-    }
-    if (rel.includes('apple-touch-icon') && score < 120) score = 120;
-    if (score > bestScore) {
-      bestScore = score;
-      faviconUrl = href;
-    }
-  }
-
-  return { title, description, faviconUrl, previewImageUrl };
 }
 
 export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
@@ -291,47 +219,41 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     }
 
     setAutofillStatus('Fetching page metadata directly from site…');
-    try {
-      const response = await fetch(normalized, {
-        method: 'GET',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        signal: AbortSignal.timeout(4000),
-      });
-      if (!response.ok) {
-        setAutofillStatus('Filled from URL — use the extension to capture full metadata on this site');
-        setTimeout(() => setAutofillStatus(null), 4000);
-        return;
-      }
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('text/html')) {
-        setAutofillStatus('Filled locally from URL');
-        setTimeout(() => setAutofillStatus(null), 2500);
-        return;
-      }
-      const html = (await response.text()).slice(0, 512 * 1024);
-      const extracted = parseDirectHtmlMetadata(html, normalized);
-      if (extracted.title && !hadTitle) {
-        setTitle(extracted.title.slice(0, 512));
-      }
-      if (extracted.description && !hadDescription) {
-        setDescription(extracted.description);
-      }
-      if (extracted.faviconUrl) {
-        setFaviconUrl(extracted.faviconUrl);
-      }
-      if (extracted.previewImageUrl && !hadPreview) {
-        setPreviewImageUrl(extracted.previewImageUrl);
-      }
-      setAutofillStatus('Captured page title, description & icon directly from site');
-      setTimeout(() => setAutofillStatus(null), 3000);
-    } catch {
-      // Most websites block direct cross-origin browser fetch via CORS; extension bypasses CORS locally.
+    const result = await fetchHtmlMetadataLocally(normalized, {
+      timeoutMs: 4000,
+      skipCacheRead: isVault,
+      skipCacheWrite: isVault,
+    });
+    if (result.status === 'skipped') {
+      setAutofillStatus('Filled locally from URL');
+      setTimeout(() => setAutofillStatus(null), 2500);
+      return;
+    }
+    if (result.status === 'failed') {
       setAutofillStatus(
-        'Filled from URL (site blocks direct browser fetch — save via the extension for full metadata)',
+        result.isCorsOrNetwork
+          ? 'Filled from URL (site blocks direct browser fetch — save via the extension for full metadata)'
+          : 'Filled from URL — use the extension to capture full metadata on this site',
       );
       setTimeout(() => setAutofillStatus(null), 4500);
+      return;
     }
+
+    const extracted = result.metadata;
+    if (extracted.title && !hadTitle) {
+      setTitle(extracted.title.slice(0, 512));
+    }
+    if (extracted.description && !hadDescription) {
+      setDescription(extracted.description);
+    }
+    if (extracted.faviconUrl) {
+      setFaviconUrl(extracted.faviconUrl);
+    }
+    if (extracted.previewImageUrl && !hadPreview) {
+      setPreviewImageUrl(extracted.previewImageUrl);
+    }
+    setAutofillStatus('Captured page title, description & icon directly from site');
+    setTimeout(() => setAutofillStatus(null), 3000);
   };
 
   const handleSubmit = (e: React.FormEvent) => {

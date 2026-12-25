@@ -8,4 +8,5 @@ export * from './store/index.js';
 export * from './backup/gist-backup.js';
 export * from './theme/themes.js';
 export * from './metadata/backfill.js';
+export * from './metadata/cache.js';
 

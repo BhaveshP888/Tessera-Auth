@@ -36,6 +36,7 @@ export interface BookmarkCardProps {
 }
 
 const failedFaviconUrls = new Set<string>();
+const failedPreviewUrls = new Set<string>();
 
 const getFallbackFavicon = (urlStr: string): string => {
   try {
@@ -105,7 +106,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
 
   const [copied, setCopied] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
-  const [previewFailed, setPreviewFailed] = useState(false);
+  const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
   const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
 
   const collection = (collections || []).find((c) => c && c.id === bookmark.collectionId);
@@ -140,12 +141,14 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   const safePreviewImage = (() => {
     if (!showPreviewImages) return '';
     const raw = (bookmark.previewImageUrl || '').trim();
-    if (!raw || previewFailed) return '';
+    if (!raw || failedPreviewUrl === raw || failedPreviewUrls.has(raw)) return '';
     try {
       const parsed = new URL(raw);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
       if (isPrivateOrLocalHost(raw)) return '';
-      return parsed.toString();
+      const normalized = parsed.toString();
+      if (failedPreviewUrl === normalized || failedPreviewUrls.has(normalized)) return '';
+      return normalized;
     } catch {
       return '';
     }
@@ -207,6 +210,8 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                   alt=""
                   width={16}
                   height={16}
+                  decoding="async"
+                  referrerPolicy="no-referrer"
                   style={{ width: '16px', height: '16px', borderRadius: '3px', display: 'block' }}
                   onError={handleFaviconError}
                 />
@@ -475,6 +480,8 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                 alt=""
                 width={15}
                 height={15}
+                decoding="async"
+                referrerPolicy="no-referrer"
                 style={{ width: '15px', height: '15px', borderRadius: '3px', display: 'block' }}
                 onError={handleFaviconError}
               />
@@ -697,8 +704,12 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               src={safePreviewImage}
               alt=""
               loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
-              onError={() => setPreviewFailed(true)}
+              onError={() => {
+                failedPreviewUrls.add(safePreviewImage);
+                setFailedPreviewUrl(safePreviewImage);
+              }}
               style={{
                 display: 'block',
                 width: '100%',

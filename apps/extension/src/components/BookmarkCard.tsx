@@ -167,6 +167,8 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
             <img
               src={safeFavicon}
               alt=""
+              decoding="async"
+              referrerPolicy="no-referrer"
               style={{ width: '14px', height: '14px', borderRadius: '3px', flexShrink: 0 }}
               onError={() => {
                 failedFaviconUrls.add(safeFavicon);

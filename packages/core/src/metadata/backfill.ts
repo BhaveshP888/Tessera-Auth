@@ -5,6 +5,7 @@ import {
   isPrivateOrLocalHost,
   sanitizeFaviconUrl,
 } from '../store/engine.js';
+import { defaultMetadataCache, type MetadataCache } from './cache.js';
 
 export const BACKFILL_CONCURRENCY = 3;
 export const BACKFILL_TIMEOUT_MS = 8_000;
@@ -49,6 +50,9 @@ export interface FetchHtmlMetadataOptions {
   maxBytes?: number;
   signal?: AbortSignal;
   parseHtml?: (html: string, baseUrl: string) => BackfillPageMetadata;
+  cache?: MetadataCache | null;
+  skipCacheRead?: boolean;
+  skipCacheWrite?: boolean;
 }
 
 export interface RunMetadataBackfillOptions extends FetchHtmlMetadataOptions {
@@ -358,6 +362,17 @@ export async function fetchHtmlMetadataLocally(
   const timeoutMs = options.timeoutMs ?? BACKFILL_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? BACKFILL_MAX_HTML_BYTES;
   const parseHtml = options.parseHtml ?? parseMetadataFromHtmlString;
+  const cache = options.cache === undefined ? defaultMetadataCache : options.cache;
+
+  if (cache && !options.skipCacheRead) {
+    const cached = cache.get(safeUrl);
+    if (cached) {
+      if (cached.status === 'ok') {
+        return { status: 'ok', metadata: cached.metadata };
+      }
+      return { status: 'skipped', reason: cached.reason };
+    }
+  }
 
   const { signal, cleanup } = createLinkedSignal(options.signal, timeoutMs);
   try {
@@ -387,11 +402,21 @@ export async function fetchHtmlMetadataLocally(
       !contentType.includes('application/xhtml+xml')
     ) {
       await response.body?.cancel?.().catch(() => {});
+      if (cache && !options.skipCacheWrite) {
+        cache.setMiss(safeUrl, 'Non-HTML content');
+      }
       return { status: 'skipped', reason: 'Non-HTML content' };
     }
 
     const html = await readBoundedText(response, maxBytes);
     const metadata = parseHtml(html, finalUrl);
+    if (cache && !options.skipCacheWrite) {
+      if (metadata.description || metadata.previewImageUrl || metadata.faviconUrl) {
+        cache.setHit(safeUrl, metadata);
+      } else {
+        cache.setMiss(safeUrl, 'No preview metadata found');
+      }
+    }
     return { status: 'ok', metadata };
   } catch (error: unknown) {
     if (options.signal?.aborted) {
@@ -460,6 +485,10 @@ export async function runMetadataBackfill(
         maxBytes: options.maxBytes,
         signal: options.signal,
         parseHtml: options.parseHtml,
+        cache: options.cache,
+        // Never persist Private Vault URLs or metadata into shared localStorage cache.
+        skipCacheRead: options.skipCacheRead || current.isVault,
+        skipCacheWrite: options.skipCacheWrite || current.isVault,
       });
 
       if (options.signal?.aborted) {
