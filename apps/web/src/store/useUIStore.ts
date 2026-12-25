@@ -1,6 +1,14 @@
 import { create } from 'zustand';
 import type { Bookmark } from '@tessera/schemas';
 import { applyTheme, getStoredTheme, type TesseraThemeId } from '../styles/themes.js';
+import {
+  applyMonoFont,
+  applyUiFont,
+  getStoredMonoFont,
+  getStoredUiFont,
+  type TesseraMonoFontId,
+  type TesseraUiFontId,
+} from '../styles/fonts.js';
 
 export type ModalType =
   | 'add'
@@ -41,6 +49,8 @@ export interface UIState {
   editingBookmark: Bookmark | null;
   shareDraft: ShareDraft | null;
   theme: TesseraThemeId;
+  uiFont: TesseraUiFontId;
+  monoFont: TesseraMonoFontId;
   showPreviewImages: boolean;
 
   // Actions
@@ -52,12 +62,18 @@ export interface UIState {
   closeModal: () => void;
   setShareDraft: (draft: ShareDraft | null) => void;
   setTheme: (theme: TesseraThemeId) => void;
+  setUiFont: (font: TesseraUiFontId) => void;
+  setMonoFont: (font: TesseraMonoFontId) => void;
   setShowPreviewImages: (show: boolean) => void;
 }
 
 const initialTheme = getStoredTheme();
+const initialUiFont = getStoredUiFont();
+const initialMonoFont = getStoredMonoFont();
 if (typeof document !== 'undefined') {
   applyTheme(initialTheme);
+  applyUiFont(initialUiFont);
+  applyMonoFont(initialMonoFont);
 }
 
 export const useUIStore = create<UIState>()((set) => ({
@@ -67,6 +83,8 @@ export const useUIStore = create<UIState>()((set) => ({
   editingBookmark: null,
   shareDraft: null,
   theme: initialTheme,
+  uiFont: initialUiFont,
+  monoFont: initialMonoFont,
   showPreviewImages: getInitialShowPreviews(),
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
@@ -80,6 +98,14 @@ export const useUIStore = create<UIState>()((set) => ({
   setTheme: (theme) => {
     applyTheme(theme);
     set({ theme });
+  },
+  setUiFont: (uiFont) => {
+    applyUiFont(uiFont);
+    set({ uiFont });
+  },
+  setMonoFont: (monoFont) => {
+    applyMonoFont(monoFont);
+    set({ monoFont });
   },
   setShowPreviewImages: (showPreviewImages) => {
     try {

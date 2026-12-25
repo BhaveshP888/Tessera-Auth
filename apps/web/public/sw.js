@@ -135,7 +135,7 @@ self.addEventListener('fetch', (event) => {
 
   const isStaticAsset =
     url.pathname.startsWith('/assets/') ||
-    /\.(?:js|css|png|svg|ico|webmanifest)$/.test(url.pathname);
+    /\.(?:js|css|png|svg|ico|woff2?|webmanifest)$/.test(url.pathname);
   if (!isStaticAsset) return;
 
   event.respondWith(

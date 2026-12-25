@@ -12,6 +12,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { TESSERA_THEMES } from '../styles/themes.js';
+import {
+  TESSERA_MONO_FONTS,
+  TESSERA_UI_FONTS,
+  preloadAllFontPreviews,
+} from '../styles/fonts.js';
 import { useUIStore } from '../store/useUIStore.js';
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { DEMO_BOOKMARK_PREFIX } from '../store/demo-data.js';
@@ -49,6 +54,10 @@ export const SettingsModal: React.FC = () => {
   const openModal = useUIStore((s) => s.openModal);
   const theme = useUIStore((s) => s.theme);
   const setTheme = useUIStore((s) => s.setTheme);
+  const uiFont = useUIStore((s) => s.uiFont);
+  const setUiFont = useUIStore((s) => s.setUiFont);
+  const monoFont = useUIStore((s) => s.monoFont);
+  const setMonoFont = useUIStore((s) => s.setMonoFont);
   const viewLayout = useUIStore((s) => s.viewLayout);
   const setViewLayout = useUIStore((s) => s.setViewLayout);
   const showPreviewImages = useUIStore((s) => s.showPreviewImages);
@@ -71,6 +80,7 @@ export const SettingsModal: React.FC = () => {
     if (!isOpen) return;
     setServerDraft(syncServerUrl);
     setSavedServerNote('');
+    preloadAllFontPreviews();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeModal();
     };
@@ -264,6 +274,124 @@ export const SettingsModal: React.FC = () => {
                           </div>
                         </div>
                         {selected && <Check size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={cardStyle}>
+                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px' }}>
+                  <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Font</div>
+                  <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                    Self-hosted & offline-ready
+                  </div>
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                    gap: '8px',
+                  }}
+                >
+                  {TESSERA_UI_FONTS.map((option) => {
+                    const selected = uiFont === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        onClick={() => setUiFont(option.id)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          padding: '9px 10px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: selected ? 'var(--surface-active)' : 'var(--bg-secondary)',
+                          border: `1px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div
+                            style={{
+                              fontSize: '13px',
+                              fontWeight: 600,
+                              color: 'var(--text-primary)',
+                              fontFamily: option.cssFamily,
+                            }}
+                          >
+                            {option.name}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '10.5px',
+                              color: 'var(--text-muted)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {option.description}
+                          </div>
+                        </div>
+                        {selected && <Check size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div
+                  style={{
+                    height: '1px',
+                    background: 'var(--border)',
+                    margin: '2px 0',
+                  }}
+                />
+
+                <div style={{ fontSize: '12px', fontWeight: 600 }}>Monospace Font</div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                    gap: '6px',
+                  }}
+                >
+                  {TESSERA_MONO_FONTS.map((option) => {
+                    const selected = monoFont === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        onClick={() => setMonoFont(option.id)}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'flex-start',
+                          gap: '2px',
+                          padding: '8px 9px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: selected ? 'var(--surface-active)' : 'var(--bg-secondary)',
+                          border: `1px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: '11.5px',
+                            fontWeight: 600,
+                            color: 'var(--text-primary)',
+                            fontFamily: option.cssFamily,
+                          }}
+                        >
+                          {option.name}
+                        </span>
+                        <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                          {option.id === 'system-mono' ? '0 KB' : 'bundled'}
+                        </span>
                       </button>
                     );
                   })}
