@@ -244,6 +244,10 @@ export interface LibraryState {
   bulkDeleteBookmarks: (ids: string[]) => void;
   bulkRestoreBookmarks: (ids: string[]) => void;
   bulkPurgeBookmarks: (ids: string[]) => void;
+  mergeDuplicateBookmarks: (
+    primaryId: string,
+    duplicateIds: string[],
+  ) => { success: boolean; error?: string; removedIds?: string[] };
 
   addTag: (name: string, color?: string) => void;
   deleteTag: (nameOrId: string) => void;
@@ -553,6 +557,29 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   },
 
   dismissTrashToast: () => set({ trashToast: null }),
+
+  mergeDuplicateBookmarks: (primaryId, duplicateIds) => {
+    const res = engine.mergeDuplicateBookmarks(primaryId, duplicateIds);
+    if (!res.success) {
+      return { success: false, error: res.error };
+    }
+    const removedIds = res.mergedIds ?? [];
+    get().logAudit('sync_push', 'success', {
+      action: 'merge_duplicates',
+      primaryId,
+      removedCount: removedIds.length,
+    });
+    if (removedIds.length > 0) {
+      set({
+        trashToast: {
+          ids: removedIds,
+          message: `Merged duplicates — ${removedIds.length} moved to Trash`,
+        },
+      });
+    }
+    scheduleSyncAndNotifyBridge();
+    return { success: true, removedIds };
+  },
 
   undoDelete: () => {
     const toast = get().trashToast;

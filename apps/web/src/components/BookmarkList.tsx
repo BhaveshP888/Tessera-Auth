@@ -4,6 +4,7 @@ import type { Bookmark, Collection } from '@tessera/schemas';
 import {
   bookmarkNeedsMetadataBackfill,
   buildCollectionTree,
+  findDuplicateGroups,
   getCollectionSelectPrefix,
   type CollectionTreeNode,
 } from '@tessera/core';
@@ -11,6 +12,7 @@ import {
   Archive,
   Bookmark as BookmarkIcon,
   Check,
+  Copy,
   ImagePlus,
   Pin,
   Plus,
@@ -65,6 +67,8 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const storeSelectedCollectionId = useLibraryStore((s) => s.selectedCollectionId);
   const storeSelectedTag = useLibraryStore((s) => s.selectedTag);
   const storeCollections = useLibraryStore((s) => s.collections);
+  const storeBookmarks = useLibraryStore((s) => s.bookmarks);
+  const storeIsVaultUnlocked = useLibraryStore((s) => s.isVaultUnlocked);
 
   const bulkUpdateBookmarks = useLibraryStore((s) => s.bulkUpdateBookmarks);
   const bulkDeleteBookmarks = useLibraryStore((s) => s.bulkDeleteBookmarks);
@@ -120,6 +124,14 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const missingPreviewCount = useMemo(
     () => (isTrashView ? 0 : items.filter(bookmarkNeedsMetadataBackfill).length),
     [isTrashView, items],
+  );
+
+  const duplicateGroupCount = useMemo(
+    () =>
+      isTrashView
+        ? 0
+        : findDuplicateGroups(storeBookmarks, { isVaultUnlocked: storeIsVaultUnlocked }).length,
+    [isTrashView, storeBookmarks, storeIsVaultUnlocked],
   );
 
   // Incrementally expand the rendered window as the sentinel approaches the viewport.
@@ -333,6 +345,17 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
           </span>
           <span>{allSelected ? 'Clear selection' : 'Select all'}</span>
         </button>
+        {!isTrashView && duplicateGroupCount > 0 && (
+          <button
+            type="button"
+            onClick={() => storeOpenModal('duplicates')}
+            style={toolbarButtonStyle}
+            title="Review duplicate bookmarks and deletion suggestions"
+          >
+            <Copy size={12} />
+            <span>Duplicates ({duplicateGroupCount})</span>
+          </button>
+        )}
         {!isTrashView && missingPreviewCount > 0 && (
           <button
             type="button"

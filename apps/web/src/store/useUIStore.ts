@@ -14,7 +14,8 @@ export type ModalType =
   | '2fa-settings'
   | 'manage-account'
   | 'settings'
-  | 'refresh-previews';
+  | 'refresh-previews'
+  | 'duplicates';
 
 export interface ShareDraft {
   url: string;
