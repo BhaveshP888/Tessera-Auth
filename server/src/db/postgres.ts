@@ -125,11 +125,13 @@ export class PostgresDatabase implements ITesseraDatabase {
     }
 
     const pgConn = normalizePgConnection(url);
+    const statementTimeoutMs = Number(process.env['PG_STATEMENT_TIMEOUT_MS'] || 10_000);
     this.pool = new Pool({
       connectionString: pgConn.connectionString,
       max: Number(process.env['PG_POOL_MAX'] || 5),
       idleTimeoutMillis: 20_000,
       connectionTimeoutMillis: 10_000,
+      statement_timeout: Number.isFinite(statementTimeoutMs) && statementTimeoutMs > 0 ? statementTimeoutMs : 10_000,
       ssl: pgConn.ssl,
     });
 

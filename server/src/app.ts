@@ -48,6 +48,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     options.blobStorage !== undefined ? options.blobStorage : createBlobStorage();
   const syncNotifier = options.syncNotifier || new InMemorySyncNotifier();
   const activeStreamClosers = new Set<() => void>();
+  const rawMaxTotalSse = Number.parseInt(process.env['MAX_TOTAL_SSE_CONNECTIONS'] || '500', 10);
+  const maxTotalSseConnections =
+    Number.isFinite(rawMaxTotalSse) && rawMaxTotalSse > 0 ? rawMaxTotalSse : 500;
   if (!process.env['DATABASE_URL']) {
     try {
       await db.initTables();
@@ -204,6 +207,22 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   // host knows the server process itself is alive and responsive.
   app.get('/healthz', async () => ({ status: 'ok' }));
 
+  const enforceUserRateLimit = async (
+    bucket: string,
+    userId: string,
+    maxRequests: number,
+    windowSeconds: number,
+    reply: { header: (name: string, value: string) => unknown; status: (code: number) => { send: (body: unknown) => unknown } },
+  ): Promise<boolean> => {
+    const count = await cache.incrementRateLimit(`rl:${bucket}:${userId}`, windowSeconds);
+    if (count > maxRequests) {
+      reply.header('Retry-After', String(windowSeconds));
+      reply.status(429).send({ error: 'Rate limit exceeded. Please slow down and retry.' });
+      return false;
+    }
+    return true;
+  };
+
   // Readiness check: confirms the database is reachable AND migrations ran
   // before the load balancer starts sending real user traffic here.
   app.get('/readyz', async (_request, reply) => {
@@ -298,6 +317,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       if (!authenticatedUser) {
         return reply.status(401).send({ error: 'Authentication required' });
       }
+      if (!(await enforceUserRateLimit('sync-push', authenticatedUser.userId, 120, 60, reply))) {
+        return;
+      }
 
       const parsed = SyncPushRequestSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -305,6 +327,26 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       }
 
       const { deltas } = parsed.data;
+      const userPrefix = `users/${authenticatedUser.userId}/`;
+      const allReferencedBlobKeys = Array.from(
+        new Set(deltas.flatMap((d) => d.blobKeys ?? [])),
+      );
+      if (allReferencedBlobKeys.some((key) => !key.startsWith(userPrefix))) {
+        return reply.status(403).send({ error: 'Forbidden blob key access' });
+      }
+
+      // Verify blobs BEFORE committing deltas so missing/tampered blobs never leave
+      // dangling references inside sync_changelog.
+      let verifiedPendingBlobKeys: string[] = [];
+      if (allReferencedBlobKeys.length > 0) {
+        const verified = await verifyUploadedBlobs(authenticatedUser.userId, allReferencedBlobKeys);
+        if (!verified.ok) {
+          return reply.status(400).send({
+            error: 'Referenced blob upload was not found or failed size verification.',
+          });
+        }
+        verifiedPendingBlobKeys = verified.verifiedKeys;
+      }
 
       const result = await db.appendUserDeltas(authenticatedUser.userId, deltas);
       if (result.quotaExceeded) {
@@ -314,24 +356,8 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
           usedBytes: result.usedBytes,
         });
       }
-      const userPrefix = `users/${authenticatedUser.userId}/`;
-      const referencedBlobKeys = Array.from(
-        new Set(
-          deltas
-            .flatMap((d) => d.blobKeys ?? [])
-            .filter((key) => key.startsWith(userPrefix)),
-        ),
-      );
-      if (referencedBlobKeys.length > 0) {
-        const verified = await verifyUploadedBlobs(authenticatedUser.userId, referencedBlobKeys);
-        if (!verified.ok) {
-          return reply.status(400).send({
-            error: 'Referenced blob upload was not found or failed size verification.',
-          });
-        }
-        if (verified.verifiedKeys.length > 0) {
-          await db.commitBlobs(authenticatedUser.userId, verified.verifiedKeys);
-        }
+      if (verifiedPendingBlobKeys.length > 0) {
+        await db.commitBlobs(authenticatedUser.userId, verifiedPendingBlobKeys);
       }
 
       if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' && result.latestSeq > 0) {
@@ -351,6 +377,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       return reply.status(401).send({ error: 'Authentication required' });
     }
 
+    if (activeStreamClosers.size >= maxTotalSseConnections) {
+      return reply.status(503).send({ error: 'Sync event capacity reached. Please retry shortly.' });
+    }
     if (syncNotifier.getActiveConnectionCount(authenticatedUser.userId) >= MAX_SSE_CONNECTIONS_PER_USER) {
       return reply.status(429).send({ error: 'Too many active sync streams for this account' });
     }
@@ -381,15 +410,24 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       'X-Accel-Buffering': 'no',
     });
 
-    const writeSeqEvent = (seq: number) => {
-      if (reply.raw.destroyed || reply.raw.writableEnded) return;
-      reply.raw.write(`id: ${seq}\ndata: ${JSON.stringify({ seq })}\n\n`);
+    let closed = false;
+    let cleanup = () => {};
+
+    const safeWrite = (chunk: string): void => {
+      if (closed || reply.raw.destroyed || reply.raw.writableEnded) return;
+      try {
+        reply.raw.write(chunk);
+      } catch {
+        cleanup();
+      }
     };
 
-    let closed = false;
+    const writeSeqEvent = (seq: number) => {
+      safeWrite(`id: ${seq}\ndata: ${JSON.stringify({ seq })}\n\n`);
+    };
+
     const keepaliveTimer = setInterval(() => {
-      if (reply.raw.destroyed || reply.raw.writableEnded) return;
-      reply.raw.write(': keepalive\n\n');
+      safeWrite(': keepalive\n\n');
     }, 25_000);
     keepaliveTimer.unref?.();
 
@@ -397,7 +435,7 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       writeSeqEvent(latestSeq);
     });
 
-    const cleanup = () => {
+    cleanup = () => {
       if (closed) return;
       closed = true;
       clearInterval(keepaliveTimer);
@@ -411,17 +449,21 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     activeStreamClosers.add(cleanup);
     request.raw.on('close', cleanup);
     request.raw.on('error', cleanup);
+    reply.raw.on('close', cleanup);
+    reply.raw.on('error', cleanup);
 
-    reply.raw.write(': connected\n\n');
+    safeWrite(': connected\n\n');
 
     // Immediately notify if this client is already behind the cached latest sequence.
-    try {
-      const cachedSeq = await cache.getSyncLatestSeq(authenticatedUser.userId);
-      if (cachedSeq !== null && cachedSeq > sinceSeq) {
-        writeSeqEvent(cachedSeq);
+    if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true') {
+      try {
+        const cachedSeq = await cache.getSyncLatestSeq(authenticatedUser.userId);
+        if (cachedSeq !== null && cachedSeq > sinceSeq) {
+          writeSeqEvent(cachedSeq);
+        }
+      } catch {
+        // Fail open; client also runs a catch-up pull on connect.
       }
-    } catch {
-      // Fail open; client also runs a catch-up pull on connect.
     }
   });
 
@@ -430,6 +472,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
     if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
+    }
+    if (!(await enforceUserRateLimit('sync-checkpoint', authenticatedUser.userId, 20, 60, reply))) {
+      return;
     }
 
     const parsed = SyncCheckpointRequestSchema.safeParse(request.body);
@@ -471,6 +516,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
     if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
+    }
+    if (!(await enforceUserRateLimit('blob-upload', authenticatedUser.userId, 60, 60, reply))) {
+      return;
     }
     if (!blobStorage || !blobStorage.isConfigured) {
       return reply.status(503).send({ error: 'Object storage is not configured' });
@@ -523,6 +571,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
+    if (!(await enforceUserRateLimit('blob-download', authenticatedUser.userId, 120, 60, reply))) {
+      return;
+    }
     if (!blobStorage || !blobStorage.isConfigured) {
       return reply.status(503).send({ error: 'Object storage is not configured' });
     }
@@ -555,6 +606,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
     if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
+    }
+    if (!(await enforceUserRateLimit('sync-pull', authenticatedUser.userId, 120, 60, reply))) {
+      return;
     }
 
     const parsed = SyncPullRequestSchema.safeParse(request.body);
