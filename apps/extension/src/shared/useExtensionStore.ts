@@ -147,7 +147,11 @@ export interface ExtensionStoreState {
   logout: (options?: LogoutOptions) => Promise<LogoutResult>;
 
   addBookmark: (input: CreateBookmarkInput) => Promise<BookmarkMutationResult>;
-  updateBookmark: (id: string, input: UpdateBookmarkInput) => Promise<BookmarkMutationResult>;
+  updateBookmark: (
+    id: string,
+    input: UpdateBookmarkInput,
+    options?: { skipSync?: boolean },
+  ) => Promise<BookmarkMutationResult>;
   deleteBookmark: (id: string) => Promise<DeleteMutationResult>;
   toggleFavorite: (id: string) => Promise<BookmarkMutationResult>;
   togglePin: (id: string) => Promise<BookmarkMutationResult>;
@@ -896,6 +900,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
   updateBookmark: async (
     id: string,
     input: UpdateBookmarkInput,
+    options?: { skipSync?: boolean },
   ): Promise<BookmarkMutationResult> => {
     if (!engine || !adapter) {
       return { success: false, error: NOT_INITIALIZED_ERROR };
@@ -934,10 +939,12 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     }
 
     await flushAndSyncState(engine);
-    if (engine.getAuthToken()) {
+    if (!options?.skipSync && engine.getAuthToken()) {
       await get().performSync(false);
     }
-    emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+    if (!options?.skipSync) {
+      emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+    }
 
     return { success: true, bookmark: updated };
   },

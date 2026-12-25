@@ -5,6 +5,7 @@ import {
   Bookmark as BookmarkIcon,
   Copy,
   FolderPlus,
+  ImagePlus,
   Loader2,
   Lock,
   Pencil,
@@ -27,7 +28,7 @@ import {
   searchBookmarksWithContent,
   type CollectionTreeNode,
 } from '@tessera/core';
-import type { Bookmark, Collection } from '@tessera/schemas';
+import type { Bookmark, Collection, UpdateBookmarkInput } from '@tessera/schemas';
 
 import { AccountMenu } from '../components/AccountMenu.js';
 import { AuthPanel } from '../components/AuthPanel.js';
@@ -35,10 +36,15 @@ import { BookmarkCard } from '../components/BookmarkCard.js';
 import { BookmarkForm } from '../components/BookmarkForm.js';
 import { CollectionIconPicker } from '../components/CollectionIcon.js';
 import { DuplicateMergePanel } from '../components/DuplicateMergePanel.js';
+import { MetadataBackfillPanel } from '../components/MetadataBackfillPanel.js';
 import { ReaderPanel } from '../components/ReaderPanel.js';
 import { VaultGate } from '../components/VaultGate.js';
 import { VaultSecurityPanel } from '../components/VaultSecurityPanel.js';
 import { parseRuntimeMessage } from '../shared/bridge-protocol.js';
+import {
+  bookmarkNeedsMetadataBackfill,
+  type BackfillProgress,
+} from '../shared/metadata-backfill.js';
 import { validateHttpUrl } from '../shared/url-match.js';
 import {
   getExtensionAuthToken,
@@ -86,6 +92,7 @@ export const SidePanelApp: React.FC = () => {
   const toggleFavorite = useExtensionStore((s) => s.toggleFavorite);
   const togglePin = useExtensionStore((s) => s.togglePin);
   const toggleArchive = useExtensionStore((s) => s.toggleArchive);
+  const updateBookmark = useExtensionStore((s) => s.updateBookmark);
   const deleteBookmark = useExtensionStore((s) => s.deleteBookmark);
   const addCollection = useExtensionStore((s) => s.addCollection);
   const updateCollection = useExtensionStore((s) => s.updateCollection);
@@ -113,6 +120,7 @@ export const SidePanelApp: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [readerBookmarkId, setReaderBookmarkId] = useState<string | null>(null);
   const [showDuplicates, setShowDuplicates] = useState(false);
+  const [showBackfill, setShowBackfill] = useState(false);
   const [showVaultSecurity, setShowVaultSecurity] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -216,6 +224,7 @@ export const SidePanelApp: React.FC = () => {
       setActionError(null);
       setReaderBookmarkId(null);
       setShowDuplicates(false);
+      setShowBackfill(false);
       setShowVaultSecurity(false);
       return;
     }
@@ -273,6 +282,8 @@ export const SidePanelApp: React.FC = () => {
           setShowVaultSecurity(false);
         } else if (showDuplicates) {
           setShowDuplicates(false);
+        } else if (showBackfill) {
+          setShowBackfill(false);
         } else if (searchQuery) {
           setSearchQuery('');
         }
@@ -399,6 +410,11 @@ export const SidePanelApp: React.FC = () => {
   const duplicateGroups = useMemo(
     () => findDuplicateGroups(bookmarks, { isVaultUnlocked }),
     [bookmarks, isVaultUnlocked],
+  );
+
+  const backfillCandidates = useMemo(
+    () => visibleMatches.map((m) => m.bookmark).filter(bookmarkNeedsMetadataBackfill),
+    [visibleMatches],
   );
 
   const readerBookmark = useMemo(() => {
@@ -604,6 +620,29 @@ export const SidePanelApp: React.FC = () => {
       return { success: true };
     },
     [mergeDuplicateBookmarks],
+  );
+
+  const handleApplyBackfillPatch = useCallback(
+    async (
+      bookmark: Bookmark,
+      patch: UpdateBookmarkInput,
+    ): Promise<{ success: boolean; error?: string }> => {
+      const res = await updateBookmark(bookmark.id, patch, { skipSync: true });
+      if (!res.success) {
+        return { success: false, error: res.error ?? 'Failed to update bookmark metadata.' };
+      }
+      return { success: true };
+    },
+    [updateBookmark],
+  );
+
+  const handleBackfillComplete = useCallback(
+    async (summary: BackfillProgress): Promise<void> => {
+      if (summary.updated > 0 && isAuthenticated) {
+        await performSync(false);
+      }
+    },
+    [isAuthenticated, performSync],
   );
 
   if (!isInitialized) {
@@ -836,13 +875,33 @@ export const SidePanelApp: React.FC = () => {
               type="button"
               className="tessera-btn tessera-btn-secondary tessera-btn-compact"
               aria-expanded={showDuplicates}
-              onClick={() => setShowDuplicates((prev) => !prev)}
+              onClick={() => {
+                setShowBackfill(false);
+                setShowDuplicates((prev) => !prev);
+              }}
               title="Find and merge duplicate bookmarks"
             >
               <Copy size={13} />
               <span>
                 Duplicates
                 {duplicateGroups.length > 0 ? ` (${duplicateGroups.length})` : ''}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact"
+              aria-expanded={showBackfill}
+              onClick={() => {
+                setShowDuplicates(false);
+                setShowBackfill((prev) => !prev);
+              }}
+              title="Refresh missing descriptions, preview images, and icons locally"
+            >
+              <ImagePlus size={13} />
+              <span>
+                Previews
+                {backfillCandidates.length > 0 ? ` (${backfillCandidates.length})` : ''}
               </span>
             </button>
 
@@ -1038,6 +1097,17 @@ export const SidePanelApp: React.FC = () => {
             groups={duplicateGroups}
             onMerge={handleMergeDuplicates}
             onClose={() => setShowDuplicates(false)}
+          />
+        </section>
+      )}
+
+      {showBackfill && !isVaultLockedView && (
+        <section className="tessera-sidepanel-drawer" aria-label="Refresh missing previews">
+          <MetadataBackfillPanel
+            candidates={backfillCandidates}
+            onApplyPatch={handleApplyBackfillPatch}
+            onComplete={handleBackfillComplete}
+            onClose={() => setShowBackfill(false)}
           />
         </section>
       )}
