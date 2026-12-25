@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BookmarkCard } from './BookmarkCard.js';
 import type { Bookmark, Collection } from '@tessera/schemas';
 import {
+  bookmarkNeedsMetadataBackfill,
   buildCollectionTree,
   getCollectionSelectPrefix,
   type CollectionTreeNode,
@@ -10,6 +11,7 @@ import {
   Archive,
   Bookmark as BookmarkIcon,
   Check,
+  ImagePlus,
   Pin,
   Plus,
   RotateCcw,
@@ -58,6 +60,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const storeSearchQuery = useLibraryStore((s) => s.searchQuery);
   const storeViewLayout = useUIStore((s) => s.viewLayout);
   const storeOpenAddBookmarkModal = useUIStore((s) => s.openAddBookmarkModal);
+  const storeOpenModal = useUIStore((s) => s.openModal);
   const storeViewFilter = useLibraryStore((s) => s.viewFilter);
   const storeSelectedCollectionId = useLibraryStore((s) => s.selectedCollectionId);
   const storeSelectedTag = useLibraryStore((s) => s.selectedTag);
@@ -112,6 +115,11 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const visibleItems = useMemo(
     () => items.slice(0, visibleCount),
     [items, visibleCount],
+  );
+
+  const missingPreviewCount = useMemo(
+    () => (isTrashView ? 0 : items.filter(bookmarkNeedsMetadataBackfill).length),
+    [isTrashView, items],
   );
 
   // Incrementally expand the rendered window as the sentinel approaches the viewport.
@@ -325,6 +333,17 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
           </span>
           <span>{allSelected ? 'Clear selection' : 'Select all'}</span>
         </button>
+        {!isTrashView && missingPreviewCount > 0 && (
+          <button
+            type="button"
+            onClick={() => storeOpenModal('refresh-previews')}
+            style={toolbarButtonStyle}
+            title="Fetch missing descriptions, preview images, and icons locally in your browser"
+          >
+            <ImagePlus size={12} />
+            <span>Refresh previews ({missingPreviewCount})</span>
+          </button>
+        )}
         {selectedArray.length > 0 && (
           <span style={{ fontSize: '11.5px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
             {selectedArray.length} selected

@@ -6,8 +6,8 @@ import {
   computeBackfillPatch,
   fetchHtmlMetadataLocally,
   runMetadataBackfill,
+  type BackfillPageMetadata,
 } from '../src/shared/metadata-backfill.js';
-import type { CapturedPageMetadata } from '../src/shared/dom-metadata.js';
 
 function makeBookmark(overrides: Partial<Bookmark> = {}): Bookmark {
   const now = new Date().toISOString();
@@ -33,14 +33,13 @@ function makeBookmark(overrides: Partial<Bookmark> = {}): Bookmark {
   } as Bookmark;
 }
 
-function makeMetadata(overrides: Partial<CapturedPageMetadata> = {}): CapturedPageMetadata {
+function makeMetadata(overrides: Partial<BackfillPageMetadata> = {}): BackfillPageMetadata {
   return {
     url: 'https://example.com/article',
     title: 'OG Article Title',
     description: 'Rich fetched description.',
     faviconUrl: 'https://example.com/assets/icon.svg',
     previewImageUrl: 'https://example.com/og-preview.png',
-    selectedText: '',
     ...overrides,
   };
 }
@@ -163,6 +162,17 @@ describe('metadata-backfill', () => {
       }) as typeof fetch,
     });
     expect(lanRedirect.status).toBe('skipped');
+
+    // TypeError (browser CORS / network block) is tagged with isCorsOrNetwork
+    const corsBlock = await fetchHtmlMetadataLocally('https://blocked.example/post', {
+      fetchFn: (async () => {
+        throw new TypeError('Failed to fetch');
+      }) as typeof fetch,
+    });
+    expect(corsBlock.status).toBe('failed');
+    if (corsBlock.status === 'failed') {
+      expect(corsBlock.isCorsOrNetwork).toBe(true);
+    }
   });
 
   it('runs bounded batch backfill, survives failures, and stops cleanly on abort', async () => {

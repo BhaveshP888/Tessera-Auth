@@ -13,7 +13,8 @@ export type ModalType =
   | 'auth'
   | '2fa-settings'
   | 'manage-account'
-  | 'settings';
+  | 'settings'
+  | 'refresh-previews';
 
 export interface ShareDraft {
   url: string;

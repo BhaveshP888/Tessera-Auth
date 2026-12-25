@@ -49,6 +49,7 @@ export const MetadataBackfillPanel: React.FC<MetadataBackfillPanelProps> = ({
       updated: 0,
       skipped: 0,
       failed: 0,
+      corsOrNetworkFailed: 0,
       currentHost: '',
       isStopped: false,
     });

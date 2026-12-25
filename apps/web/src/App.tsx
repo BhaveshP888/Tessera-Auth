@@ -12,6 +12,7 @@ import type { SortOption } from './store/useLibraryStore.js';
 import { DEMO_BOOKMARK_PREFIX } from './store/demo-data.js';
 import { ManageAccountModal } from './components/ManageAccountModal.js';
 import { SettingsModal } from './components/SettingsModal.js';
+import { RefreshPreviewsModal } from './components/RefreshPreviewsModal.js';
 
 // Lazy-loaded modals for fast initial page load and true on-demand code splitting
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal.js').then((m) => ({ default: m.AddBookmarkModal })));
@@ -377,6 +378,7 @@ export const App: React.FC = () => {
       {/* Eager modals for zero-delay first open */}
       {activeModal === 'manage-account' && <ManageAccountModal />}
       {activeModal === 'settings' && <SettingsModal />}
+      {activeModal === 'refresh-previews' && <RefreshPreviewsModal />}
 
       {/* Remaining modals load strictly on demand so they never block each other */}
       <Suspense fallback={null}>
