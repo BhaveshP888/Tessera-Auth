@@ -3,7 +3,7 @@ name: Extension Release
 on:
   push:
     tags:
-      - 'ext-v*'
+      - 'Tessera-extension-*'
   workflow_dispatch:
 
 permissions:
@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -44,9 +46,17 @@ jobs:
       - name: Package Chrome & Firefox zips
         run: bun run --cwd apps/extension package
 
+      - name: Generate release notes from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/Tessera-extension-')
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: bun .github/scripts/build-release-notes.ts
+
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/ext-v')
+        if: startsWith(github.ref, 'refs/tags/Tessera-extension-')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: ${{ github.ref_name }}
+          body_path: release-notes.md
+          generate_release_notes: false
           files: apps/extension/release/*.zip

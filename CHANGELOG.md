@@ -12,7 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Shared community themes** (`@tessera/core` single source of truth): `Noir / System`, `Catppuccin Mocha`, `Catppuccin Latte`, `Tokyo Night`, `Nord`, `Gruvbox Dark`, `Dracula`, and `Monokai` across both web and extension.
 - **Extension account menu parity**: Displays `@username` (with email subtly underneath), adds a compact 8-theme picker grid, and links directly to **Manage Account & Web** (`https://tesserabm.pages.dev`).
 - **Extension inline collection editor**: Rename collections, change curated Lucide icon or emoji, move parent folder (cycle-safe, preventing self/descendant nesting), and delete collections with inline confirmation directly from the side panel.
-- **GitHub release workflow**: Added `.github/workflows/extension-release.yml` to typecheck, test, build, package Chrome/Firefox zips, and attach them to a GitHub Release when an `ext-v*` tag is pushed.
+- **Automated release & PR review workflows**: Added `.github/workflows/extension-release.yml` (`Tessera-extension-<version>` tags with changelog-driven release notes) and `.github/workflows/pr-review.yml` (automated Gemini PR review using `gemini-helium` at `low` thinking).
 
 ### Changed
 - **Extension sync indicator**: Replaced the spinning refresh icon with the green pulsing sync status dot matching the web app.
@@ -20,18 +20,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 - **Extension v2 authentication compatibility**: Supports opaque random `kdf_salt` (`kdf_version = 2`), `@username` login, and 2FA challenge flows so accounts that set a username sign in seamlessly.
+- **Web modal responsiveness**: Eager-loaded Manage Account and Settings modals and gated lazy modals to avoid Suspense waterfalls on first open.
 
 ## [2.0.0] - 2026-12-24
 
 ### Added
 - **Manage Account & Settings (Web)**: Dedicated modals for `@username` management, password-verified email change, recovery key generation & backup email recovery, account deletion, and 8 community themes.
 - **Nested collections & curated icon picker**: Hierarchical subcollections with cycle prevention, 96 curated Lucide icons, and 64 emojis synced across web and extension.
-- **Local DOM metadata capture**: Captures page meta description, `og:image`, real favicon link, and selected text locally in the extension content script (zero-knowledge compatible).
-- **Real-time E2EE sync**: SSE invalidation stream, delta push/pull sync, and cross-session private vault synchronization.
+- **Local DOM metadata capture & Autofill**: Captures page meta description, `og:image`, real favicon link, and selected text locally in the extension content script (zero-knowledge compatible), plus direct HTML metadata fetch and smart URL titles on manual web addition.
+- **Real-time E2EE sync**: HLC per-field CRDT merge, tag LWW-Element-Set, field-level `bookmark_patch` deltas, `BroadcastChannel`, SSE invalidation stream, O(1) per-record storage, and universal private vault sync across sessions.
+- **Demo bookmarks & email OTP**: Seeded demo bookmarks for signed-out visitors with a Clear Demo option, plus Brevo HTTP API support for free OTP delivery without a custom domain.
 
 ### Changed
-- **Web rendering & layout stability**: Eliminated view-switch jitter, sidebar toggle lag, and card title shift from missing favicons.
-- **API-only Render backend**: Split web frontend to Cloudflare Pages (`tesserabm.pages.dev`) while Render hosts the Fastify API and runs migrations on startup.
+- **Web rendering & layout stability**: Switched grid to CSS masonry columns, eliminated view-switch jitter, removed sidebar width transition lag, reserved favicon slots to prevent title shift, and replaced the placeholder `T` badge with the Tessera SVG icon.
+- **Split production deployment**: Web frontend deployed to Cloudflare Pages (`tesserabm.pages.dev`) while Render hosts the API-only Fastify server with automated Postgres migrations on startup.
+
+### Fixed
+- **Token refresh & sync resilience**: Automatically refreshes expired access tokens on 401 for sync and SSE, clears stale local tombstones on explicit backup restore, and preserves the account master key during restore.
+- **Privacy hardening**: Skips loopback and private LAN favicon fetches to avoid browser Local Network Access prompts.
+
+## [1.0.0] - 2026-12-20
+
+### Added
+- **Local-first E2EE bookmark manager**: React web app, Fastify backend API, shared `@tessera/core` crypto/sync engine, and `@tessera/schemas` Zod contracts.
+- **Browser extension (MV3)**: Quick-save popup, persistent side panel library, duplicate check, save-all-tabs, context menus, omnibox, keyboard shortcuts, alarms, and PIN-gated private vault with passkey unlock and recovery kit.
+- **Reader, archive & switching tools**: Built-in reader mode, offline archive snapshots, duplicate bookmark merge, PWA support, HTML importer, trash, and nested collections.
+- **Cloud infrastructure & scaling**: Postgres migrations, Upstash Redis rate limiting (fail-closed in production), R2 presigned blob storage with quotas/GC, and snapshot compaction.
+- **Security hardening**: Strict bridge protocol schemas, session-scoped Vault bridge, zero-secret web sync-ping bridge, Fastify `trustProxy`, and security audit remediations.
 
 ---
 
@@ -45,14 +60,13 @@ Use `MAJOR.MINOR.PATCH` for extension versions (`apps/extension/package.json` & 
 
 ### Cutting an Extension GitHub Release
 1. Update `"version"` in `apps/extension/package.json` and `apps/extension/public/manifest.json`.
-2. Move entries from `[Unreleased]` into a new version heading in `CHANGELOG.md`.
+2. Move entries from `[Unreleased]` into a new `## [<version>] - YYYY-MM-DD` heading in `CHANGELOG.md`.
 3. Commit and push to `main`.
 4. Tag and push the release tag:
    ```bash
-   git tag ext-v2.1.0
-   git push origin ext-v2.1.0
+   git tag Tessera-extension-2.1.0 && git push origin Tessera-extension-2.1.0
    ```
-5. GitHub Actions automatically verifies types, runs tests, builds production Chrome/Firefox bundles, packages `tessera-chrome-v<version>.zip` and `tessera-firefox-v<version>.zip`, and creates the GitHub Release with release notes and attached zips.
+5. GitHub Actions automatically verifies types, runs tests, builds production Chrome/Firefox bundles, extracts the exact section from `CHANGELOG.md` (or generates grouped notes from `git log`), packages `tessera-chrome-v<version>.zip` and `tessera-firefox-v<version>.zip`, and publishes the GitHub Release named `Tessera-extension-<version>`.
 
 ### Production Compatibility Rule
 - Never remove or break existing auth or sync endpoints while older extension builds are installed in browsers.
