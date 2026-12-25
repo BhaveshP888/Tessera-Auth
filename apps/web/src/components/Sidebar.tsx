@@ -607,7 +607,9 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             onSelectTag(null);
           }}
           title={`Trash (${trashedBookmarksCount})`}
+          aria-label={`Trash (${trashedBookmarksCount})`}
           style={{
+            position: 'relative',
             width: '38px',
             height: '38px',
             display: 'flex',
@@ -626,6 +628,33 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
           }}
         >
           <Trash2 size={17} style={{ color: 'var(--text-muted)' }} />
+          {trashedBookmarksCount > 0 && (
+            <span
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                right: '2px',
+                bottom: '2px',
+                minWidth: '15px',
+                height: '15px',
+                padding: '0 3px',
+                borderRadius: '999px',
+                background: 'var(--surface-elevated)',
+                border: '1px solid var(--border-hover)',
+                color: 'var(--text-primary)',
+                fontSize: '9px',
+                fontWeight: 600,
+                fontFamily: 'var(--font-mono)',
+                lineHeight: 1,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {trashedBookmarksCount > 99 ? '99+' : trashedBookmarksCount}
+            </span>
+          )}
         </button>
 
         {/* Divider */}
