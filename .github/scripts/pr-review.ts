@@ -44,6 +44,7 @@ function getDiff(baseSha: string, headSha: string): { diff: string; isTruncated:
 async function generateReview(params: {
   apiKey: string;
   model: string;
+  thinkingLevel: string;
   prTitle: string;
   diff: string;
   isTruncated: boolean;
@@ -78,6 +79,9 @@ async function generateReview(params: {
       generationConfig: {
         temperature: 0.2,
         maxOutputTokens: 1200,
+        thinkingConfig: {
+          thinkingLevel: params.thinkingLevel,
+        },
       },
     }),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -155,7 +159,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  const model = process.env['GEMINI_MODEL']?.trim() || 'gemini-3.5-flash-lite';
+  const model = process.env['GEMINI_MODEL']?.trim() || 'gemini-helium';
+  const thinkingLevel = process.env['GEMINI_THINKING_LEVEL']?.trim() || 'low';
   const token = getRequiredEnv('GITHUB_TOKEN');
   const repository = getRequiredEnv('GITHUB_REPOSITORY');
   const prNumber = getRequiredEnv('PR_NUMBER');
@@ -169,7 +174,14 @@ async function main(): Promise<void> {
     return;
   }
 
-  const reviewText = await generateReview({ apiKey, model, prTitle, diff, isTruncated });
+  const reviewText = await generateReview({
+    apiKey,
+    model,
+    thinkingLevel,
+    prTitle,
+    diff,
+    isTruncated,
+  });
   const body = [
     COMMENT_MARKER,
     `### Automated PR Review (\`${model}\`)`,
