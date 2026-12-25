@@ -13,9 +13,17 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 
+import {
+  TESSERA_THEMES,
+  applyTheme,
+  getStoredTheme,
+  type TesseraThemeId,
+} from '@tessera/core';
 import { validateHttpUrl, validateServerUrl } from '../shared/url-match.js';
 import { DEFAULT_SERVER_URL } from '../shared/storage-adapter.js';
 import { useExtensionStore } from '../shared/useExtensionStore.js';
+
+const CANONICAL_WEB_APP_URL = 'https://tesserabm.pages.dev';
 
 export interface AccountMenuProps {
   onSignedOut?: () => void;
@@ -61,6 +69,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState<LogoutConfirmationState | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [activeTheme, setActiveTheme] = useState<TesseraThemeId>(() => getStoredTheme());
 
   const serverInputId = useId();
 
@@ -68,7 +77,12 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
     setDraftServerUrl(serverUrl);
   }, [serverUrl]);
 
-  const safeWebAppUrl = validateHttpUrl(serverUrl);
+  const safeWebAppUrl = validateHttpUrl(CANONICAL_WEB_APP_URL) ?? validateHttpUrl(serverUrl);
+
+  const handleSelectTheme = (themeId: TesseraThemeId) => {
+    applyTheme(themeId);
+    setActiveTheme(themeId);
+  };
 
   const handleSaveServer = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -224,10 +238,10 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
                 whiteSpace: 'nowrap',
               }}
             >
-              {user?.email ?? 'Signed in'}
+              {user?.username ? `@${user.username}` : (user?.email ?? 'Signed in')}
             </div>
             <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
-              Zero-Knowledge Account
+              {user?.username ? user.email : 'Zero-Knowledge Account'}
             </div>
           </div>
         </div>
@@ -435,17 +449,87 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
         </div>
       )}
 
+      {/* Theme Switcher */}
+      <div
+        className="tessera-card"
+        style={{
+          padding: '10px 12px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '7px',
+        }}
+      >
+        <div style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-primary)' }}>
+          Theme
+        </div>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+            gap: '5px',
+          }}
+        >
+          {TESSERA_THEMES.map((option) => {
+            const selected = activeTheme === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                title={option.name}
+                aria-label={`Use ${option.name} theme`}
+                onClick={() => handleSelectTheme(option.id)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '5px 6px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: `1px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
+                  background: selected ? 'var(--surface-active)' : 'var(--bg-secondary)',
+                  color: 'var(--text-primary)',
+                  fontSize: '10px',
+                  cursor: 'pointer',
+                  minWidth: 0,
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: '10px',
+                    height: '10px',
+                    borderRadius: '50%',
+                    background: option.previewAccent,
+                    border: '1px solid rgba(128,128,128,0.4)',
+                    flexShrink: 0,
+                  }}
+                />
+                <span
+                  style={{
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {option.name.split(' ')[0]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Primary Footer Actions */}
       <div style={{ display: 'flex', gap: '8px' }}>
         <button
           type="button"
           onClick={handleOpenWebApp}
           disabled={!safeWebAppUrl}
+          title="Manage Account, Recovery, Import/Export, and Settings on the web app"
           className="tessera-btn tessera-btn-secondary"
           style={{ flex: 1 }}
         >
           <ExternalLink size={13} />
-          <span>Open Tessera Web App</span>
+          <span>Manage Account & Web</span>
         </button>
 
         <button

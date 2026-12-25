@@ -1,0 +1,52 @@
+name: Extension Release
+
+on:
+  push:
+    tags:
+      - 'ext-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Verify, Package & Publish Extension
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Type check (all packages)
+        run: bun run typecheck
+
+      - name: Run core & extension tests
+        run: bun test packages/core/test/ apps/extension/test/
+        env:
+          NODE_ENV: test
+          AUTH_SECRET: 'ci-test-jwt-hmac-sha256-secret-min-32-chars-long'
+
+      - name: Build production extension
+        run: bunx turbo run build --filter=@tessera/extension
+        env:
+          VITE_API_URL: https://tessera-auth.onrender.com
+          VITE_ALLOWED_BRIDGE_ORIGINS: https://tesserabm.pages.dev
+
+      - name: Package Chrome & Firefox zips
+        run: bun run --cwd apps/extension package
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/ext-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: apps/extension/release/*.zip

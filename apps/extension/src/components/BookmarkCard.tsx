@@ -37,6 +37,8 @@ export interface BookmarkCardProps {
   isCompact?: boolean;
 }
 
+const failedFaviconUrls = new Set<string>();
+
 function getHostnameFromValidUrl(validUrl: string | null): string {
   if (!validUrl) return 'Invalid URL';
   try {
@@ -63,12 +65,8 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
   isCompact = false,
 }) => {
   const [copied, setCopied] = useState(false);
-  const [faviconFailed, setFaviconFailed] = useState(false);
+  const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    setFaviconFailed(false);
-  }, [bookmark.faviconUrl, bookmark.url]);
 
   useEffect(() => {
     return () => {
@@ -88,6 +86,8 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
       ? validateHttpUrl(getOriginFaviconUrl(safeUrl))
       : null;
   const safeFavicon = explicitFavicon ?? originFavicon;
+  const faviconFailed =
+    !safeFavicon || failedFaviconUrl === safeFavicon || failedFaviconUrls.has(safeFavicon);
 
   const hasReaderContent = Boolean(bookmark.readerContent);
   const highlightCount = bookmark.highlights?.length ?? 0;
@@ -168,7 +168,10 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
               src={safeFavicon}
               alt=""
               style={{ width: '14px', height: '14px', borderRadius: '3px', flexShrink: 0 }}
-              onError={() => setFaviconFailed(true)}
+              onError={() => {
+                failedFaviconUrls.add(safeFavicon);
+                setFailedFaviconUrl(safeFavicon);
+              }}
             />
           ) : bookmark.isVault ? (
             <Lock size={13} style={{ color: 'var(--amber)', flexShrink: 0 }} />

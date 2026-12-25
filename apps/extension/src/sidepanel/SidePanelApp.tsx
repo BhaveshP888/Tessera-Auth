@@ -7,12 +7,13 @@ import {
   FolderPlus,
   Loader2,
   Lock,
+  Pencil,
   Pin,
   Plus,
-  RefreshCw,
   Search,
   ShieldCheck,
   Star,
+  Trash2,
   Unlock,
   User as UserIcon,
   X,
@@ -87,6 +88,8 @@ export const SidePanelApp: React.FC = () => {
   const toggleArchive = useExtensionStore((s) => s.toggleArchive);
   const deleteBookmark = useExtensionStore((s) => s.deleteBookmark);
   const addCollection = useExtensionStore((s) => s.addCollection);
+  const updateCollection = useExtensionStore((s) => s.updateCollection);
+  const deleteCollection = useExtensionStore((s) => s.deleteCollection);
   const mergeDuplicateBookmarks = useExtensionStore((s) => s.mergeDuplicateBookmarks);
   const lockVault = useExtensionStore((s) => s.lockVault);
 
@@ -101,6 +104,12 @@ export const SidePanelApp: React.FC = () => {
   const [newCollectionParentId, setNewCollectionParentId] = useState('');
   const [newCollectionIcon, setNewCollectionIcon] = useState('');
   const [collectionError, setCollectionError] = useState<string | null>(null);
+  const [showEditCollectionForm, setShowEditCollectionForm] = useState(false);
+  const [editCollectionName, setEditCollectionName] = useState('');
+  const [editCollectionParentId, setEditCollectionParentId] = useState('');
+  const [editCollectionIcon, setEditCollectionIcon] = useState('');
+  const [editCollectionError, setEditCollectionError] = useState<string | null>(null);
+  const [confirmDeleteCollection, setConfirmDeleteCollection] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [readerBookmarkId, setReaderBookmarkId] = useState<string | null>(null);
   const [showDuplicates, setShowDuplicates] = useState(false);
@@ -198,6 +207,12 @@ export const SidePanelApp: React.FC = () => {
       setNewCollectionParentId('');
       setNewCollectionIcon('');
       setCollectionError(null);
+      setShowEditCollectionForm(false);
+      setEditCollectionName('');
+      setEditCollectionParentId('');
+      setEditCollectionIcon('');
+      setEditCollectionError(null);
+      setConfirmDeleteCollection(false);
       setActionError(null);
       setReaderBookmarkId(null);
       setShowDuplicates(false);
@@ -245,6 +260,13 @@ export const SidePanelApp: React.FC = () => {
           setNewCollectionParentId('');
           setNewCollectionIcon('');
           setCollectionError(null);
+        } else if (showEditCollectionForm) {
+          setShowEditCollectionForm(false);
+          setEditCollectionName('');
+          setEditCollectionParentId('');
+          setEditCollectionIcon('');
+          setEditCollectionError(null);
+          setConfirmDeleteCollection(false);
         } else if (readerBookmarkId) {
           setReaderBookmarkId(null);
         } else if (showVaultSecurity) {
@@ -452,6 +474,75 @@ export const SidePanelApp: React.FC = () => {
     setShowNewCollectionForm(false);
   };
 
+  const selectedCollection = useMemo(
+    () => (selectedCollectionId ? collections.find((c) => c.id === selectedCollectionId) ?? null : null),
+    [collections, selectedCollectionId],
+  );
+
+  const editParentOptions = useMemo(() => {
+    if (!selectedCollectionId) return flatCollectionOptions;
+    const blocked = new Set(getCollectionDescendantIds(collections, selectedCollectionId));
+    blocked.add(selectedCollectionId);
+    return flatCollectionOptions.filter(({ collection: col }) => !blocked.has(col.id));
+  }, [collections, flatCollectionOptions, selectedCollectionId]);
+
+  const handleOpenEditCollection = (): void => {
+    if (!selectedCollection) return;
+    if (showEditCollectionForm) {
+      setShowEditCollectionForm(false);
+      setEditCollectionError(null);
+      setConfirmDeleteCollection(false);
+      return;
+    }
+    setShowNewCollectionForm(false);
+    setEditCollectionName(selectedCollection.name);
+    setEditCollectionParentId(selectedCollection.parentId ?? '');
+    setEditCollectionIcon(selectedCollection.icon ?? '');
+    setEditCollectionError(null);
+    setConfirmDeleteCollection(false);
+    setShowEditCollectionForm(true);
+  };
+
+  const handleSaveEditCollection = async (event: React.FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (!selectedCollection) return;
+    const trimmed = editCollectionName.trim();
+    if (!trimmed) {
+      setEditCollectionError('Collection name is required.');
+      return;
+    }
+    setEditCollectionError(null);
+    const result = await updateCollection(selectedCollection.id, {
+      name: trimmed,
+      parentId: editCollectionParentId || null,
+      icon: editCollectionIcon || null,
+    });
+    if (!result.success) {
+      setEditCollectionError(result.error ?? 'Failed to update collection.');
+      return;
+    }
+    setShowEditCollectionForm(false);
+    setConfirmDeleteCollection(false);
+  };
+
+  const handleDeleteSelectedCollection = async (): Promise<void> => {
+    if (!selectedCollection) return;
+    if (!confirmDeleteCollection) {
+      setConfirmDeleteCollection(true);
+      return;
+    }
+    const result = await deleteCollection(selectedCollection.id);
+    if (!result.success) {
+      setEditCollectionError(result.error ?? 'Failed to delete collection.');
+      setConfirmDeleteCollection(false);
+      return;
+    }
+    setSelectedCollectionId('');
+    setShowEditCollectionForm(false);
+    setConfirmDeleteCollection(false);
+    setEditCollectionError(null);
+  };
+
   const handleToggleFavorite = useCallback(
     async (id: string): Promise<void> => {
       const res = await toggleFavorite(id);
@@ -572,9 +663,26 @@ export const SidePanelApp: React.FC = () => {
             onClick={() => void performSync()}
             disabled={isSyncing}
             aria-label="Sync bookmarks"
-            title="Sync with server"
+            title={
+              isSyncing
+                ? 'Syncing with server...'
+                : pendingDeltasCount > 0
+                  ? `${pendingDeltasCount} pending changes — click to sync`
+                  : 'Sync with server'
+            }
           >
-            <RefreshCw size={14} className={isSyncing ? 'animate-spin' : undefined} />
+            <span
+              aria-hidden="true"
+              className={isSyncing ? 'sync-indicator-dot is-active' : 'sync-indicator-dot'}
+              style={{
+                background: isSyncing
+                  ? '#22c55e'
+                  : pendingDeltasCount > 0
+                    ? '#f59e0b'
+                    : 'var(--text-muted)',
+                boxShadow: isSyncing ? '0 0 8px rgba(34, 197, 94, 0.75)' : 'none',
+              }}
+            />
             <span>Sync</span>
             {pendingDeltasCount > 0 && (
               <span className="tessera-badge" aria-label={`${pendingDeltasCount} pending changes`}>
@@ -676,7 +784,12 @@ export const SidePanelApp: React.FC = () => {
               className="tessera-select"
               aria-label="Filter by collection"
               value={selectedCollectionId}
-              onChange={(e) => setSelectedCollectionId(e.target.value)}
+              onChange={(e) => {
+                setSelectedCollectionId(e.target.value);
+                setShowEditCollectionForm(false);
+                setConfirmDeleteCollection(false);
+                setEditCollectionError(null);
+              }}
             >
               <option value="">All Collections</option>
               {flatCollectionOptions.map(({ collection: col, depth }) => (
@@ -686,10 +799,25 @@ export const SidePanelApp: React.FC = () => {
               ))}
             </select>
 
+            {selectedCollection && (
+              <button
+                type="button"
+                className="tessera-btn tessera-btn-secondary tessera-btn-compact"
+                aria-label={`Edit collection ${selectedCollection.name}`}
+                aria-expanded={showEditCollectionForm}
+                title="Edit collection (rename, icon, folder, delete)"
+                onClick={handleOpenEditCollection}
+              >
+                <Pencil size={13} />
+              </button>
+            )}
+
             <button
               type="button"
               className="tessera-btn tessera-btn-secondary tessera-btn-compact"
               onClick={() => {
+                setShowEditCollectionForm(false);
+                setConfirmDeleteCollection(false);
                 setShowNewCollectionForm((prev) => {
                   const next = !prev;
                   if (next) {
@@ -733,6 +861,83 @@ export const SidePanelApp: React.FC = () => {
               </button>
             )}
           </div>
+
+          {showEditCollectionForm && selectedCollection && (
+            <form
+              className="tessera-sidepanel-inline-form"
+              style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}
+              onSubmit={(e) => void handleSaveEditCollection(e)}
+            >
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <input
+                  type="text"
+                  className="tessera-input"
+                  placeholder="Collection name"
+                  aria-label="Edit collection name"
+                  value={editCollectionName}
+                  onChange={(e) => setEditCollectionName(e.target.value)}
+                  autoFocus
+                />
+                <button type="submit" className="tessera-btn tessera-btn-primary tessera-btn-compact">
+                  Save
+                </button>
+                <button
+                  type="button"
+                  className="tessera-btn tessera-btn-ghost tessera-btn-compact"
+                  onClick={() => {
+                    setShowEditCollectionForm(false);
+                    setEditCollectionError(null);
+                    setConfirmDeleteCollection(false);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+              <select
+                className="tessera-select"
+                aria-label="Edit parent collection"
+                value={editCollectionParentId}
+                onChange={(e) => setEditCollectionParentId(e.target.value)}
+              >
+                <option value="">Top-level collection</option>
+                {editParentOptions.map(({ collection: col, depth }) => (
+                  <option key={col.id} value={col.id}>
+                    {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(col.icon)}${col.name}`}
+                  </option>
+                ))}
+              </select>
+              <CollectionIconPicker
+                value={editCollectionIcon}
+                onChange={setEditCollectionIcon}
+              />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                <button
+                  type="button"
+                  className="tessera-btn tessera-btn-ghost tessera-btn-compact"
+                  style={{ color: 'var(--danger-text)' }}
+                  onClick={() => void handleDeleteSelectedCollection()}
+                >
+                  <Trash2 size={12} />
+                  <span>{confirmDeleteCollection ? 'Confirm Delete' : 'Delete Collection'}</span>
+                </button>
+                {confirmDeleteCollection && (
+                  <button
+                    type="button"
+                    className="tessera-btn tessera-btn-ghost tessera-btn-compact"
+                    onClick={() => setConfirmDeleteCollection(false)}
+                  >
+                    Keep
+                  </button>
+                )}
+              </div>
+              {editCollectionError && (
+                <div className="tessera-alert tessera-alert-danger" role="alert">
+                  <AlertCircle size={14} aria-hidden="true" />
+                  <span>{editCollectionError}</span>
+                </div>
+              )}
+            </form>
+          )}
 
           {showNewCollectionForm && (
             <form
