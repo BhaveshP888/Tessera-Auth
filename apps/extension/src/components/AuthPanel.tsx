@@ -203,9 +203,9 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
       return;
     }
 
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !trimmedEmail.includes('@')) {
-      setLocalValidation('Please enter a valid email address.');
+    const trimmedIdentifier = email.trim();
+    if (!trimmedIdentifier) {
+      setLocalValidation('Please enter your email or username.');
       return;
     }
     if (password.length < 8) {
@@ -213,7 +213,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
       return;
     }
 
-    const res = await login(trimmedEmail, password, deviceName.trim() || undefined);
+    const res = await login(trimmedIdentifier, password, deviceName.trim() || undefined);
     if (res.success && !res.requires2FA) {
       wipeLocalSecrets();
       onAuthenticated?.();
@@ -599,7 +599,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
           <>
             <div>
               <label htmlFor={emailId} className="tessera-label">
-                Email Address
+                {mode === 'login' ? 'Email or Username' : 'Email Address'}
               </label>
               <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                 <Mail
@@ -613,12 +613,12 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({
                 />
                 <input
                   id={emailId}
-                  type="email"
+                  type={mode === 'login' ? 'text' : 'email'}
                   required
-                  autoComplete="email"
+                  autoComplete={mode === 'login' ? 'username' : 'email'}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@domain.com"
+                  placeholder={mode === 'login' ? 'you@domain.com or username' : 'you@domain.com'}
                   className="tessera-input"
                   style={{ paddingLeft: '30px' }}
                 />

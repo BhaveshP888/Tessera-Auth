@@ -246,6 +246,8 @@ let activeFetchFn: typeof fetch = createTimeoutFetch(
 );
 let tempEmail: string | null = null;
 let tempPassword: string | null = null;
+let tempKdfSalt: string | null = null;
+let tempKdfVersion: 1 | 2 | null = null;
 let suppressAutoLockSideEffect = false;
 let reloadInFlight: Promise<void> | null = null;
 let mutationDepth = 0;
@@ -318,6 +320,8 @@ async function resetEngineForAccountSwitch(serverUrl: string): Promise<void> {
 function wipeTempCredentials(): void {
   tempEmail = null;
   tempPassword = null;
+  tempKdfSalt = null;
+  tempKdfVersion = null;
 }
 
 function resolveTimeoutFetch(fetchFn?: typeof fetch): typeof fetch {
@@ -652,6 +656,8 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
           // Keep credentials strictly in non-persisted closure memory for the active 2FA step only.
           tempEmail = email;
           tempPassword = password;
+          tempKdfSalt = result.kdfSalt ?? null;
+          tempKdfVersion = result.kdfVersion ?? null;
           set({
             isLoading: false,
             requires2FA: true,
@@ -710,7 +716,16 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
           await resetEngineForAccountSwitch(get().serverUrl);
         }
 
-        const result = await engine.verify2FALogin(challengeToken, code, tempEmail, tempPassword);
+        const result = await engine.verify2FALogin(
+          challengeToken,
+          code,
+          tempEmail,
+          tempPassword,
+          undefined,
+          tempKdfSalt && tempKdfVersion
+            ? { kdfSalt: tempKdfSalt, kdfVersion: tempKdfVersion }
+            : undefined,
+        );
         if (!result.success || !result.user) {
           const message = result.error ?? 'Invalid authentication code.';
           set({ isLoading: false, error: message });
