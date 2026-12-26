@@ -13,6 +13,7 @@ import type { VaultConfig } from '@tessera/schemas';
 import { isValidPin, isValidSyncPassphrase } from '@tessera/core';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
+import { useAuthStore } from '../store/useAuthStore.js';
 import { useUIStore } from '../store/useUIStore.js';
 
 export interface VaultSettingsModalProps {
@@ -33,6 +34,9 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
 
   const storeVaultConfig = useLibraryStore((s) => s.vaultConfig);
   const storeIsVaultUnlocked = useLibraryStore((s) => s.isVaultUnlocked);
+  const hasCompletedInitialPull = useLibraryStore((s) => s.hasCompletedInitialPull);
+  const performSync = useLibraryStore((s) => s.performSync);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const storeSetupVault = useLibraryStore((s) => s.setupVault);
   const storeRestoreVaultFromSync = useLibraryStore((s) => s.restoreVaultFromSync);
   const storeEnableSync = useLibraryStore((s) => s.enableVaultSync);
@@ -63,10 +67,20 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
 
   if (!isOpen) return null;
 
+  const isWaitingForInitialCloudSync =
+    isAuthenticated && !vaultConfig.isConfigured && !hasCompletedInitialPull;
+
   const handleSetupSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
     setSuccessMessage(null);
+
+    if (!vaultConfig.isConfigured && activeTab === 'create' && isWaitingForInitialCloudSync) {
+      setErrorMessage(
+        'Still checking your account for an existing cloud vault. Wait for initial sync to complete before creating a new vault.',
+      );
+      return;
+    }
 
     if (!isValidPin(pin)) {
       setErrorMessage('PIN must be exactly 7 numeric digits (0-9).');
@@ -231,6 +245,47 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
           )}
 
           {/* Setup Tabs if not configured */}
+          {!vaultConfig.isConfigured && isWaitingForInitialCloudSync && activeTab === 'create' && (
+            <div
+              role="alert"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'rgba(245, 158, 11, 0.12)',
+                border: '1px solid rgba(245, 158, 11, 0.32)',
+                color: '#fcd34d',
+                fontSize: '12px',
+                lineHeight: 1.45,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <span>
+                Checking your account for an existing cloud vault. Wait for initial sync to finish
+                so you don&apos;t overwrite an existing vault.
+              </span>
+              <button
+                type="button"
+                onClick={() => void performSync(false)}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid rgba(245, 158, 11, 0.45)',
+                  background: 'transparent',
+                  color: '#fcd34d',
+                  fontSize: '11.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Retry Sync
+              </button>
+            </div>
+          )}
+
           {!vaultConfig.isConfigured && (
             <div
               style={{

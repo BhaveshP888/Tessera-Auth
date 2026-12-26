@@ -402,6 +402,7 @@ export class LocalStoreEngine {
   private pendingDeltas: SyncDelta[] = [];
   private deferredVaultDeltas: SyncDelta[] = [];
   private syncCursor = 0;
+  private hasCompletedInitialPull = false;
   private recentPushedIds: string[] = [];
   private recentPushedSet = new Set<string>();
   private isSyncing = false;
@@ -467,13 +468,21 @@ export class LocalStoreEngine {
       this.storage.setItem(`${this.prefix}masterKey`, this.masterKeyBase64);
     }
 
-    // 3. Load persisted entities & initialize MutationLog (with monotonic HLC)
+    // 3. Load persisted entities & initialize MutationLog (with monotonic HLC + persisted tombstone clocks)
     const initialTombstones = this.safeJsonParse<Record<string, string>>('deletedTombstones', {});
+    const initialTombstoneClocks = this.safeJsonParse<
+      Record<string, { physical: number; logical: number; deviceId: string }>
+    >('deletedTombstoneClocks', {});
     const initialHlc = this.safeJsonParse<{ physical: number; logical: number; deviceId: string } | undefined>(
       'lastHlc',
       undefined,
     );
-    this.mutationLog = new MutationLog(initialTombstones, initialHlc, this.deviceId);
+    this.mutationLog = new MutationLog(
+      initialTombstones,
+      initialHlc,
+      this.deviceId,
+      initialTombstoneClocks,
+    );
     this.loadPersistedState();
 
     // 4. Restore Auth State
@@ -589,6 +598,9 @@ export class LocalStoreEngine {
       typeof rawCursor === 'number' && Number.isFinite(rawCursor) && rawCursor >= 0
         ? Math.floor(rawCursor)
         : 0;
+    const rawInitialPull = this.safeJsonParse<boolean>('hasCompletedInitialPull', false);
+    this.hasCompletedInitialPull =
+      Boolean(rawInitialPull) || this.syncCursor > 0 || Boolean(this.vaultConfig.isConfigured);
     const rawRecentIds = this.safeJsonParse<string[]>('recentPushedIds', []);
     if (Array.isArray(rawRecentIds)) {
       this.recentPushedIds = rawRecentIds
@@ -830,7 +842,7 @@ export class LocalStoreEngine {
     this.deferredVaultDeltas = result.deferredVaultDeltas;
     this.persist('collections', this.collections);
     this.persist('tags', this.tags);
-    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistTombstones();
     this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
     this.persist('lastHlc', this.mutationLog.getHlc());
   }
@@ -962,10 +974,12 @@ export class LocalStoreEngine {
     const wipeThreshold = activeConfig.wipeAfterAttempts || 5;
 
     if (newFailed >= wipeThreshold) {
-      this.wipeVault();
+      // Auto-wipe on wrong PIN only clears local vault state on THIS device so a typo
+      // or stolen laptop cannot destroy the encrypted cloud vault on other devices.
+      this.wipeVault({ scope: 'local' });
       return {
         success: false,
-        error: 'Vault permanently wiped due to too many failed attempts.',
+        error: 'Vault cleared on this device after too many failed attempts. Your cloud vault on other devices is untouched.',
         remainingAttempts: 0,
         wiped: true,
       };
@@ -1009,10 +1023,10 @@ export class LocalStoreEngine {
     const wipeThreshold = activeConfig.wipeAfterAttempts || 5;
 
     if (newFailed >= wipeThreshold) {
-      this.wipeVault();
+      this.wipeVault({ scope: 'local' });
       return {
         success: false,
-        error: 'Vault permanently wiped due to too many failed attempts.',
+        error: 'Vault cleared on this device after too many failed attempts. Your cloud vault on other devices is untouched.',
         remainingAttempts: 0,
         wiped: true,
       };
@@ -1258,24 +1272,27 @@ export class LocalStoreEngine {
     this.notify();
   }
 
-  public wipeVault(): void {
+  public wipeVault(options: { scope?: 'local' | 'global' } = {}): void {
+    const scope = options.scope ?? 'global';
     const activeVaultKey = this.vaultSession.isUnlocked()
       ? this.vaultSession.getVaultMasterKey()
       : null;
 
-    // Remove all vault bookmarks from memory & mutation log (and queue tombstones if unlocked)
     const vaultBookmarks = this.bookmarks.filter((b) => b.isVault);
-    for (const b of vaultBookmarks) {
-      if (activeVaultKey) {
-        const { delta } = this.mutationLog.recordBookmarkMutation({
-          bookmark: b,
-          key: activeVaultKey,
-          deviceId: this.deviceId,
-          isDeleted: true,
-        });
-        this.pendingDeltas.push(delta);
-      } else {
-        this.mutationLog.recordTombstone(b.id);
+    if (scope === 'global') {
+      // Remove all vault bookmarks from memory & mutation log (and queue tombstones if unlocked)
+      for (const b of vaultBookmarks) {
+        if (activeVaultKey) {
+          const { delta } = this.mutationLog.recordBookmarkMutation({
+            bookmark: b,
+            key: activeVaultKey,
+            deviceId: this.deviceId,
+            isDeleted: true,
+          });
+          this.pendingDeltas.push(delta);
+        } else {
+          this.mutationLog.recordTombstone(b.id);
+        }
       }
     }
 
@@ -1284,15 +1301,19 @@ export class LocalStoreEngine {
     this.bookmarks = this.bookmarks.filter((b) => !b.isVault);
     this.deferredVaultDeltas = [];
     this.persistBookmarks();
-    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistTombstones();
     this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
 
-    // Reset vault config to unconfigured and broadcast wipe to other sessions
+    // Reset local vault config; only broadcast wipe delta when scope === 'global'.
     this.vaultConfig = {
       ...DEFAULT_VAULT_CONFIG,
       isConfigured: false,
     };
-    this.queueVaultConfigSync();
+    if (scope === 'global') {
+      this.queueVaultConfigSync();
+    } else {
+      this.persist('vaultConfig', this.vaultConfig);
+    }
     this.notify();
   }
 
@@ -1365,8 +1386,17 @@ export class LocalStoreEngine {
     return this.pendingDeltas.length;
   }
 
+  private persistTombstones(): void {
+    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persist('deletedTombstoneClocks', this.mutationLog.getTombstoneClocks());
+  }
+
   public getSyncCursor(): number {
     return this.syncCursor;
+  }
+
+  public getHasCompletedInitialPull(): boolean {
+    return this.hasCompletedInitialPull;
   }
 
   public getIsSyncing(): boolean {
@@ -2492,7 +2522,7 @@ export class LocalStoreEngine {
 
     this.persistBookmarks([bookmarkWithEnvelope.id]);
     this.persist('pendingDeltas', this.pendingDeltas);
-    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistTombstones();
     if (isVaultItem && this.vaultSession.isUnlocked()) {
       this.armAutoLockTimer();
     }
@@ -2883,7 +2913,7 @@ export class LocalStoreEngine {
 
     this.persistBookmarks();
     this.persist('pendingDeltas', this.pendingDeltas);
-    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistTombstones();
     if (b.isVault && this.vaultSession.isUnlocked()) {
       this.armAutoLockTimer();
     }
@@ -2935,7 +2965,7 @@ export class LocalStoreEngine {
 
     this.persistBookmarks([bookmarkWithEnvelope.id]);
     this.persist('pendingDeltas', this.pendingDeltas);
-    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistTombstones();
     if (restored.isVault && this.vaultSession.isUnlocked()) {
       this.armAutoLockTimer();
     }
@@ -2959,7 +2989,7 @@ export class LocalStoreEngine {
     this.bookmarks = this.bookmarks.filter((item) => item.id !== id);
 
     this.persistBookmarks();
-    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistTombstones();
     this.notify();
     this.triggerGistAutoBackup();
 
@@ -2976,7 +3006,7 @@ export class LocalStoreEngine {
     this.bookmarks = this.bookmarks.filter((b) => !b.deletedAt);
 
     this.persistBookmarks();
-    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistTombstones();
     this.notify();
     this.triggerGistAutoBackup();
 
@@ -3098,7 +3128,7 @@ export class LocalStoreEngine {
       this.persistBookmarks(changedBookmarkIds);
     }
     this.persist('tags', this.tags);
-    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistTombstones();
     this.persist('pendingDeltas', this.pendingDeltas);
     this.notify();
     return true;
@@ -3281,7 +3311,7 @@ export class LocalStoreEngine {
     this.persist('collections', this.collections);
     this.persist('bookmarks', this.bookmarks);
     this.persist('pendingDeltas', this.pendingDeltas);
-    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistTombstones();
     this.notify();
     this.triggerGistAutoBackup();
 
@@ -3345,10 +3375,12 @@ export class LocalStoreEngine {
 
   private clearSyncTrackingState(): void {
     this.syncCursor = 0;
+    this.hasCompletedInitialPull = false;
     this.recentPushedIds = [];
     this.recentPushedSet.clear();
     this.deferredVaultDeltas = [];
     this.persist('syncCursor', 0);
+    this.persist('hasCompletedInitialPull', false);
     this.persist('recentPushedIds', []);
     this.persist('deferredVaultDeltas', []);
   }
@@ -3623,7 +3655,7 @@ export class LocalStoreEngine {
             this.persistBookmarks();
             this.persist('collections', this.collections);
             this.persist('tags', this.tags);
-            this.persist('deletedTombstones', this.mutationLog.getTombstones());
+            this.persistTombstones();
             this.persist('lastHlc', this.mutationLog.getHlc());
           }
 
@@ -3632,6 +3664,10 @@ export class LocalStoreEngine {
           }
 
           if (!pullRes.hasMore || pullRes.deltas.length === 0) {
+            if (!this.hasCompletedInitialPull) {
+              this.hasCompletedInitialPull = true;
+              this.persist('hasCompletedInitialPull', true);
+            }
             break;
           }
         }
@@ -3746,7 +3782,7 @@ export class LocalStoreEngine {
     this.persistBookmarks();
     this.persist('collections', this.collections);
     this.persist('tags', this.tags);
-    this.persist('deletedTombstones', this.mutationLog.getTombstones());
+    this.persistTombstones();
     this.persistSyncCursor(snapshotSeq);
     this.notify();
     return { success: true };
@@ -4048,7 +4084,7 @@ export class LocalStoreEngine {
       this.persistBookmarks();
       this.persist('collections', this.collections);
       this.persist('tags', this.tags);
-      this.persist('deletedTombstones', this.mutationLog.getTombstones());
+      this.persistTombstones();
       this.persist('pendingDeltas', this.pendingDeltas);
 
       this.notify();

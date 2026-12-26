@@ -94,18 +94,21 @@ export class SyncEventStream {
     this.options.onConnectionChange?.(value);
   }
 
-  private scheduleReconnect(): void {
+  private scheduleReconnect(overrideDelayMs?: number): void {
     if (!this.running) return;
     const expDelay = Math.min(
       MAX_RECONNECT_DELAY_MS,
       MIN_RECONNECT_DELAY_MS * Math.pow(2, this.backoffAttempt),
     );
     this.backoffAttempt = Math.min(this.backoffAttempt + 1, 6);
-    const jitteredDelay = Math.floor(expDelay * (0.5 + Math.random() * 0.5));
+    const delay =
+      overrideDelayMs !== undefined && Number.isFinite(overrideDelayMs) && overrideDelayMs > 0
+        ? Math.min(60_000, Math.max(MIN_RECONNECT_DELAY_MS, Math.floor(overrideDelayMs)))
+        : Math.floor(expDelay * (0.5 + Math.random() * 0.5));
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       void this.connectLoop();
-    }, jitteredDelay);
+    }, delay);
   }
 
   private async connectLoop(): Promise<void> {
@@ -138,12 +141,21 @@ export class SyncEventStream {
 
       if (!response.ok || !response.body) {
         this.setConnected(false);
-        // Stop retrying on permanent auth rejections; caller can refresh/restart after login.
-        if (response.status === 401 || response.status === 403 || response.status === 429) {
+        // Stop retrying only on permanent auth rejections; caller can refresh/restart after login.
+        if (response.status === 401 || response.status === 403) {
           this.running = false;
           if (response.status === 401) {
             this.options.onAuthExpired?.();
           }
+          return;
+        }
+        if (response.status === 429) {
+          const rawRetryAfter = response.headers?.get?.('Retry-After');
+          const parsedSeconds = rawRetryAfter ? Number.parseFloat(rawRetryAfter) : Number.NaN;
+          const retryMs = Number.isFinite(parsedSeconds) && parsedSeconds > 0
+            ? parsedSeconds * 1000
+            : undefined;
+          this.scheduleReconnect(retryMs);
           return;
         }
         this.scheduleReconnect();

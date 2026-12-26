@@ -70,8 +70,19 @@ export class MutationLog {
     initialTombstones: Record<string, string> = {},
     initialHlc?: HlcTimestamp,
     deviceId = 'local',
+    initialTombstoneClocks: Record<string, HlcTimestamp> = {},
   ) {
     this.tombstones = { ...initialTombstones };
+    for (const [id, clock] of Object.entries(initialTombstoneClocks)) {
+      if (
+        clock &&
+        typeof clock.physical === 'number' &&
+        typeof clock.logical === 'number' &&
+        typeof clock.deviceId === 'string'
+      ) {
+        this.tombstoneClocks.set(id, { ...clock });
+      }
+    }
     this.hlc = initialHlc ? { ...initialHlc } : createHlc(deviceId);
   }
 
@@ -97,8 +108,23 @@ export class MutationLog {
     return { ...this.tombstones };
   }
 
+  public getTombstoneClocks(): Record<string, HlcTimestamp> {
+    const record: Record<string, HlcTimestamp> = {};
+    for (const [id, clock] of this.tombstoneClocks.entries()) {
+      record[id] = { ...clock };
+    }
+    return record;
+  }
+
   public setTombstones(tombstones: Record<string, string>): void {
     this.tombstones = { ...tombstones };
+  }
+
+  public setTombstoneClocks(clocks: Record<string, HlcTimestamp>): void {
+    this.tombstoneClocks.clear();
+    for (const [id, clock] of Object.entries(clocks)) {
+      if (clock) this.tombstoneClocks.set(id, { ...clock });
+    }
   }
 
   public recordTombstone(
@@ -636,7 +662,17 @@ export class MutationLog {
               delta.entityType === 'tombstone' || Boolean((incomingCol as any).deletedAt);
 
             if (isDeleted) {
-              this.recordTombstone(delta.entityId, delta.createdAt);
+              const delHlc =
+                incomingCol.hlc ??
+                hlcFromLegacyTimestamp(
+                  (incomingCol as { deletedAt?: string }).deletedAt ||
+                    incomingCol.updatedAt ||
+                    delta.createdAt,
+                  delta.deviceId,
+                  delta.lamportTs,
+                );
+              this.hlc = receiveHlc(this.hlc, delHlc);
+              this.recordTombstone(delta.entityId, delta.createdAt, delHlc);
               const incomingParentId = incomingCol.parentId || null;
               collections = collections.filter(
                 (c) =>
@@ -647,6 +683,16 @@ export class MutationLog {
                   ),
               );
             } else {
+              const incomingHlc =
+                incomingCol.hlc ??
+                hlcFromLegacyTimestamp(incomingCol.updatedAt || delta.createdAt, delta.deviceId, delta.lamportTs);
+              // Prevent delayed older collection deltas from resurrecting a deleted collection.
+              if (this.isDeleted(delta.entityId, incomingCol.updatedAt || delta.createdAt, incomingHlc)) {
+                continue;
+              }
+              if (this.tombstones[delta.entityId]) {
+                this.clearTombstone(delta.entityId);
+              }
               pulledCount++;
               const incomingParentId = incomingCol.parentId || null;
               const existingIdx = collections.findIndex(
@@ -655,9 +701,6 @@ export class MutationLog {
                   (c.name.toLowerCase() === incomingCol.name.toLowerCase() &&
                     (c.parentId || null) === incomingParentId),
               );
-              const incomingHlc =
-                incomingCol.hlc ??
-                hlcFromLegacyTimestamp(incomingCol.updatedAt || delta.createdAt, delta.deviceId, delta.lamportTs);
               this.hlc = receiveHlc(this.hlc, incomingHlc);
               if (existingIdx >= 0) {
                 const existing = collections[existingIdx]!;

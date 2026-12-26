@@ -39,6 +39,8 @@ export const App: React.FC = () => {
   const setSortBy = useLibraryStore((s) => s.setSortBy);
   const emptyTrash = useLibraryStore((s) => s.emptyTrash);
   const trashToast = useLibraryStore((s) => s.trashToast);
+  const storageWriteError = useLibraryStore((s) => s.storageWriteError);
+  const dismissStorageWriteError = useLibraryStore((s) => s.dismissStorageWriteError);
   const dismissTrashToast = useLibraryStore((s) => s.dismissTrashToast);
   const undoDelete = useLibraryStore((s) => s.undoDelete);
   const searchQuery = useLibraryStore((s) => s.searchQuery);
@@ -104,6 +106,38 @@ export const App: React.FC = () => {
         <Sidebar />
 
         <main style={{ flex: 1, overflowY: 'auto', scrollbarGutter: 'stable', maxHeight: 'calc(100vh - 57px)', width: '100%', minWidth: 0 }}>
+          {storageWriteError && (
+            <div
+              role="alert"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                margin: '12px 24px 0',
+                padding: '10px 14px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'rgba(239, 68, 68, 0.14)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: '#fca5a5',
+                fontSize: '12px',
+                lineHeight: 1.4,
+              }}
+            >
+              <span>
+                <strong>Local save failed:</strong> {storageWriteError} Changes may be lost on
+                reload — export a backup from Settings before closing this tab.
+              </span>
+              <button
+                type="button"
+                onClick={dismissStorageWriteError}
+                aria-label="Dismiss storage warning"
+                style={{ color: 'inherit', padding: '2px', flexShrink: 0, cursor: 'pointer' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
           {/* Vault locked hero state */}
           {isViewingVault && !isVaultUnlocked ? (
             <div

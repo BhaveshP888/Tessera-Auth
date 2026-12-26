@@ -7,6 +7,33 @@ import {
 export const STORAGE_PREFIX = 'tessera_v1_';
 
 let preparedAdapter: IStorageAdapter | null = null;
+let storageWriteErrorListener: ((message: string) => void) | null = null;
+let lastStorageWriteError: string | null = null;
+
+export function getLastStorageWriteError(): string | null {
+  return lastStorageWriteError;
+}
+
+export function onStorageWriteError(listener: (message: string) => void): () => void {
+  storageWriteErrorListener = listener;
+  if (lastStorageWriteError) {
+    listener(lastStorageWriteError);
+  }
+  return () => {
+    if (storageWriteErrorListener === listener) {
+      storageWriteErrorListener = null;
+    }
+  };
+}
+
+function reportStorageWriteError(err: unknown): void {
+  const message =
+    err instanceof Error && err.message
+      ? err.message
+      : 'Local browser storage write failed (quota full or restricted).';
+  lastStorageWriteError = message;
+  storageWriteErrorListener?.(message);
+}
 
 /**
  * Prepares large-scale browser storage before the Zustand stores (and their
@@ -24,6 +51,7 @@ export async function prepareWebStorage(): Promise<void> {
     const adapter = await openIndexedDbStorageAdapter({
       prefix: STORAGE_PREFIX,
       legacyStorage: typeof localStorage !== 'undefined' ? localStorage : null,
+      onWriteError: reportStorageWriteError,
     });
     if (adapter) {
       preparedAdapter = adapter;

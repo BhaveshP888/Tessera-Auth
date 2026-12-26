@@ -20,7 +20,12 @@ import {
   type FullBackupPayload,
   type VaultUnlockResult,
 } from '@tessera/core';
-import { STORAGE_PREFIX, createWebEngine } from './engine-runtime.js';
+import {
+  STORAGE_PREFIX,
+  createWebEngine,
+  getLastStorageWriteError,
+  onStorageWriteError,
+} from './engine-runtime.js';
 import { DEMO_BOOKMARK_PREFIX, createDemoLibraryPayload } from './demo-data.js';
 
 const DEMO_DISMISSED_KEY = `${STORAGE_PREFIX}demoDismissed`;
@@ -218,6 +223,8 @@ export interface LibraryState {
   pendingDeltasCount: number;
   masterKeyBase64: string;
   isSyncing: boolean;
+  hasCompletedInitialPull: boolean;
+  storageWriteError: string | null;
   syncServerUrl: string;
   deviceId: string;
 
@@ -250,6 +257,7 @@ export interface LibraryState {
   setSortBy: (sort: SortOption) => void;
   setActiveSection: (section: 'library' | 'vault') => void;
   setSyncServerUrl: (url: string) => void;
+  dismissStorageWriteError: () => void;
 
   addBookmark: (input: CreateBookmarkInput) => Bookmark;
   updateBookmark: (id: string, input: UpdateBookmarkInput) => Bookmark | null;
@@ -335,6 +343,8 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   pendingDeltasCount: engine.getPendingDeltasCount(),
   masterKeyBase64: engine.getMasterKeyBase64(),
   isSyncing: engine.getIsSyncing(),
+  hasCompletedInitialPull: engine.getHasCompletedInitialPull(),
+  storageWriteError: getLastStorageWriteError(),
   syncServerUrl: getInitialServerUrl(),
   deviceId: engine.getDeviceId(),
 
@@ -388,6 +398,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     set({ syncServerUrl: url });
     engine.setSyncServerUrl(url);
   },
+  dismissStorageWriteError: () => set({ storageWriteError: null }),
 
   logAudit: (type, status, details = {}, errorMessage) => {
     const entry: AuditEvent = {
@@ -804,12 +815,19 @@ engine.subscribe(() => {
     pendingDeltasCount: engine.getPendingDeltasCount(),
     masterKeyBase64: engine.getMasterKeyBase64(),
     isSyncing: engine.getIsSyncing(),
+    hasCompletedInitialPull: engine.getHasCompletedInitialPull(),
     isVaultUnlocked: isUnlocked,
     vaultConfig: engine.getVaultConfig(),
     gistConfig: engine.getGistConfig(),
     ...(!isUnlocked && state.activeSection === 'vault' ? { activeSection: 'library' as const } : {}),
   }));
 });
+
+if (typeof window !== 'undefined') {
+  onStorageWriteError((message) => {
+    useLibraryStore.setState({ storageWriteError: message });
+  });
+}
 
 // Seed curated demo bookmarks for first-time signed-out visitors.
 if (typeof window !== 'undefined') {

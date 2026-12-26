@@ -5,6 +5,8 @@ export interface IndexedDbStorageAdapterOptions {
   dbName?: string;
   storeName?: string;
   idbFactory?: IDBFactory | null;
+  /** Optional callback invoked if an asynchronous IndexedDB write fails (quota, disk full, eviction). */
+  onWriteError?: (error: unknown) => void;
   /** Optional localStorage-like legacy source migrated into IndexedDB on first boot. */
   legacyStorage?: {
     length: number;
@@ -44,12 +46,20 @@ export class IndexedDbStorageAdapter implements IStorageAdapter {
   private readonly cache = new Map<string, string>();
   private writeChain: Promise<void> = Promise.resolve();
   private closed = false;
+  private onWriteError?: (error: unknown) => void;
 
   constructor(
     private readonly db: IDBDatabase,
     private readonly storeName: string,
     private readonly prefix: string,
-  ) {}
+    onWriteError?: (error: unknown) => void,
+  ) {
+    this.onWriteError = onWriteError;
+  }
+
+  public setWriteErrorListener(listener: ((error: unknown) => void) | undefined): void {
+    this.onWriteError = listener;
+  }
 
   static async open(
     options: IndexedDbStorageAdapterOptions = {},
@@ -84,7 +94,7 @@ export class IndexedDbStorageAdapter implements IStorageAdapter {
       return null;
     }
 
-    const adapter = new IndexedDbStorageAdapter(db, storeName, prefix);
+    const adapter = new IndexedDbStorageAdapter(db, storeName, prefix, options.onWriteError);
     try {
       await adapter.hydrate();
       await adapter.migrateLegacy(options.legacyStorage ?? null);
@@ -152,8 +162,13 @@ export class IndexedDbStorageAdapter implements IStorageAdapter {
   }
 
   private enqueue(task: () => Promise<void>): void {
-    this.writeChain = this.writeChain.then(task).catch((err) => {
+    this.writeChain = this.writeChain.then(task).catch((err: unknown) => {
       console.warn('[IndexedDbStorageAdapter] write failed:', err);
+      try {
+        this.onWriteError?.(err);
+      } catch {
+        // Isolate listener errors from the storage write chain.
+      }
     });
   }
 
