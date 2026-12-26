@@ -7,7 +7,7 @@ import {
   deriveRecordKey,
   sealRecord,
 } from '../src/index.js';
-import type { Bookmark, SyncDelta } from '@tessera/schemas';
+import type { Bookmark, Collection, SyncDelta } from '@tessera/schemas';
 
 function createRelayPair() {
   const relayLog: Array<{ seq: number; delta: SyncDelta }> = [];
@@ -334,5 +334,241 @@ describe('Next reliability fixes (vault cache key, remote Trash, lock skip)', ()
     releasePull();
     const firstResult = await first;
     expect(firstResult.success).toBe(true);
+  });
+
+  it('resets syncCursor and hasCompletedInitialPull on local vault wipe so the cloud vault is re-pulled', async () => {
+    const { makeTransport } = createRelayPair();
+    const devA = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      deviceId: 'dev-A',
+      syncTransport: makeTransport(),
+    });
+    devA.setupVault('1234567', 5, 5);
+    devA.enableVaultSync('strong-sync-passphrase-1', '1234567');
+    await devA.sync();
+    expect(devA.getHasCompletedInitialPull()).toBe(true);
+    expect(devA.getSyncCursor()).toBeGreaterThan(0);
+
+    // Local wipe must NOT overwrite the cloud vault and must force re-pull.
+    const pendingBefore = devA.getPendingDeltasCount();
+    devA.wipeVault({ scope: 'local' });
+    expect(devA.getVaultConfig().isConfigured).toBe(false);
+    expect(devA.getHasCompletedInitialPull()).toBe(false);
+    expect(devA.getSyncCursor()).toBe(0);
+    expect(devA.getPendingDeltasCount()).toBe(pendingBefore);
+
+    // Next sync re-pulls the untouched cloud vault config cleanly.
+    const res = await devA.sync();
+    expect(res.success).toBe(true);
+    expect(devA.getVaultConfig().isConfigured).toBe(true);
+    expect(devA.getHasCompletedInitialPull()).toBe(true);
+  });
+
+  it('preserves newer local fieldClocks during remote tombstone merge and skips pulledCount for stale tombstones', () => {
+    const masterKey = new Uint8Array(32).fill(11);
+    const createdAt = '2026-12-26T10:00:00.000Z';
+    const noteUpdatedAt = '2026-12-26T10:03:00.000Z';
+    const deletedAt = '2026-12-26T10:04:00.000Z';
+
+    const localNoteClock = { physical: Date.parse(noteUpdatedAt), logical: 2, deviceId: 'dev-a' };
+    const staleNoteClock = { physical: Date.parse(createdAt), logical: 0, deviceId: 'dev-b' };
+    const deleteClock = { physical: Date.parse(deletedAt), logical: 1, deviceId: 'dev-b' };
+
+    const localBookmark: Bookmark = {
+      id: 'bm-clock-keep',
+      url: 'https://clocks.example',
+      title: 'Clock Keep',
+      description: '',
+      notes: 'Newer local note',
+      faviconUrl: '',
+      previewImageUrl: '',
+      tags: [],
+      collectionId: null,
+      isVault: false,
+      isArchived: false,
+      isFavorite: false,
+      isPinned: false,
+      createdAt,
+      updatedAt: noteUpdatedAt,
+      deletedAt: null,
+      versionClock: { 'dev-a': 2 },
+      fieldClocks: {
+        notes: localNoteClock,
+        deletedAt: { physical: Date.parse(createdAt), logical: 0, deviceId: 'dev-a' },
+      },
+    };
+
+    const incomingTombstoneBookmark: Bookmark = {
+      ...localBookmark,
+      notes: 'Old remote note',
+      updatedAt: deletedAt,
+      deletedAt,
+      fieldClocks: {
+        notes: staleNoteClock,
+        deletedAt: deleteClock,
+      },
+    };
+
+    const sealed = sealRecord(deriveRecordKey(masterKey, localBookmark.id), incomingTombstoneBookmark);
+    const delta: SyncDelta = {
+      id: 'd-tomb-merge',
+      entityType: 'tombstone',
+      entityId: localBookmark.id,
+      deviceId: 'dev-b',
+      lamportTs: 3,
+      vectorClock: { 'dev-b': 3 },
+      ciphertext: sealed.ciphertext,
+      nonce: sealed.nonce,
+      createdAt: deletedAt,
+    };
+
+    const log = new MutationLog({}, undefined, 'dev-a');
+    const reconciled = log.reconcileRemoteDeltas({
+      deltas: [delta],
+      localBookmarks: [localBookmark],
+      localCollections: [],
+      localTags: [],
+      masterKey,
+      vaultMasterKey: null,
+      deviceId: 'dev-a',
+    });
+
+    expect(reconciled.pulledCount).toBe(1);
+    const merged = reconciled.updatedBookmarks[0]!;
+    expect(merged.deletedAt).toBe(deletedAt);
+    expect(merged.notes).toBe('Newer local note');
+    expect(merged.fieldClocks?.['notes']).toEqual(localNoteClock);
+    expect(merged.fieldClocks?.['deletedAt']).toEqual(deleteClock);
+
+    // Replaying an older tombstone must NOT increment pulledCount.
+    const olderTombstone: Bookmark = {
+      ...incomingTombstoneBookmark,
+      deletedAt: createdAt,
+      fieldClocks: {
+        deletedAt: { physical: Date.parse(createdAt), logical: 0, deviceId: 'dev-b' },
+      },
+    };
+    const sealedOlder = sealRecord(deriveRecordKey(masterKey, localBookmark.id), olderTombstone);
+    const staleDelta: SyncDelta = {
+      ...delta,
+      id: 'd-tomb-stale',
+      ciphertext: sealedOlder.ciphertext,
+      nonce: sealedOlder.nonce,
+      createdAt,
+    };
+    const afterStale = log.reconcileRemoteDeltas({
+      deltas: [staleDelta],
+      localBookmarks: [merged],
+      localCollections: [],
+      localTags: [],
+      masterKey,
+      vaultMasterKey: null,
+      deviceId: 'dev-a',
+    });
+    expect(afterStale.pulledCount).toBe(0);
+    expect(afterStale.updatedBookmarks[0]?.deletedAt).toBe(deletedAt);
+  });
+
+  it('ignores stale collection tombstone deltas when a newer local collection exists', () => {
+    const masterKey = new Uint8Array(32).fill(13);
+    const newerAt = '2026-12-26T12:00:00.000Z';
+    const olderDeleteAt = '2026-12-26T11:00:00.000Z';
+
+    const localCol: Collection = {
+      id: 'c-keep',
+      name: 'Research',
+      color: '#60a5fa',
+      description: '',
+      parentId: null,
+      sortOrder: 0,
+      updatedAt: newerAt,
+      hlc: { physical: Date.parse(newerAt), logical: 1, deviceId: 'dev-a' },
+    };
+    const staleDeletedCol: Collection = {
+      ...localCol,
+      updatedAt: olderDeleteAt,
+      hlc: { physical: Date.parse(olderDeleteAt), logical: 0, deviceId: 'dev-b' },
+    };
+    const sealed = sealRecord(deriveRecordKey(masterKey, localCol.id), staleDeletedCol);
+    const colDeleteDelta: SyncDelta = {
+      id: 'd-col-stale-del',
+      entityType: 'tombstone',
+      entityId: localCol.id,
+      deviceId: 'dev-b',
+      lamportTs: 1,
+      vectorClock: { 'dev-b': 1 },
+      ciphertext: sealed.ciphertext,
+      nonce: sealed.nonce,
+      createdAt: olderDeleteAt,
+    };
+
+    const log = new MutationLog({}, undefined, 'dev-a');
+    const res = log.reconcileRemoteDeltas({
+      deltas: [colDeleteDelta],
+      localBookmarks: [],
+      localCollections: [localCol],
+      localTags: [],
+      masterKey,
+      vaultMasterKey: null,
+      deviceId: 'dev-a',
+    });
+
+    expect(res.pulledCount).toBe(0);
+    expect(res.updatedCollections.map((c) => c.id)).toEqual(['c-keep']);
+  });
+
+  it('persists collection unlinking through persistBookmarks without leaking unlocked vault plaintext', () => {
+    const storage = new MemoryStorageAdapter();
+    const engine = new LocalStoreEngine({
+      storage,
+      prefix: 'tessera_',
+      perRecordBookmarks: true,
+    });
+    engine.setupVault('1234567', 5, 5);
+
+    const col = engine.addCollection('Temp Folder', '#60a5fa');
+    const normal = engine.addBookmark({
+      url: 'https://normal.example',
+      title: 'Normal Item',
+      collectionId: col.id,
+    });
+    const secret = engine.addBookmark({
+      url: 'https://ultra-secret.example/token',
+      title: 'TOP SECRET VAULT TITLE',
+      notes: 'SUPER PRIVATE NOTE',
+      collectionId: col.id,
+      isVault: true,
+    });
+
+    expect(engine.deleteCollection(col.id)).toBe(true);
+
+    // Must never write legacy monolithic bookmarks array containing plaintext vault items.
+    expect(storage.getItem('tessera_bookmarks')).toBeNull();
+
+    // Per-record normal bookmark must have collectionId cleared.
+    const storedNormal = JSON.parse(storage.getItem(`tessera_bm_${normal.id}`)!) as Bookmark;
+    expect(storedNormal.collectionId).toBeNull();
+
+    // Per-record vault bookmark must remain sealed with NO plaintext fields.
+    const rawSecret = storage.getItem(`tessera_bm_${secret.id}`)!;
+    expect(rawSecret).not.toContain('TOP SECRET VAULT TITLE');
+    expect(rawSecret).not.toContain('SUPER PRIVATE NOTE');
+    expect(rawSecret).not.toContain('ultra-secret.example');
+    const storedSecret = JSON.parse(rawSecret) as { ciphertext?: string; collectionId: string | null };
+    expect(storedSecret.ciphertext).toBeTruthy();
+    expect(storedSecret.collectionId).toBeNull();
+
+    // Reloading from storage confirms unlinked collectionId persists.
+    const reloaded = new LocalStoreEngine({
+      storage,
+      prefix: 'tessera_',
+      perRecordBookmarks: true,
+    });
+    expect(reloaded.getBookmarks().find((b) => b.id === normal.id)?.collectionId).toBeNull();
+    expect(reloaded.unlockVault('1234567').success).toBe(true);
+    expect(reloaded.getBookmarks().find((b) => b.id === secret.id)?.collectionId).toBeNull();
+    expect(reloaded.getBookmarks().find((b) => b.id === secret.id)?.title).toBe(
+      'TOP SECRET VAULT TITLE',
+    );
   });
 });

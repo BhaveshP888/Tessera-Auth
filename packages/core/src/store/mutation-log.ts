@@ -537,7 +537,9 @@ export class MutationLog {
     };
 
     for (const delta of deltas) {
-      if (delta.deviceId === deviceId) continue;
+      const allowSelfVaultRestore =
+        delta.entityType === 'vault_config' && !vaultConfigUpdatedAt && !vaultConfigHlc;
+      if (delta.deviceId === deviceId && !allowSelfVaultRestore) continue;
 
       // 0. Handle Private Vault configuration deltas (HLC LWW)
       if (delta.entityType === 'vault_config') {
@@ -662,17 +664,37 @@ export class MutationLog {
               delta.entityType === 'tombstone' || Boolean((incomingCol as any).deletedAt);
 
             if (isDeleted) {
+              const delTime =
+                (incomingCol as { deletedAt?: string }).deletedAt ||
+                incomingCol.updatedAt ||
+                delta.createdAt;
               const delHlc =
                 incomingCol.hlc ??
-                hlcFromLegacyTimestamp(
-                  (incomingCol as { deletedAt?: string }).deletedAt ||
-                    incomingCol.updatedAt ||
-                    delta.createdAt,
-                  delta.deviceId,
-                  delta.lamportTs,
-                );
+                hlcFromLegacyTimestamp(delTime, delta.deviceId, delta.lamportTs);
               this.hlc = receiveHlc(this.hlc, delHlc);
-              this.recordTombstone(delta.entityId, delta.createdAt, delHlc);
+
+              const existingCol = collections.find((c) => c.id === delta.entityId);
+              const existingColHlc = existingCol
+                ? existingCol.hlc ??
+                  hlcFromLegacyTimestamp(existingCol.updatedAt, deviceId, 0)
+                : undefined;
+              const existingTombstoneClock = this.tombstoneClocks.get(delta.entityId);
+              const existingTombstoneAt = this.tombstones[delta.entityId];
+              const isStaleColDelete =
+                (existingColHlc !== undefined && compareHlc(delHlc, existingColHlc) < 0) ||
+                (existingTombstoneClock !== undefined
+                  ? compareHlc(delHlc, existingTombstoneClock) < 0
+                  : Boolean(
+                      existingTombstoneAt &&
+                        new Date(delTime).getTime() <
+                          new Date(existingTombstoneAt).getTime(),
+                    ));
+
+              if (isStaleColDelete) {
+                continue;
+              }
+
+              this.recordTombstone(delta.entityId, delTime, delHlc);
               const incomingParentId = incomingCol.parentId || null;
               collections = collections.filter(
                 (c) =>
@@ -682,6 +704,7 @@ export class MutationLog {
                     (c.parentId || null) === incomingParentId
                   ),
               );
+              pulledCount++;
             } else {
               const incomingHlc =
                 incomingCol.hlc ??
@@ -892,31 +915,34 @@ export class MutationLog {
 
             if (shouldApplyDelete && !isStaleDelete) {
               this.recordTombstone(delta.entityId, delTime, delHlc);
-              bookmarks[existingIndex] = hasBookmarkPayload
-                ? {
-                    ...reconcileBookmark(
-                      local,
-                      { ...incoming, deletedAt: delTime },
-                      deviceId,
-                      delta.deviceId,
-                      delta.lamportTs,
-                    ),
-                    deletedAt: delTime,
-                    fieldClocks: {
-                      ...(local.fieldClocks ?? {}),
-                      ...(incoming.fieldClocks ?? {}),
-                      deletedAt: delHlc,
-                    },
-                  }
-                : {
-                    ...local,
-                    deletedAt: delTime,
-                    updatedAt: delTime,
-                    fieldClocks: {
-                      ...(local.fieldClocks ?? {}),
-                      deletedAt: delHlc,
-                    },
-                  };
+              if (hasBookmarkPayload) {
+                const reconciled = reconcileBookmark(
+                  local,
+                  { ...incoming, deletedAt: delTime },
+                  deviceId,
+                  delta.deviceId,
+                  delta.lamportTs,
+                );
+                bookmarks[existingIndex] = {
+                  ...reconciled,
+                  deletedAt: delTime,
+                  fieldClocks: {
+                    ...(reconciled.fieldClocks ?? {}),
+                    deletedAt: delHlc,
+                  },
+                };
+              } else {
+                bookmarks[existingIndex] = {
+                  ...local,
+                  deletedAt: delTime,
+                  updatedAt: delTime,
+                  fieldClocks: {
+                    ...(local.fieldClocks ?? {}),
+                    deletedAt: delHlc,
+                  },
+                };
+              }
+              pulledCount++;
             }
           } else if (!isStaleDelete) {
             this.recordTombstone(delta.entityId, delTime, delHlc);
@@ -933,8 +959,8 @@ export class MutationLog {
                 ...bookmarks,
               ];
             }
+            pulledCount++;
           }
-          pulledCount++;
         } else {
           const restoreHlc =
             incoming.deletedAt === null ? incoming.fieldClocks?.['deletedAt'] : undefined;

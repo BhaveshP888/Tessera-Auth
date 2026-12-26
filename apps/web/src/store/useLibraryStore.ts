@@ -942,6 +942,9 @@ if (typeof window !== 'undefined') {
         lastStreamToken = null;
         syncStream.stop();
       }
+      if (useLibraryStore.getState().syncError !== null) {
+        useLibraryStore.setState({ syncError: null });
+      }
       return;
     }
     if (token !== lastStreamToken) {

@@ -1321,6 +1321,9 @@ export class LocalStoreEngine {
       this.queueVaultConfigSync();
     } else {
       this.persist('vaultConfig', this.vaultConfig);
+      // Reset sync tracking (cursor, recentPushedIds, initial-pull flag) so the SAME
+      // device also re-pulls its untouched cloud vault config instead of filtering it out.
+      this.clearSyncTrackingState();
     }
     this.notify();
   }
@@ -3301,8 +3304,10 @@ export class LocalStoreEngine {
       this.pendingDeltas.push(childDelta);
     }
 
+    const affectedBookmarkIds: string[] = [];
     this.bookmarks = this.bookmarks.map((b) => {
       if (b.collectionId === id) {
+        affectedBookmarkIds.push(b.id);
         return { ...b, collectionId: null };
       }
       return b;
@@ -3317,7 +3322,9 @@ export class LocalStoreEngine {
 
     this.pendingDeltas.push(delta);
     this.persist('collections', this.collections);
-    this.persist('bookmarks', this.bookmarks);
+    if (affectedBookmarkIds.length > 0) {
+      this.persistBookmarks(affectedBookmarkIds);
+    }
     this.persist('pendingDeltas', this.pendingDeltas);
     this.persistTombstones();
     this.notify();
