@@ -218,13 +218,9 @@ export const App: React.FC = () => {
                             ? collections.find((c) => c.id === selectedCollectionId)?.name || 'Collection'
                             : viewFilter === 'trash'
                               ? 'Trash'
-                              : viewFilter === 'favorites'
-                                ? 'Favorites'
-                                : viewFilter === 'pinned'
-                                  ? 'Pinned'
-                                  : viewFilter === 'archived'
-                                    ? 'Archive'
-                                    : 'All Bookmarks'}
+                              : viewFilter === 'archived'
+                                ? 'Archive'
+                                : 'All Bookmarks'}
                     </h2>
                     {isViewingVault && (
                       <span

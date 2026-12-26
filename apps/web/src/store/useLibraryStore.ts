@@ -25,8 +25,28 @@ import { DEMO_BOOKMARK_PREFIX, createDemoLibraryPayload } from './demo-data.js';
 
 const DEMO_DISMISSED_KEY = `${STORAGE_PREFIX}demoDismissed`;
 
-export type ViewFilter = 'all' | 'favorites' | 'archived' | 'pinned' | 'trash';
+export type ViewFilter = 'all' | 'archived' | 'trash';
 export type SortOption = 'newest' | 'oldest' | 'updated' | 'title_asc' | 'title_desc' | 'domain';
+
+export interface BookmarkFilters {
+  pinned: boolean;
+  favorites: boolean;
+  hasNotes: boolean;
+  hasPreview: boolean;
+  missingPreview: boolean;
+  untagged: boolean;
+  uncategorized: boolean;
+}
+
+export const DEFAULT_BOOKMARK_FILTERS: BookmarkFilters = {
+  pinned: false,
+  favorites: false,
+  hasNotes: false,
+  hasPreview: false,
+  missingPreview: false,
+  untagged: false,
+  uncategorized: false,
+};
 
 const getAllEngineBookmarks = (target: LocalStoreEngine): Bookmark[] => [
   ...target.getBookmarks(),
@@ -206,6 +226,7 @@ export interface LibraryState {
   selectedTag: string | null;
   selectedCollectionId: string | null;
   viewFilter: ViewFilter;
+  activeFilters: BookmarkFilters;
   sortBy: SortOption;
   activeSection: 'library' | 'vault';
   trashToast: { ids: string[]; message: string } | null;
@@ -224,6 +245,8 @@ export interface LibraryState {
   setSelectedTag: (tag: string | null) => void;
   setSelectedCollectionId: (id: string | null) => void;
   setViewFilter: (filter: ViewFilter) => void;
+  toggleBookmarkFilter: (key: keyof BookmarkFilters) => void;
+  clearBookmarkFilters: () => void;
   setSortBy: (sort: SortOption) => void;
   setActiveSection: (section: 'library' | 'vault') => void;
   setSyncServerUrl: (url: string) => void;
@@ -319,6 +342,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   selectedTag: null,
   selectedCollectionId: null,
   viewFilter: 'all',
+  activeFilters: { ...DEFAULT_BOOKMARK_FILTERS },
   sortBy: safeJsonParse<SortOption>(`${STORAGE_PREFIX}sortBy`, 'newest'),
   activeSection: 'library',
   trashToast: null,
@@ -334,6 +358,14 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   setSelectedTag: (selectedTag) => set({ selectedTag }),
   setSelectedCollectionId: (selectedCollectionId) => set({ selectedCollectionId }),
   setViewFilter: (viewFilter) => set({ viewFilter }),
+  toggleBookmarkFilter: (key) =>
+    set((state) => ({
+      activeFilters: {
+        ...state.activeFilters,
+        [key]: !state.activeFilters[key],
+      },
+    })),
+  clearBookmarkFilters: () => set({ activeFilters: { ...DEFAULT_BOOKMARK_FILTERS } }),
   setSortBy: (sortBy) => {
     try {
       localStorage.setItem(`${STORAGE_PREFIX}sortBy`, JSON.stringify(sortBy));
@@ -929,6 +961,7 @@ export const useFilteredBookmarks = (): Bookmark[] => {
   const bookmarks = useLibraryStore((s) => s.bookmarks);
   const activeSection = useLibraryStore((s) => s.activeSection);
   const viewFilter = useLibraryStore((s) => s.viewFilter);
+  const activeFilters = useLibraryStore((s) => s.activeFilters);
   const sortBy = useLibraryStore((s) => s.sortBy);
   const collections = useLibraryStore((s) => s.collections);
   const selectedCollectionId = useLibraryStore((s) => s.selectedCollectionId);
@@ -964,10 +997,16 @@ export const useFilteredBookmarks = (): Bookmark[] => {
         }
         return true;
       }
-      if (viewFilter === 'favorites' && !b.isFavorite) return false;
       if (viewFilter === 'archived' && !b.isArchived) return false;
-      if (viewFilter === 'pinned' && !b.isPinned) return false;
       if (viewFilter === 'all' && b.isArchived) return false;
+
+      if (activeFilters.pinned && !b.isPinned) return false;
+      if (activeFilters.favorites && !b.isFavorite) return false;
+      if (activeFilters.hasNotes && !b.notes?.trim()) return false;
+      if (activeFilters.hasPreview && !b.previewImageUrl?.trim()) return false;
+      if (activeFilters.missingPreview && b.previewImageUrl?.trim()) return false;
+      if (activeFilters.untagged && (b.tags?.length ?? 0) > 0) return false;
+      if (activeFilters.uncategorized && Boolean(b.collectionId)) return false;
 
       if (collectionScope && (!b.collectionId || !collectionScope.has(b.collectionId))) {
         return false;
@@ -978,7 +1017,7 @@ export const useFilteredBookmarks = (): Bookmark[] => {
     });
 
     filtered.sort((a, b) => {
-      if (!isTrashView && (viewFilter === 'all' || viewFilter === 'favorites')) {
+      if (!isTrashView && viewFilter === 'all' && !activeFilters.pinned) {
         const pinA = a.isPinned ? 1 : 0;
         const pinB = b.isPinned ? 1 : 0;
         if (pinA !== pinB) return pinB - pinA;
@@ -1028,6 +1067,7 @@ export const useFilteredBookmarks = (): Bookmark[] => {
     bookmarks,
     activeSection,
     viewFilter,
+    activeFilters,
     sortBy,
     collections,
     selectedCollectionId,
