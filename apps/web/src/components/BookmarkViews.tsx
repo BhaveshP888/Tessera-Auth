@@ -68,7 +68,7 @@ export interface BookmarkViewActionsProps {
   collections: readonly Collection[];
   isTrashView: boolean;
   selectedIds: ReadonlySet<string>;
-  onToggleSelect: (id: string) => void;
+  onToggleSelect?: (id: string) => void;
   onToggleFavorite: (id: string) => void;
   onTogglePin: (id: string) => void;
   onToggleArchive: (id: string) => void;
@@ -234,36 +234,38 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
           </div>
         )}
 
-        {/* Overlay checkbox */}
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={isSelected}
-          aria-label={`Select ${bookmark.title}`}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onToggleSelect(bookmark.id);
-          }}
-          style={{
-            position: 'absolute',
-            top: '8px',
-            left: '8px',
-            width: '18px',
-            height: '18px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderRadius: '4px',
-            border: `1px solid ${isSelected ? 'var(--accent)' : 'rgba(255,255,255,0.35)'}`,
-            background: isSelected ? 'var(--accent)' : 'rgba(0,0,0,0.55)',
-            color: isSelected ? 'var(--accent-contrast)' : 'transparent',
-            cursor: 'pointer',
-            padding: 0,
-          }}
-        >
-          <Check size={11} strokeWidth={3} />
-        </button>
+        {/* Overlay checkbox (only in Select mode) */}
+        {onToggleSelect && (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={isSelected}
+            aria-label={`Select ${bookmark.title}`}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onToggleSelect(bookmark.id);
+            }}
+            style={{
+              position: 'absolute',
+              top: '8px',
+              left: '8px',
+              width: '18px',
+              height: '18px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: '4px',
+              border: `1px solid ${isSelected ? 'var(--accent)' : 'rgba(255,255,255,0.35)'}`,
+              background: isSelected ? 'var(--accent)' : 'rgba(0,0,0,0.55)',
+              color: isSelected ? 'var(--accent-contrast)' : 'transparent',
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            <Check size={11} strokeWidth={3} />
+          </button>
+        )}
 
         {/* Status Badges */}
         {(bookmark.isPinned || bookmark.isVault || bookmark.isFavorite) && (
@@ -576,7 +578,7 @@ export interface BookmarkTableViewProps extends BookmarkViewActionsProps {
   sortBy: SortOption;
   onChangeSort: (sort: SortOption) => void;
   allSelected: boolean;
-  onToggleSelectAll: () => void;
+  onToggleSelectAll?: () => void;
 }
 
 export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
@@ -686,28 +688,42 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
               flexWrap: 'wrap',
             }}
           >
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={allSelected}
-              aria-label="Select all rows"
-              onClick={onToggleSelectAll}
-              style={{
-                width: '16px',
-                height: '16px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: '3px',
-                border: `1px solid ${allSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
-                background: allSelected ? 'var(--accent)' : 'transparent',
-                color: allSelected ? 'var(--accent-contrast)' : 'transparent',
-                cursor: 'pointer',
-                padding: 0,
-              }}
-            >
-              <Check size={10} strokeWidth={3} />
-            </button>
+            {onToggleSelectAll ? (
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={allSelected}
+                aria-label="Select all rows"
+                onClick={onToggleSelectAll}
+                style={{
+                  width: '16px',
+                  height: '16px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: '3px',
+                  border: `1px solid ${allSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
+                  background: allSelected ? 'var(--accent)' : 'transparent',
+                  color: allSelected ? 'var(--accent-contrast)' : 'transparent',
+                  cursor: 'pointer',
+                  padding: 0,
+                }}
+              >
+                <Check size={10} strokeWidth={3} />
+              </button>
+            ) : (
+              <span
+                style={{
+                  fontSize: '10.5px',
+                  fontWeight: 600,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.03em',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                Sort
+              </span>
+            )}
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
               {mobileSortPill(
                 'Title',
@@ -765,30 +781,32 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', minWidth: 0 }}>
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={isSelected}
-                    aria-label={`Select ${bookmark.title}`}
-                    onClick={() => onToggleSelect(bookmark.id)}
-                    style={{
-                      width: '16px',
-                      height: '16px',
-                      marginTop: '2px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      borderRadius: '3px',
-                      border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
-                      background: isSelected ? 'var(--accent)' : 'transparent',
-                      color: isSelected ? 'var(--accent-contrast)' : 'transparent',
-                      cursor: 'pointer',
-                      padding: 0,
-                      flexShrink: 0,
-                    }}
-                  >
-                    <Check size={10} strokeWidth={3} />
-                  </button>
+                  {onToggleSelect && (
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={isSelected}
+                      aria-label={`Select ${bookmark.title}`}
+                      onClick={() => onToggleSelect(bookmark.id)}
+                      style={{
+                        width: '16px',
+                        height: '16px',
+                        marginTop: '2px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        borderRadius: '3px',
+                        border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
+                        background: isSelected ? 'var(--accent)' : 'transparent',
+                        color: isSelected ? 'var(--accent-contrast)' : 'transparent',
+                        cursor: 'pointer',
+                        padding: 0,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Check size={10} strokeWidth={3} />
+                    </button>
+                  )}
                   <span
                     style={{
                       width: '15px',
@@ -1014,30 +1032,32 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
       >
         <thead>
           <tr style={{ background: 'var(--bg-secondary)', textAlign: 'left' }}>
-            <th style={{ width: '36px', padding: '9px 10px', borderBottom: '1px solid var(--border)' }}>
-              <button
-                type="button"
-                role="checkbox"
-                aria-checked={allSelected}
-                aria-label="Select all rows"
-                onClick={onToggleSelectAll}
-                style={{
-                  width: '15px',
-                  height: '15px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  borderRadius: '3px',
-                  border: `1px solid ${allSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
-                  background: allSelected ? 'var(--accent)' : 'transparent',
-                  color: allSelected ? 'var(--accent-contrast)' : 'transparent',
-                  cursor: 'pointer',
-                  padding: 0,
-                }}
-              >
-                <Check size={10} strokeWidth={3} />
-              </button>
-            </th>
+            {onToggleSelect && (
+              <th style={{ width: '36px', padding: '9px 10px', borderBottom: '1px solid var(--border)' }}>
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={allSelected}
+                  aria-label="Select all rows"
+                  onClick={onToggleSelectAll}
+                  style={{
+                    width: '15px',
+                    height: '15px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    borderRadius: '3px',
+                    border: `1px solid ${allSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
+                    background: allSelected ? 'var(--accent)' : 'transparent',
+                    color: allSelected ? 'var(--accent-contrast)' : 'transparent',
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  <Check size={10} strokeWidth={3} />
+                </button>
+              </th>
+            )}
             <th style={{ padding: '9px 10px', borderBottom: '1px solid var(--border)' }}>
               <button
                 type="button"
@@ -1167,30 +1187,32 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                   background: isSelected ? 'var(--surface-active)' : 'transparent',
                 }}
               >
-                <td style={{ padding: '8px 10px', borderBottom: rowBorder }}>
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={isSelected}
-                    aria-label={`Select ${bookmark.title}`}
-                    onClick={() => onToggleSelect(bookmark.id)}
-                    style={{
-                      width: '15px',
-                      height: '15px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      borderRadius: '3px',
-                      border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
-                      background: isSelected ? 'var(--accent)' : 'transparent',
-                      color: isSelected ? 'var(--accent-contrast)' : 'transparent',
-                      cursor: 'pointer',
-                      padding: 0,
-                    }}
-                  >
-                    <Check size={10} strokeWidth={3} />
-                  </button>
-                </td>
+                {onToggleSelect && (
+                  <td style={{ padding: '8px 10px', borderBottom: rowBorder }}>
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={isSelected}
+                      aria-label={`Select ${bookmark.title}`}
+                      onClick={() => onToggleSelect(bookmark.id)}
+                      style={{
+                        width: '15px',
+                        height: '15px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        borderRadius: '3px',
+                        border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
+                        background: isSelected ? 'var(--accent)' : 'transparent',
+                        color: isSelected ? 'var(--accent-contrast)' : 'transparent',
+                        cursor: 'pointer',
+                        padding: 0,
+                      }}
+                    >
+                      <Check size={10} strokeWidth={3} />
+                    </button>
+                  </td>
+                )}
                 <td style={{ padding: '8px 10px', borderBottom: rowBorder, maxWidth: '340px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                     <span

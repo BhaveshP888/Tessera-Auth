@@ -13,6 +13,7 @@ import {
   Archive,
   Bookmark as BookmarkIcon,
   Check,
+  CheckSquare,
   Copy,
   FolderX,
   Image as ImageIcon,
@@ -145,6 +146,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
       : items.length > 0 && items.every((b) => Boolean(b.deletedAt));
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [isSelectMode, setIsSelectMode] = useState(false);
   const [visibleCount, setVisibleCount] = useState(RENDER_CHUNK);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const [moveCollectionId, setMoveCollectionId] = useState('');
@@ -176,6 +178,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
 
   useEffect(() => {
     setSelectedIds(new Set());
+    setIsSelectMode(false);
     setVisibleCount(RENDER_CHUNK);
   }, [
     storeViewFilter,
@@ -256,7 +259,10 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
     }
   };
 
-  const clearSelection = () => setSelectedIds(new Set());
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    setIsSelectMode(false);
+  };
 
   const handleBulkFavorite = () => {
     bulkUpdateBookmarks(selectedArray, { isFavorite: true });
@@ -413,7 +419,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
         onEdit={props.onEditBookmark}
         isCompact={isCompact}
         isSelected={selectedIds.has(bookmark.id)}
-        onToggleSelect={toggleSelect}
+        onToggleSelect={isSelectMode ? toggleSelect : undefined}
       />
     </div>
   );
@@ -431,31 +437,56 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={allSelected}
-          aria-label="Select all bookmarks"
-          onClick={toggleSelectAll}
-          style={toolbarButtonStyle}
-        >
-          <span
-            style={{
-              width: '14px',
-              height: '14px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: '3px',
-              border: `1px solid ${allSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
-              background: allSelected ? 'var(--accent)' : 'transparent',
-              color: allSelected ? 'var(--accent-contrast)' : 'transparent',
-            }}
+        {isSelectMode ? (
+          <>
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={allSelected}
+              aria-label="Select all bookmarks"
+              onClick={toggleSelectAll}
+              style={toolbarButtonStyle}
+            >
+              <span
+                style={{
+                  width: '14px',
+                  height: '14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: '3px',
+                  border: `1px solid ${allSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
+                  background: allSelected ? 'var(--accent)' : 'transparent',
+                  color: allSelected ? 'var(--accent-contrast)' : 'transparent',
+                }}
+              >
+                <Check size={10} strokeWidth={3} />
+              </span>
+              <span>{allSelected ? 'Clear selection' : 'Select all'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedIds(new Set());
+                setIsSelectMode(false);
+              }}
+              style={toolbarButtonStyle}
+            >
+              <X size={12} />
+              <span>Done</span>
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setIsSelectMode(true)}
+            style={toolbarButtonStyle}
+            title="Select bookmarks for bulk actions"
           >
-            <Check size={10} strokeWidth={3} />
-          </span>
-          <span>{allSelected ? 'Clear selection' : 'Select all'}</span>
-        </button>
+            <CheckSquare size={12} />
+            <span>Select</span>
+          </button>
+        )}
         {!isTrashView && (
           <div style={{ position: 'relative' }} ref={filtersMenuRef}>
             <button
@@ -869,8 +900,8 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
           onChangeSort={setSortBy}
           selectedIds={selectedIds}
           allSelected={allSelected}
-          onToggleSelect={toggleSelect}
-          onToggleSelectAll={toggleSelectAll}
+          onToggleSelect={isSelectMode ? toggleSelect : undefined}
+          onToggleSelectAll={isSelectMode ? toggleSelectAll : undefined}
           onToggleFavorite={props.onToggleFavorite || toggleFavorite}
           onTogglePin={props.onTogglePin || togglePin}
           onToggleArchive={props.onToggleArchive || toggleArchive}
@@ -908,7 +939,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
               collections={collections}
               isTrashView={isTrashView}
               isSelected={selectedIds.has(bookmark.id)}
-              onToggleSelect={toggleSelect}
+              onToggleSelect={isSelectMode ? toggleSelect : undefined}
               onToggleFavorite={props.onToggleFavorite || toggleFavorite}
               onTogglePin={props.onTogglePin || togglePin}
               onToggleArchive={props.onToggleArchive || toggleArchive}
@@ -1003,7 +1034,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
               onEdit={props.onEditBookmark}
               isCompact={false}
               isSelected={selectedIds.has(bookmark.id)}
-              onToggleSelect={toggleSelect}
+              onToggleSelect={isSelectMode ? toggleSelect : undefined}
             />
           </div>
         ))}
