@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkCard } from './BookmarkCard.js';
+import { BookmarkGalleryCard, BookmarkTableView } from './BookmarkViews.js';
 import type { Bookmark, Collection } from '@tessera/schemas';
 import {
   bookmarkNeedsMetadataBackfill,
@@ -31,8 +32,9 @@ import {
   useFilteredBookmarks,
   useLibraryStore,
   type BookmarkFilters,
+  type SortOption,
 } from '../store/useLibraryStore.js';
-import { useUIStore } from '../store/useUIStore.js';
+import { useUIStore, type ViewLayout } from '../store/useUIStore.js';
 
 export interface BookmarkListProps {
   bookmarks?: Bookmark[];
@@ -46,8 +48,25 @@ export interface BookmarkListProps {
   onSelectTag?: (tag: string) => void;
   onEditBookmark?: (bookmark: Bookmark) => void;
   searchQuery?: string;
-  viewLayout?: 'grid' | 'list';
+  viewLayout?: ViewLayout;
   onOpenAddModal?: () => void;
+}
+
+const SORT_LABELS: Record<SortOption, string> = {
+  newest: 'Newest',
+  oldest: 'Oldest',
+  updated: 'Updated',
+  title_asc: 'Title A–Z',
+  title_desc: 'Title Z–A',
+  domain: 'Domain',
+};
+
+function safeHostname(urlStr: string): string {
+  try {
+    return new URL(urlStr).hostname.replace(/^www\./, '');
+  } catch {
+    return urlStr;
+  }
 }
 
 const RENDER_CHUNK = 60;
@@ -96,6 +115,19 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const activeFilters = useLibraryStore((s) => s.activeFilters);
   const toggleBookmarkFilter = useLibraryStore((s) => s.toggleBookmarkFilter);
   const clearBookmarkFilters = useLibraryStore((s) => s.clearBookmarkFilters);
+  const sortBy = useLibraryStore((s) => s.sortBy);
+  const setSortBy = useLibraryStore((s) => s.setSortBy);
+  const setViewFilter = useLibraryStore((s) => s.setViewFilter);
+  const setSelectedCollectionId = useLibraryStore((s) => s.setSelectedCollectionId);
+  const setSelectedTag = useLibraryStore((s) => s.setSelectedTag);
+  const setSearchQuery = useLibraryStore((s) => s.setSearchQuery);
+  const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
+  const togglePin = useLibraryStore((s) => s.togglePin);
+  const toggleArchive = useLibraryStore((s) => s.toggleArchive);
+  const deleteBookmark = useLibraryStore((s) => s.deleteBookmark);
+  const restoreBookmark = useLibraryStore((s) => s.restoreBookmark);
+  const purgeBookmark = useLibraryStore((s) => s.purgeBookmark);
+  const openAddBookmarkModal = useUIStore((s) => s.openAddBookmarkModal);
 
   const bulkUpdateBookmarks = useLibraryStore((s) => s.bulkUpdateBookmarks);
   const bulkDeleteBookmarks = useLibraryStore((s) => s.bulkDeleteBookmarks);
@@ -603,6 +635,122 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
             {selectedArray.length} selected
           </span>
         )}
+        {/* Active Sort & Filter Context Chips (visible across all view modes) */}
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+            padding: '3px 8px',
+            borderRadius: '999px',
+            background: 'var(--bg-secondary)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-muted)',
+            fontSize: '10.5px',
+            fontFamily: 'var(--font-mono)',
+            whiteSpace: 'nowrap',
+          }}
+          title="Current sort order"
+        >
+          <span>Sort: {SORT_LABELS[sortBy]}</span>
+        </span>
+        {props.bookmarks === undefined && storeViewFilter !== 'all' && (
+          <button
+            type="button"
+            onClick={() => setViewFilter('all')}
+            title="Clear view filter"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '3px 8px',
+              borderRadius: '999px',
+              background: 'var(--surface-active)',
+              border: '1px solid var(--border-hover)',
+              color: 'var(--text-primary)',
+              fontSize: '10.5px',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <span>
+              {storeViewFilter === 'archived' ? 'Archive' : 'Trash'}
+            </span>
+            <X size={10} style={{ color: 'var(--text-muted)' }} />
+          </button>
+        )}
+        {props.bookmarks === undefined && storeSelectedCollectionId && (
+          <button
+            type="button"
+            onClick={() => setSelectedCollectionId(null)}
+            title="Clear collection filter"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '3px 8px',
+              borderRadius: '999px',
+              background: 'var(--surface-active)',
+              border: '1px solid var(--border-hover)',
+              color: 'var(--text-primary)',
+              fontSize: '10.5px',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <span>
+              {collections.find((c) => c.id === storeSelectedCollectionId)?.name ?? 'Collection'}
+            </span>
+            <X size={10} style={{ color: 'var(--text-muted)' }} />
+          </button>
+        )}
+        {props.bookmarks === undefined && storeSelectedTag && (
+          <button
+            type="button"
+            onClick={() => setSelectedTag(null)}
+            title="Clear tag filter"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '3px 8px',
+              borderRadius: '999px',
+              background: 'var(--surface-active)',
+              border: '1px solid var(--border-hover)',
+              color: 'var(--text-primary)',
+              fontSize: '10.5px',
+              fontFamily: 'var(--font-mono)',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <span>#{storeSelectedTag}</span>
+            <X size={10} style={{ color: 'var(--text-muted)' }} />
+          </button>
+        )}
+        {props.bookmarks === undefined && searchQuery.trim() && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            title="Clear search query"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '3px 8px',
+              borderRadius: '999px',
+              background: 'var(--surface-active)',
+              border: '1px solid var(--border-hover)',
+              color: 'var(--text-primary)',
+              fontSize: '10.5px',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <span>&ldquo;{searchQuery.trim()}&rdquo;</span>
+            <X size={10} style={{ color: 'var(--text-muted)' }} />
+          </button>
+        )}
       </div>
 
       {selectedArray.length > 0 && (
@@ -708,8 +856,80 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
       </div>
     ) : null;
 
-  // Compact List Mode
+  // Table Data View (sortable columns + exact row order)
+  if (viewLayout === 'table') {
+    return (
+      <div className="bookmark-list-wrapper">
+        {selectionToolbar}
+        <BookmarkTableView
+          bookmarks={visibleItems}
+          collections={collections}
+          isTrashView={isTrashView}
+          sortBy={sortBy}
+          onChangeSort={setSortBy}
+          selectedIds={selectedIds}
+          allSelected={allSelected}
+          onToggleSelect={toggleSelect}
+          onToggleSelectAll={toggleSelectAll}
+          onToggleFavorite={props.onToggleFavorite || toggleFavorite}
+          onTogglePin={props.onTogglePin || togglePin}
+          onToggleArchive={props.onToggleArchive || toggleArchive}
+          onEdit={props.onEditBookmark || ((b) => openAddBookmarkModal(b))}
+          onDelete={props.onDelete || deleteBookmark}
+          onRestore={props.onRestore || restoreBookmark}
+          onPurge={props.onPurge || purgeBookmark}
+          onSelectTag={props.onSelectTag || setSelectedTag}
+        />
+        {visibleCount < items.length && (
+          <div style={{ padding: '0 28px 20px 28px' }}>{renderSentinel()}</div>
+        )}
+      </div>
+    );
+  }
+
+  // Gallery Grid View (strict left-to-right row order matching active sort)
+  if (viewLayout === 'gallery') {
+    return (
+      <div className="bookmark-list-wrapper">
+        {selectionToolbar}
+        <div
+          className="bookmark-gallery-container"
+          style={{
+            padding: '12px 28px 16px 28px',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+            gap: '14px',
+          }}
+        >
+          {visibleItems.map((bookmark) => (
+            <BookmarkGalleryCard
+              key={bookmark.id}
+              bookmark={bookmark}
+              collections={collections}
+              isTrashView={isTrashView}
+              isSelected={selectedIds.has(bookmark.id)}
+              onToggleSelect={toggleSelect}
+              onToggleFavorite={props.onToggleFavorite || toggleFavorite}
+              onTogglePin={props.onTogglePin || togglePin}
+              onToggleArchive={props.onToggleArchive || toggleArchive}
+              onEdit={props.onEditBookmark || ((b) => openAddBookmarkModal(b))}
+              onDelete={props.onDelete || deleteBookmark}
+              onRestore={props.onRestore || restoreBookmark}
+              onPurge={props.onPurge || purgeBookmark}
+              onSelectTag={props.onSelectTag || setSelectedTag}
+            />
+          ))}
+        </div>
+        {visibleCount < items.length && (
+          <div style={{ padding: '0 28px 20px 28px' }}>{renderSentinel()}</div>
+        )}
+      </div>
+    );
+  }
+
+  // Compact List Mode (groups cleanly by domain when sorted by Domain)
   if (viewLayout === 'list') {
+    let lastDomain = '';
     return (
       <div className="bookmark-list-wrapper">
         {selectionToolbar}
@@ -717,7 +937,32 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
           className="bookmark-list-container"
           style={{ padding: '12px 28px 16px 28px', display: 'flex', flexDirection: 'column', gap: '4px' }}
         >
-          {visibleItems.map((bookmark) => renderCard(bookmark, true))}
+          {visibleItems.map((bookmark) => {
+            const domain = safeHostname(bookmark.url);
+            const isFirstDomainHeader = !lastDomain;
+            const showDomainHeader = sortBy === 'domain' && domain !== lastDomain;
+            if (showDomainHeader) lastDomain = domain;
+            return (
+              <React.Fragment key={bookmark.id}>
+                {showDomainHeader && (
+                  <div
+                    style={{
+                      fontSize: '10.5px',
+                      fontWeight: 600,
+                      fontFamily: 'var(--font-mono)',
+                      color: 'var(--text-muted)',
+                      textTransform: 'lowercase',
+                      padding: isFirstDomainHeader ? '2px 4px' : '10px 4px 2px 4px',
+                      letterSpacing: '0.02em',
+                    }}
+                  >
+                    {domain}
+                  </div>
+                )}
+                {renderCard(bookmark, true)}
+              </React.Fragment>
+            );
+          })}
           {renderSentinel()}
         </div>
       </div>

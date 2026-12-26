@@ -31,7 +31,24 @@ export interface ShareDraft {
   text: string;
 }
 
+export type ViewLayout = 'grid' | 'gallery' | 'list' | 'table';
+
 const PREVIEW_IMAGES_KEY = 'tessera_show_previews';
+const VIEW_LAYOUT_KEY = 'tessera_view_layout';
+const VALID_VIEW_LAYOUTS = new Set<ViewLayout>(['grid', 'gallery', 'list', 'table']);
+
+const getInitialViewLayout = (): ViewLayout => {
+  if (typeof window === 'undefined') return 'grid';
+  try {
+    const raw = localStorage.getItem(VIEW_LAYOUT_KEY) as ViewLayout | null;
+    if (raw && VALID_VIEW_LAYOUTS.has(raw)) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+  return 'grid';
+};
 
 const getInitialShowPreviews = (): boolean => {
   if (typeof window === 'undefined') return true;
@@ -44,7 +61,7 @@ const getInitialShowPreviews = (): boolean => {
 
 export interface UIState {
   isSidebarOpen: boolean;
-  viewLayout: 'grid' | 'list';
+  viewLayout: ViewLayout;
   activeModal: ModalType | null;
   editingBookmark: Bookmark | null;
   shareDraft: ShareDraft | null;
@@ -56,7 +73,7 @@ export interface UIState {
   // Actions
   toggleSidebar: () => void;
   setSidebarOpen: (isOpen: boolean) => void;
-  setViewLayout: (layout: 'grid' | 'list') => void;
+  setViewLayout: (layout: ViewLayout) => void;
   openModal: (modal: ModalType) => void;
   openAddBookmarkModal: (bookmark?: Bookmark | null) => void;
   closeModal: () => void;
@@ -78,7 +95,7 @@ if (typeof document !== 'undefined') {
 
 export const useUIStore = create<UIState>()((set) => ({
   isSidebarOpen: typeof window !== 'undefined' ? window.innerWidth > 720 : true,
-  viewLayout: 'grid',
+  viewLayout: getInitialViewLayout(),
   activeModal: null,
   editingBookmark: null,
   shareDraft: null,
@@ -89,7 +106,14 @@ export const useUIStore = create<UIState>()((set) => ({
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
   setSidebarOpen: (isSidebarOpen) => set({ isSidebarOpen }),
-  setViewLayout: (viewLayout) => set({ viewLayout }),
+  setViewLayout: (viewLayout) => {
+    try {
+      localStorage.setItem(VIEW_LAYOUT_KEY, viewLayout);
+    } catch {
+      // Ignore storage access errors.
+    }
+    set({ viewLayout });
+  },
   openModal: (activeModal) => set({ activeModal, editingBookmark: null }),
   openAddBookmarkModal: (bookmark = null) =>
     set({ activeModal: 'add', editingBookmark: bookmark }),

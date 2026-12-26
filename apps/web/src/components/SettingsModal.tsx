@@ -6,7 +6,9 @@ import {
   RefreshCw,
   Keyboard,
   LayoutGrid,
+  Image as ImageIcon,
   List as ListIcon,
+  Table2,
   Shield,
   Check,
   Trash2,
@@ -399,38 +401,37 @@ export const SettingsModal: React.FC = () => {
               </div>
 
               <div style={cardStyle}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <div>
                     <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Default Layout</div>
                     <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Switch between masonry grid and compact list view
+                      Choose how bookmarks are displayed across views
                     </div>
                   </div>
-                  <div style={{ display: 'inline-flex', gap: '4px' }}>
-                    <button
-                      type="button"
-                      onClick={() => setViewLayout('grid')}
-                      style={{
-                        ...secondaryBtnStyle,
-                        background: viewLayout === 'grid' ? 'var(--accent)' : 'var(--bg-secondary)',
-                        color: viewLayout === 'grid' ? 'var(--accent-contrast)' : 'var(--text-secondary)',
-                      }}
-                    >
-                      <LayoutGrid size={13} />
-                      <span>Grid</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewLayout('list')}
-                      style={{
-                        ...secondaryBtnStyle,
-                        background: viewLayout === 'list' ? 'var(--accent)' : 'var(--bg-secondary)',
-                        color: viewLayout === 'list' ? 'var(--accent-contrast)' : 'var(--text-secondary)',
-                      }}
-                    >
-                      <ListIcon size={13} />
-                      <span>List</span>
-                    </button>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '6px' }}>
+                    {(
+                      [
+                        { id: 'grid', label: 'Grid', icon: <LayoutGrid size={13} /> },
+                        { id: 'gallery', label: 'Gallery', icon: <ImageIcon size={13} /> },
+                        { id: 'list', label: 'List', icon: <ListIcon size={13} /> },
+                        { id: 'table', label: 'Table', icon: <Table2 size={13} /> },
+                      ] as const
+                    ).map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        aria-pressed={viewLayout === mode.id}
+                        onClick={() => setViewLayout(mode.id)}
+                        style={{
+                          ...secondaryBtnStyle,
+                          background: viewLayout === mode.id ? 'var(--accent)' : 'var(--bg-secondary)',
+                          color: viewLayout === mode.id ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                        }}
+                      >
+                        {mode.icon}
+                        <span>{mode.label}</span>
+                      </button>
+                    ))}
                   </div>
                 </div>
 

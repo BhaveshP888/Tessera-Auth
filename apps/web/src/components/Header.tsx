@@ -6,7 +6,9 @@ import {
   Shield,
   Puzzle,
   LayoutGrid,
+  Image as ImageIcon,
   List as ListIcon,
+  Table2,
   Command,
   PanelLeft,
   User as UserIcon,
@@ -19,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLibraryStore } from '../store/useLibraryStore.js';
-import { useUIStore } from '../store/useUIStore.js';
+import { useUIStore, type ViewLayout } from '../store/useUIStore.js';
 import { useAuthStore } from '../store/useAuthStore.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
 
@@ -38,8 +40,8 @@ export interface HeaderProps {
   onSync?: () => void;
   isSyncing?: boolean;
   pendingDeltasCount?: number;
-  viewLayout?: 'grid' | 'list';
-  onToggleLayout?: (layout: 'grid' | 'list') => void;
+  viewLayout?: ViewLayout;
+  onToggleLayout?: (layout: ViewLayout) => void;
   isSidebarOpen?: boolean;
   onToggleSidebar?: () => void;
 }
@@ -328,8 +330,10 @@ export const Header: React.FC<HeaderProps> = (props) => {
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
         {/* Desktop Controls (Grid/List, Sync, Audit, Extensions, Master Key) */}
         <div className="hide-on-mobile" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {/* Layout Switcher (Grid / List) */}
+          {/* Layout Switcher (Grid / Gallery / List / Table) */}
           <div
+            role="group"
+            aria-label="View mode"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -339,34 +343,34 @@ export const Header: React.FC<HeaderProps> = (props) => {
               padding: '2px',
             }}
           >
-            <button
-              onClick={() => onToggleLayout('grid')}
-              title="Grid View"
-              style={{
-                padding: '5px',
-                borderRadius: '4px',
-                background: viewLayout === 'grid' ? 'var(--surface-active)' : 'transparent',
-                color: viewLayout === 'grid' ? 'var(--accent)' : 'var(--text-muted)',
-                display: 'flex',
-                alignItems: 'center',
-              }}
-            >
-              <LayoutGrid size={14} />
-            </button>
-            <button
-              onClick={() => onToggleLayout('list')}
-              title="Compact List View"
-              style={{
-                padding: '5px',
-                borderRadius: '4px',
-                background: viewLayout === 'list' ? 'var(--surface-active)' : 'transparent',
-                color: viewLayout === 'list' ? 'var(--accent)' : 'var(--text-muted)',
-                display: 'flex',
-                alignItems: 'center',
-              }}
-            >
-              <ListIcon size={14} />
-            </button>
+            {(
+              [
+                { id: 'grid', label: 'Masonry Grid View', icon: <LayoutGrid size={14} /> },
+                { id: 'gallery', label: 'Gallery Grid View', icon: <ImageIcon size={14} /> },
+                { id: 'list', label: 'Compact List View', icon: <ListIcon size={14} /> },
+                { id: 'table', label: 'Table View', icon: <Table2 size={14} /> },
+              ] as const
+            ).map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                aria-label={mode.label}
+                aria-pressed={viewLayout === mode.id}
+                title={mode.label}
+                onClick={() => onToggleLayout(mode.id)}
+                style={{
+                  padding: '5px',
+                  borderRadius: '4px',
+                  background: viewLayout === mode.id ? 'var(--surface-active)' : 'transparent',
+                  color: viewLayout === mode.id ? 'var(--accent)' : 'var(--text-muted)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                {mode.icon}
+              </button>
+            ))}
           </div>
 
           {/* Sync Trigger */}
@@ -683,36 +687,50 @@ export const Header: React.FC<HeaderProps> = (props) => {
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsMoreMenuOpen(false);
-                  onToggleLayout(viewLayout === 'grid' ? 'list' : 'grid');
-                }}
+              <div
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '7px 9px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'transparent',
-                  border: 'none',
-                  color: 'var(--text-primary)',
-                  fontSize: '12px',
-                  cursor: 'pointer',
-                  width: '100%',
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                  gap: '3px',
+                  padding: '3px',
                 }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  {viewLayout === 'grid' ? <ListIcon size={13} /> : <LayoutGrid size={13} />}
-                  <span>{viewLayout === 'grid' ? 'List View' : 'Grid View'}</span>
-                </div>
-                <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                  {viewLayout.toUpperCase()}
-                </span>
-              </button>
+                {(
+                  [
+                    { id: 'grid', label: 'Grid', icon: <LayoutGrid size={12} /> },
+                    { id: 'gallery', label: 'Gallery', icon: <ImageIcon size={12} /> },
+                    { id: 'list', label: 'List', icon: <ListIcon size={12} /> },
+                    { id: 'table', label: 'Table', icon: <Table2 size={12} /> },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    aria-pressed={viewLayout === mode.id}
+                    onClick={() => {
+                      onToggleLayout(mode.id);
+                      setIsMoreMenuOpen(false);
+                    }}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: '3px',
+                      padding: '6px 4px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: `1px solid ${viewLayout === mode.id ? 'var(--border-hover)' : 'transparent'}`,
+                      background: viewLayout === mode.id ? 'var(--surface-active)' : 'transparent',
+                      color: viewLayout === mode.id ? 'var(--accent)' : 'var(--text-secondary)',
+                      fontSize: '10px',
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {mode.icon}
+                    <span>{mode.label}</span>
+                  </button>
+                ))}
+              </div>
 
               <div style={{ height: '1px', background: 'var(--border)', margin: '3px 0' }} />
 
