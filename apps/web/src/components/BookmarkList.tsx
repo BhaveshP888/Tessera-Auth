@@ -13,15 +13,25 @@ import {
   Bookmark as BookmarkIcon,
   Check,
   Copy,
+  FolderX,
+  Image as ImageIcon,
+  ImageOff,
   ImagePlus,
   Pin,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
   Star,
+  StickyNote,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
-import { useFilteredBookmarks, useLibraryStore } from '../store/useLibraryStore.js';
+import {
+  useFilteredBookmarks,
+  useLibraryStore,
+  type BookmarkFilters,
+} from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
 
 export interface BookmarkListProps {
@@ -57,6 +67,20 @@ const toolbarButtonStyle: React.CSSProperties = {
   whiteSpace: 'nowrap',
 };
 
+const FILTER_OPTIONS: ReadonlyArray<{
+  key: keyof BookmarkFilters;
+  label: string;
+  renderIcon: () => React.ReactNode;
+}> = [
+  { key: 'pinned', label: 'Pinned', renderIcon: () => <Pin size={12} /> },
+  { key: 'favorites', label: 'Favorites', renderIcon: () => <Star size={12} /> },
+  { key: 'hasNotes', label: 'Has notes', renderIcon: () => <StickyNote size={12} /> },
+  { key: 'hasPreview', label: 'Has preview', renderIcon: () => <ImageIcon size={12} /> },
+  { key: 'missingPreview', label: 'Missing preview', renderIcon: () => <ImageOff size={12} /> },
+  { key: 'untagged', label: 'Untagged', renderIcon: () => <Tag size={12} /> },
+  { key: 'uncategorized', label: 'No collection', renderIcon: () => <FolderX size={12} /> },
+];
+
 export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const storeFilteredBookmarks = useFilteredBookmarks();
   const storeSearchQuery = useLibraryStore((s) => s.searchQuery);
@@ -69,6 +93,9 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const storeCollections = useLibraryStore((s) => s.collections);
   const storeBookmarks = useLibraryStore((s) => s.bookmarks);
   const storeIsVaultUnlocked = useLibraryStore((s) => s.isVaultUnlocked);
+  const activeFilters = useLibraryStore((s) => s.activeFilters);
+  const toggleBookmarkFilter = useLibraryStore((s) => s.toggleBookmarkFilter);
+  const clearBookmarkFilters = useLibraryStore((s) => s.clearBookmarkFilters);
 
   const bulkUpdateBookmarks = useLibraryStore((s) => s.bulkUpdateBookmarks);
   const bulkDeleteBookmarks = useLibraryStore((s) => s.bulkDeleteBookmarks);
@@ -89,6 +116,31 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const [visibleCount, setVisibleCount] = useState(RENDER_CHUNK);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const [moveCollectionId, setMoveCollectionId] = useState('');
+  const [isFiltersOpen, setIsFiltersOpen] = useState(false);
+  const filtersMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const activeFilterKeys = useMemo(
+    () => FILTER_OPTIONS.filter((opt) => activeFilters[opt.key]),
+    [activeFilters],
+  );
+
+  useEffect(() => {
+    if (!isFiltersOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (filtersMenuRef.current && !filtersMenuRef.current.contains(e.target as Node)) {
+        setIsFiltersOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFiltersOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isFiltersOpen]);
 
   useEffect(() => {
     setSelectedIds(new Set());
@@ -252,17 +304,44 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
         <h3 style={{ fontSize: '15px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '6px' }}>
           {searchQuery
             ? `No results for "${searchQuery}"`
-            : isTrashView
-              ? 'Trash is empty'
-              : 'No bookmarks in this view'}
+            : activeFilterKeys.length > 0
+              ? 'No bookmarks match these filters'
+              : isTrashView
+                ? 'Trash is empty'
+                : 'No bookmarks in this view'}
         </h3>
         <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', maxWidth: '320px', lineHeight: 1.45, marginBottom: '18px' }}>
           {searchQuery
             ? 'Try adjusting your search terms or clearing the active tag filter.'
-            : isTrashView
-              ? 'Deleted bookmarks appear here so you can restore them or remove them permanently.'
-              : 'Save articles, docs, and links with zero-knowledge end-to-end encryption.'}
+            : activeFilterKeys.length > 0
+              ? `Active: ${activeFilterKeys.map((f) => f.label).join(', ')}`
+              : isTrashView
+                ? 'Deleted bookmarks appear here so you can restore them or remove them permanently.'
+                : 'Save articles, docs, and links with zero-knowledge end-to-end encryption.'}
         </p>
+        {activeFilterKeys.length > 0 && (
+          <button
+            type="button"
+            onClick={clearBookmarkFilters}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '7px 14px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--surface)',
+              border: '1px solid var(--border-hover)',
+              color: 'var(--text-primary)',
+              fontSize: '12.5px',
+              fontWeight: 500,
+              cursor: 'pointer',
+              marginBottom: !searchQuery && !isTrashView ? '8px' : 0,
+            }}
+          >
+            <X size={13} />
+            <span>Clear filters</span>
+          </button>
+        )}
         {onOpenAddModal && !searchQuery && !isTrashView && (
           <button
             onClick={onOpenAddModal}
@@ -345,6 +424,158 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
           </span>
           <span>{allSelected ? 'Clear selection' : 'Select all'}</span>
         </button>
+        {!isTrashView && (
+          <div style={{ position: 'relative' }} ref={filtersMenuRef}>
+            <button
+              type="button"
+              onClick={() => setIsFiltersOpen((prev) => !prev)}
+              aria-expanded={isFiltersOpen}
+              aria-haspopup="menu"
+              style={{
+                ...toolbarButtonStyle,
+                background:
+                  isFiltersOpen || activeFilterKeys.length > 0
+                    ? 'var(--surface-active)'
+                    : 'var(--surface)',
+                borderColor:
+                  activeFilterKeys.length > 0 ? 'var(--border-hover)' : 'var(--border)',
+                color:
+                  activeFilterKeys.length > 0 ? 'var(--text-primary)' : 'var(--text-secondary)',
+              }}
+              title="Filter bookmarks by Pinned, Favorites, Notes, Preview, Tags, or Collection"
+            >
+              <SlidersHorizontal size={12} />
+              <span>
+                Filters{activeFilterKeys.length > 0 ? ` (${activeFilterKeys.length})` : ''}
+              </span>
+            </button>
+
+            {isFiltersOpen && (
+              <div
+                role="menu"
+                aria-label="Bookmark filters"
+                style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 6px)',
+                  left: 0,
+                  minWidth: '210px',
+                  background: 'var(--surface-elevated)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 'var(--radius-md)',
+                  boxShadow: 'var(--shadow-lg)',
+                  padding: '6px',
+                  zIndex: 55,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '2px',
+                }}
+              >
+                {FILTER_OPTIONS.map((opt) => {
+                  const isOn = activeFilters[opt.key];
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={isOn}
+                      onClick={() => toggleBookmarkFilter(opt.key)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        width: '100%',
+                        padding: '7px 9px',
+                        borderRadius: 'var(--radius-sm)',
+                        border: 'none',
+                        background: isOn ? 'var(--surface-active)' : 'transparent',
+                        color: isOn ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        fontSize: '12px',
+                        fontWeight: isOn ? 600 : 500,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                      onMouseEnter={(e) => {
+                        if (!isOn) e.currentTarget.style.background = 'var(--surface-hover)';
+                      }}
+                      onMouseLeave={(e) => {
+                        if (!isOn) e.currentTarget.style.background = 'transparent';
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                        {opt.renderIcon()}
+                        <span>{opt.label}</span>
+                      </span>
+                      {isOn && <Check size={12} style={{ color: 'var(--accent)' }} />}
+                    </button>
+                  );
+                })}
+                {activeFilterKeys.length > 0 && (
+                  <>
+                    <div
+                      style={{
+                        height: '1px',
+                        background: 'var(--border)',
+                        margin: '4px 2px',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearBookmarkFilters();
+                        setIsFiltersOpen(false);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '5px',
+                        width: '100%',
+                        padding: '6px 9px',
+                        borderRadius: 'var(--radius-sm)',
+                        border: 'none',
+                        background: 'transparent',
+                        color: 'var(--text-muted)',
+                        fontSize: '11.5px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <X size={11} />
+                      <span>Clear all filters</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {!isTrashView &&
+          activeFilterKeys.map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => toggleBookmarkFilter(opt.key)}
+              title={`Remove ${opt.label} filter`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '4px 8px',
+                borderRadius: '999px',
+                background: 'var(--surface-active)',
+                border: '1px solid var(--border-hover)',
+                color: 'var(--text-primary)',
+                fontSize: '11px',
+                fontWeight: 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {opt.renderIcon()}
+              <span>{opt.label}</span>
+              <X size={10} style={{ color: 'var(--text-muted)' }} />
+            </button>
+          ))}
         {!isTrashView && duplicateGroupCount > 0 && (
           <button
             type="button"

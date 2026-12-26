@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import {
   Bookmark as BookmarkIcon,
-  Star,
-  Pin,
   Archive,
   Folder,
   Tag as TagIcon,
@@ -522,56 +520,6 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
           )}
         </button>
 
-        {/* Pinned */}
-        <button
-          type="button"
-          onClick={() => {
-            onSelectSection('library');
-            onSelectView('pinned');
-            onSelectCollection(null);
-            onSelectTag(null);
-          }}
-          title="Pinned Bookmarks"
-          style={{
-            width: '38px',
-            height: '38px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderRadius: 'var(--radius-sm)',
-            background: activeSection === 'library' && viewFilter === 'pinned' ? 'var(--surface-hover)' : 'transparent',
-            color: activeSection === 'library' && viewFilter === 'pinned' ? 'var(--text-primary)' : 'var(--text-secondary)',
-            cursor: 'pointer',
-          }}
-        >
-          <Pin size={17} style={{ color: 'var(--amber)' }} />
-        </button>
-
-        {/* Favorites */}
-        <button
-          type="button"
-          onClick={() => {
-            onSelectSection('library');
-            onSelectView('favorites');
-            onSelectCollection(null);
-            onSelectTag(null);
-          }}
-          title="Favorites"
-          style={{
-            width: '38px',
-            height: '38px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderRadius: 'var(--radius-sm)',
-            background: activeSection === 'library' && viewFilter === 'favorites' ? 'var(--surface-hover)' : 'transparent',
-            color: activeSection === 'library' && viewFilter === 'favorites' ? 'var(--text-primary)' : 'var(--text-secondary)',
-            cursor: 'pointer',
-          }}
-        >
-          <Star size={17} style={{ color: 'var(--rose)' }} />
-        </button>
-
         {/* Archive */}
         <button
           type="button"
@@ -877,54 +825,6 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             </button>
           )}
         </div>
-
-        <button
-          onClick={() => {
-            onSelectSection('library');
-            onSelectView('pinned');
-            onSelectCollection(null);
-            onSelectTag(null);
-            closeOnMobile();
-          }}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '7px 10px',
-            borderRadius: 'var(--radius-sm)',
-            background: activeSection === 'library' && viewFilter === 'pinned' ? 'var(--surface-hover)' : 'transparent',
-            color: activeSection === 'library' && viewFilter === 'pinned' ? 'var(--text-primary)' : 'var(--text-secondary)',
-            fontSize: '13px',
-            fontWeight: 500,
-          }}
-        >
-          <Pin size={15} style={{ color: 'var(--amber)' }} />
-          <span>Pinned</span>
-        </button>
-
-        <button
-          onClick={() => {
-            onSelectSection('library');
-            onSelectView('favorites');
-            onSelectCollection(null);
-            onSelectTag(null);
-            closeOnMobile();
-          }}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '7px 10px',
-            borderRadius: 'var(--radius-sm)',
-            background: activeSection === 'library' && viewFilter === 'favorites' ? 'var(--surface-hover)' : 'transparent',
-            color: activeSection === 'library' && viewFilter === 'favorites' ? 'var(--text-primary)' : 'var(--text-secondary)',
-            fontSize: '13px',
-            fontWeight: 500,
-          }}
-        >
-          <Star size={15} style={{ color: 'var(--rose)' }} />
-          <span>Favorites</span>
-        </button>
 
         <button
           onClick={() => {
