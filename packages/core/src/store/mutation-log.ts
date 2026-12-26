@@ -833,12 +833,13 @@ export class MutationLog {
           versionClock: mergedVersionClock,
         };
 
-        // Honor soft-delete/restore patches on the tombstone map too.
+        // Honor soft-delete/restore patches on the tombstone map while keeping
+        // the record in Trash (deletedAt != null) for cross-device consistency.
         if (patch.fields.deletedAt !== undefined) {
           const delClock = patch.fieldClocks?.['deletedAt'];
           if (updatedBookmark.deletedAt) {
             this.recordTombstone(patch.id, updatedBookmark.deletedAt, delClock);
-            bookmarks = bookmarks.filter((b) => b.id !== patch.id);
+            bookmarks[existingIndex] = updatedBookmark;
           } else {
             this.clearTombstone(patch.id);
             bookmarks[existingIndex] = updatedBookmark;
@@ -869,8 +870,70 @@ export class MutationLog {
           const delHlc =
             incoming.fieldClocks?.['deletedAt'] ??
             hlcFromLegacyTimestamp(delTime, delta.deviceId, delta.lamportTs);
-          this.recordTombstone(delta.entityId, delTime, delHlc);
-          bookmarks = bookmarks.filter((b) => b.id !== delta.entityId);
+          this.hlc = receiveHlc(this.hlc, delHlc);
+
+          const existingTombstoneClock = this.tombstoneClocks.get(delta.entityId);
+          const existingTombstoneAt = this.tombstones[delta.entityId];
+          const isStaleDelete = existingTombstoneClock
+            ? compareHlc(delHlc, existingTombstoneClock) < 0
+            : Boolean(
+                existingTombstoneAt &&
+                  new Date(delTime).getTime() < new Date(existingTombstoneAt).getTime(),
+              );
+
+          const hasBookmarkPayload = Boolean(incoming.id && incoming.url);
+          const existingIndex = bookmarks.findIndex((b) => b.id === delta.entityId);
+
+          if (existingIndex >= 0) {
+            const local = bookmarks[existingIndex]!;
+            const localDelClock = local.fieldClocks?.['deletedAt'];
+            const shouldApplyDelete =
+              !localDelClock || compareHlc(delHlc, localDelClock) >= 0;
+
+            if (shouldApplyDelete && !isStaleDelete) {
+              this.recordTombstone(delta.entityId, delTime, delHlc);
+              bookmarks[existingIndex] = hasBookmarkPayload
+                ? {
+                    ...reconcileBookmark(
+                      local,
+                      { ...incoming, deletedAt: delTime },
+                      deviceId,
+                      delta.deviceId,
+                      delta.lamportTs,
+                    ),
+                    deletedAt: delTime,
+                    fieldClocks: {
+                      ...(local.fieldClocks ?? {}),
+                      ...(incoming.fieldClocks ?? {}),
+                      deletedAt: delHlc,
+                    },
+                  }
+                : {
+                    ...local,
+                    deletedAt: delTime,
+                    updatedAt: delTime,
+                    fieldClocks: {
+                      ...(local.fieldClocks ?? {}),
+                      deletedAt: delHlc,
+                    },
+                  };
+            }
+          } else if (!isStaleDelete) {
+            this.recordTombstone(delta.entityId, delTime, delHlc);
+            if (hasBookmarkPayload) {
+              bookmarks = [
+                {
+                  ...incoming,
+                  deletedAt: delTime,
+                  fieldClocks: {
+                    ...(incoming.fieldClocks ?? {}),
+                    deletedAt: delHlc,
+                  },
+                },
+                ...bookmarks,
+              ];
+            }
+          }
           pulledCount++;
         } else {
           const restoreHlc =

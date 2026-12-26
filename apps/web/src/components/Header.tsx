@@ -51,6 +51,7 @@ export const Header: React.FC<HeaderProps> = (props) => {
   const storeSetSearchQuery = useLibraryStore((s) => s.setSearchQuery);
   const storePerformSync = useLibraryStore((s) => s.performSync);
   const storeIsSyncing = useLibraryStore((s) => s.isSyncing);
+  const storeSyncError = useLibraryStore((s) => s.syncError);
   const storePendingDeltasCount = useLibraryStore((s) => s.pendingDeltasCount);
 
   const storeViewLayout = useUIStore((s) => s.viewLayout);
@@ -377,7 +378,13 @@ export const Header: React.FC<HeaderProps> = (props) => {
           <button
             onClick={onSync}
             disabled={isSyncing}
-            title={isSyncing ? 'Syncing with zero-knowledge relay...' : 'Sync deltas with zero-knowledge relay'}
+            title={
+              isSyncing
+                ? 'Syncing with zero-knowledge relay...'
+                : storeSyncError
+                  ? `Sync issue: ${storeSyncError}`
+                  : 'Sync deltas with zero-knowledge relay'
+            }
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -390,9 +397,11 @@ export const Header: React.FC<HeaderProps> = (props) => {
               fontWeight: 500,
               color: isSyncing
                 ? '#22c55e'
-                : pendingDeltasCount > 0
-                  ? 'var(--amber)'
-                  : 'var(--text-secondary)',
+                : storeSyncError
+                  ? '#f87171'
+                  : pendingDeltasCount > 0
+                    ? 'var(--amber)'
+                    : 'var(--text-secondary)',
             }}
           >
             <span
@@ -401,9 +410,11 @@ export const Header: React.FC<HeaderProps> = (props) => {
               style={{
                 background: isSyncing
                   ? '#22c55e'
-                  : pendingDeltasCount > 0
-                    ? '#f59e0b'
-                    : 'var(--text-muted)',
+                  : storeSyncError
+                    ? '#ef4444'
+                    : pendingDeltasCount > 0
+                      ? '#f59e0b'
+                      : 'var(--text-muted)',
                 boxShadow: isSyncing ? '0 0 8px rgba(34, 197, 94, 0.75)' : 'none',
               }}
             />
@@ -662,9 +673,11 @@ export const Header: React.FC<HeaderProps> = (props) => {
                     style={{
                       background: isSyncing
                         ? '#22c55e'
-                        : pendingDeltasCount > 0
-                          ? '#f59e0b'
-                          : 'var(--text-muted)',
+                        : storeSyncError
+                          ? '#ef4444'
+                          : pendingDeltasCount > 0
+                            ? '#f59e0b'
+                            : 'var(--text-muted)',
                       boxShadow: isSyncing ? '0 0 8px rgba(34, 197, 94, 0.75)' : 'none',
                     }}
                   />

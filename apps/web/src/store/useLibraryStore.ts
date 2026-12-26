@@ -130,6 +130,24 @@ function broadcastTabStateChange(): void {
   } catch {}
 }
 
+function recordSyncOutcome(res: {
+  success: boolean;
+  skipped?: boolean;
+  reason?: string;
+  error?: string;
+}): void {
+  if (res.skipped) return;
+  if (res.success) {
+    if (useLibraryStore.getState().syncError !== null) {
+      useLibraryStore.setState({ syncError: null });
+    }
+    return;
+  }
+  const message =
+    res.error?.trim() || 'Sync failed. Changes remain saved locally and will retry.';
+  useLibraryStore.setState({ syncError: message });
+}
+
 function flushScheduledSync(): void {
   if (syncDebounceTimer) {
     clearTimeout(syncDebounceTimer);
@@ -150,6 +168,7 @@ function flushScheduledSync(): void {
   void engine
     .sync()
     .then((res) => {
+      recordSyncOutcome(res);
       if (res.success) {
         notifyExtensionBridge();
         broadcastTabStateChange();
@@ -159,7 +178,10 @@ function flushScheduledSync(): void {
         flushScheduledSync();
       }
     })
-    .catch(() => {});
+    .catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : 'Sync failed.';
+      useLibraryStore.setState({ syncError: message });
+    });
 }
 
 function scheduleSyncAndNotifyBridge(): void {
@@ -223,6 +245,7 @@ export interface LibraryState {
   pendingDeltasCount: number;
   masterKeyBase64: string;
   isSyncing: boolean;
+  syncError: string | null;
   hasCompletedInitialPull: boolean;
   storageWriteError: string | null;
   syncServerUrl: string;
@@ -258,6 +281,7 @@ export interface LibraryState {
   setActiveSection: (section: 'library' | 'vault') => void;
   setSyncServerUrl: (url: string) => void;
   dismissStorageWriteError: () => void;
+  dismissSyncError: () => void;
 
   addBookmark: (input: CreateBookmarkInput) => Bookmark;
   updateBookmark: (id: string, input: UpdateBookmarkInput) => Bookmark | null;
@@ -317,7 +341,14 @@ export interface LibraryState {
   importMasterKey: (b64: string) => { success: boolean; error?: string };
   performSync: (
     forceFullPush?: boolean,
-  ) => Promise<{ success: boolean; pulledCount?: number; pushedCount?: number; error?: string }>;
+  ) => Promise<{
+    success: boolean;
+    pulledCount?: number;
+    pushedCount?: number;
+    skipped?: boolean;
+    reason?: 'already_syncing' | 'lock_busy';
+    error?: string;
+  }>;
   exportFullBackup: () => FullBackupPayload;
   restoreFullBackup: (
     backup: FullBackupPayload,
@@ -343,6 +374,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   pendingDeltasCount: engine.getPendingDeltasCount(),
   masterKeyBase64: engine.getMasterKeyBase64(),
   isSyncing: engine.getIsSyncing(),
+  syncError: null,
   hasCompletedInitialPull: engine.getHasCompletedInitialPull(),
   storageWriteError: getLastStorageWriteError(),
   syncServerUrl: getInitialServerUrl(),
@@ -399,6 +431,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     engine.setSyncServerUrl(url);
   },
   dismissStorageWriteError: () => set({ storageWriteError: null }),
+  dismissSyncError: () => set({ syncError: null }),
 
   logAudit: (type, status, details = {}, errorMessage) => {
     const entry: AuditEvent = {
@@ -736,6 +769,10 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
 
   performSync: async (forceFullPush = false) => {
     const res = await engine.sync(forceFullPush);
+    recordSyncOutcome(res);
+    if (res.skipped) {
+      return res;
+    }
     if (res.success) {
       if (res.pulledCount > 0) get().logAudit('sync_pull', 'success', { pulledCount: res.pulledCount });
       if (res.pushedCount > 0) get().logAudit('sync_push', 'success', { pushedCount: res.pushedCount });
@@ -874,7 +911,15 @@ if (typeof window !== 'undefined') {
       pendingFlushAfterCurrentSync = true;
       return;
     }
-    engine.sync().catch(() => {});
+    void engine
+      .sync()
+      .then((res) => {
+        recordSyncOutcome(res);
+      })
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : 'Sync failed.';
+        useLibraryStore.setState({ syncError: message });
+      });
   };
 
   const syncStream = new SyncEventStream({

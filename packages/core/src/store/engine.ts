@@ -620,10 +620,18 @@ export class LocalStoreEngine {
     });
   }
 
+  private computeVaultSignature(b: Bookmark): string {
+    const rest: Record<string, unknown> = { ...(b as unknown as Record<string, unknown>) };
+    delete rest['ciphertext'];
+    delete rest['nonce'];
+    const payload = JSON.stringify(rest);
+    return uint8ArrayToHex(sha256(new TextEncoder().encode(payload)));
+  }
+
   private serializeBookmarkForStorage(b: Bookmark, isVaultUnlocked: boolean): Record<string, unknown> {
     if (b.isVault) {
-      const signature = `${b.updatedAt}|${b.isPinned}|${b.isFavorite}|${b.isArchived}|${b.collectionId || ''}|${b.deletedAt || ''}`;
       if (isVaultUnlocked && b.url && b.title !== 'Locked Vault Item') {
+        const signature = this.computeVaultSignature(b);
         const cached = this.sealedVaultEnvelopes.get(b.id);
         if (cached && cached.signature === signature) {
           return cached.envelope;
@@ -3439,12 +3447,22 @@ export class LocalStoreEngine {
     success: boolean;
     pulledCount: number;
     pushedCount: number;
+    skipped?: boolean;
+    reason?: 'already_syncing' | 'lock_busy';
     statusCode?: number;
     retryAfterMs?: number;
     upgradeRequired?: boolean;
     error?: string;
   }> {
-    if (this.isSyncing) return { success: false, pulledCount: 0, pushedCount: 0 };
+    if (this.isSyncing) {
+      return {
+        success: false,
+        pulledCount: 0,
+        pushedCount: 0,
+        skipped: true,
+        reason: 'already_syncing',
+      };
+    }
 
     const lockResult = await this.withCrossTabSyncLock(async () => {
       const first = await this.runSyncCycle(forceFullPush);
@@ -3462,7 +3480,13 @@ export class LocalStoreEngine {
       return first;
     });
     if (!lockResult.acquired || !lockResult.value) {
-      return { success: false, pulledCount: 0, pushedCount: 0 };
+      return {
+        success: false,
+        pulledCount: 0,
+        pushedCount: 0,
+        skipped: true,
+        reason: 'lock_busy',
+      };
     }
     return lockResult.value;
   }
@@ -3471,12 +3495,22 @@ export class LocalStoreEngine {
     success: boolean;
     pulledCount: number;
     pushedCount: number;
+    skipped?: boolean;
+    reason?: 'already_syncing' | 'lock_busy';
     statusCode?: number;
     retryAfterMs?: number;
     upgradeRequired?: boolean;
     error?: string;
   }> {
-    if (this.isSyncing) return { success: false, pulledCount: 0, pushedCount: 0 };
+    if (this.isSyncing) {
+      return {
+        success: false,
+        pulledCount: 0,
+        pushedCount: 0,
+        skipped: true,
+        reason: 'already_syncing',
+      };
+    }
     this.isSyncing = true;
     this.notify();
 

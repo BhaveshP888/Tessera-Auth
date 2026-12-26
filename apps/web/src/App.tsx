@@ -41,6 +41,10 @@ export const App: React.FC = () => {
   const trashToast = useLibraryStore((s) => s.trashToast);
   const storageWriteError = useLibraryStore((s) => s.storageWriteError);
   const dismissStorageWriteError = useLibraryStore((s) => s.dismissStorageWriteError);
+  const syncError = useLibraryStore((s) => s.syncError);
+  const dismissSyncError = useLibraryStore((s) => s.dismissSyncError);
+  const performSync = useLibraryStore((s) => s.performSync);
+  const isSyncing = useLibraryStore((s) => s.isSyncing);
   const dismissTrashToast = useLibraryStore((s) => s.dismissTrashToast);
   const undoDelete = useLibraryStore((s) => s.undoDelete);
   const searchQuery = useLibraryStore((s) => s.searchQuery);
@@ -136,6 +140,56 @@ export const App: React.FC = () => {
               >
                 <X size={14} />
               </button>
+            </div>
+          )}
+          {syncError && (
+            <div
+              role="status"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                margin: '12px 24px 0',
+                padding: '9px 14px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'rgba(245, 158, 11, 0.12)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                color: 'var(--amber)',
+                fontSize: '12px',
+                lineHeight: 1.4,
+              }}
+            >
+              <span>
+                <strong>Sync issue:</strong> {syncError}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  onClick={() => void performSync()}
+                  disabled={isSyncing}
+                  style={{
+                    color: 'inherit',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    padding: '2px 8px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                    cursor: isSyncing ? 'default' : 'pointer',
+                    opacity: isSyncing ? 0.6 : 1,
+                  }}
+                >
+                  {isSyncing ? 'Retrying…' : 'Retry'}
+                </button>
+                <button
+                  type="button"
+                  onClick={dismissSyncError}
+                  aria-label="Dismiss sync issue"
+                  style={{ color: 'inherit', padding: '2px', cursor: 'pointer' }}
+                >
+                  <X size={14} />
+                </button>
+              </div>
             </div>
           )}
           {/* Vault locked hero state */}
