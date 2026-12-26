@@ -364,6 +364,70 @@ describe('Next reliability fixes (vault cache key, remote Trash, lock skip)', ()
     expect(devA.getHasCompletedInitialPull()).toBe(true);
   });
 
+  it('restores the latest self-device vault_config across [t1, t2] on same page and across pull pages', async () => {
+    const relayLog: Array<{ seq: number; delta: SyncDelta }> = [];
+    let pageSize = 200;
+    const makeTransport = () => ({
+      async push({ deltas }: { deltas: SyncDelta[] }) {
+        const startSeq = relayLog.length + 1;
+        for (const delta of deltas) {
+          relayLog.push({ seq: relayLog.length + 1, delta });
+        }
+        return {
+          success: true,
+          startSeq,
+          endSeq: relayLog.length,
+          latestSeq: relayLog.length,
+          accepted: deltas.length,
+          duplicates: 0,
+        };
+      },
+      async pull({ sinceCursor }: { sinceCursor: number }) {
+        const slice = relayLog.filter((e) => e.seq > sinceCursor).slice(0, pageSize);
+        const nextCursor = slice.length > 0 ? slice[slice.length - 1]!.seq : sinceCursor;
+        return {
+          success: true,
+          deltas: slice.map((e) => e.delta),
+          nextCursor,
+          hasMore: nextCursor < relayLog.length,
+        };
+      },
+    });
+
+    const devA = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      deviceId: 'dev-A',
+      syncTransport: makeTransport(),
+    });
+    devA.setupVault('1111111', 5, 5);
+    await devA.sync();
+    const firstKeyEnvelope = devA.getVaultConfig().encryptedVaultKeyWithPin;
+    expect(firstKeyEnvelope).toBeTruthy();
+
+    // Push a second config (t2) with a different PIN via global wipe + re-setup.
+    devA.wipeVault({ scope: 'global' });
+    await devA.sync();
+    devA.setupVault('2222222', 5, 5);
+    await devA.sync();
+    const latestKeyEnvelope = devA.getVaultConfig().encryptedVaultKeyWithPin;
+    expect(latestKeyEnvelope).toBeTruthy();
+    expect(latestKeyEnvelope).not.toBe(firstKeyEnvelope);
+
+    // 1. Same-page re-pull after local wipe must land on t2 (2222222), not stale t1 (1111111).
+    pageSize = 200;
+    devA.wipeVault({ scope: 'local' });
+    await devA.sync();
+    expect(devA.getVaultConfig().isConfigured).toBe(true);
+    expect(devA.getVaultConfig().encryptedVaultKeyWithPin).toBe(latestKeyEnvelope);
+
+    // 2. Cross-page re-pull (1 delta per page) must also land on t2, not stale t1.
+    pageSize = 1;
+    devA.wipeVault({ scope: 'local' });
+    await devA.sync();
+    expect(devA.getVaultConfig().isConfigured).toBe(true);
+    expect(devA.getVaultConfig().encryptedVaultKeyWithPin).toBe(latestKeyEnvelope);
+  });
+
   it('preserves newer local fieldClocks during remote tombstone merge and skips pulledCount for stale tombstones', () => {
     const masterKey = new Uint8Array(32).fill(11);
     const createdAt = '2026-12-26T10:00:00.000Z';

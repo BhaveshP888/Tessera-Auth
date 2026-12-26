@@ -40,6 +40,7 @@ export interface ReconcileParams {
   localTags: Tag[];
   localVaultConfigUpdatedAt?: string;
   localVaultConfigHlc?: HlcTimestamp;
+  allowSelfVaultRestore?: boolean;
   masterKey: Uint8Array;
   vaultMasterKey: Uint8Array | null;
   deviceId: string;
@@ -536,10 +537,16 @@ export class MutationLog {
       }
     };
 
+    const allowSelfVaultRestore =
+      params.allowSelfVaultRestore ?? (!localVaultConfigUpdatedAt && !localVaultConfigHlc);
+
     for (const delta of deltas) {
-      const allowSelfVaultRestore =
-        delta.entityType === 'vault_config' && !vaultConfigUpdatedAt && !vaultConfigHlc;
-      if (delta.deviceId === deviceId && !allowSelfVaultRestore) continue;
+      if (
+        delta.deviceId === deviceId &&
+        !(allowSelfVaultRestore && delta.entityType === 'vault_config')
+      ) {
+        continue;
+      }
 
       // 0. Handle Private Vault configuration deltas (HLC LWW)
       if (delta.entityType === 'vault_config') {

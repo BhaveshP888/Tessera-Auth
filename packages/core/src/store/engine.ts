@@ -3624,6 +3624,12 @@ export class LocalStoreEngine {
         statusCode === 426 || statusCode === 429 || statusCode === 503;
 
       if (!shouldSkipPullForBackpressure) {
+        // Capture initial empty-vault state once for the entire paginated pull so
+        // multiple self-device vault_config deltas (same page or across pages) reconcile
+        // to the newest HLC instead of stopping at the first one.
+        const allowSelfVaultRestore =
+          !this.vaultConfig.updatedAt && !this.vaultConfig.hlc;
+
         for (let page = 0; page < SYNC_PULL_MAX_PAGES; page++) {
           const pullRes = await transport.pull({
             deviceId: this.deviceId,
@@ -3668,6 +3674,7 @@ export class LocalStoreEngine {
               localTags: this.tags,
               localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
               localVaultConfigHlc: this.vaultConfig.hlc,
+              allowSelfVaultRestore,
               masterKey: this.masterKey,
               vaultMasterKey: this.vaultSession.isUnlocked()
                 ? this.vaultSession.getVaultMasterKey()!
