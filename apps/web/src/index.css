@@ -399,6 +399,26 @@ kbd {
   display: none !important;
 }
 
+.bookmark-compact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.bookmark-compact-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.bookmark-compact-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 @media (max-width: 720px) {
   .hide-on-mobile {
     display: none !important;
@@ -423,15 +443,45 @@ kbd {
     padding: 12px 14px 4px 14px !important;
   }
 
-  /* Grid & List mobile adjustments */
-  .bookmark-grid-container {
+  .bookmark-bulk-toolbar {
+    padding: 10px 14px 0 14px !important;
+  }
+
+  /* Grid, Gallery, List & Table mobile adjustments */
+  .bookmark-grid-container,
+  .bookmark-gallery-container {
     padding: 12px 14px !important;
     grid-template-columns: 1fr !important;
     gap: 10px !important;
   }
 
-  .bookmark-list-container {
+  .bookmark-list-container,
+  .bookmark-table-container {
     padding: 10px 14px !important;
+  }
+
+  .bookmark-compact-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .bookmark-compact-meta {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-left: 26px;
+  }
+
+  .bookmark-compact-tags {
+    flex: 1;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .bookmark-compact-mobile-domain {
+    max-width: 150px;
   }
 
   /* Mobile card action accessibility (touch screens have no hover) */

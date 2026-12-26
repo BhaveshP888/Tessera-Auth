@@ -20,6 +20,7 @@ import { getCollectionColor, isPrivateOrLocalHost, sanitizeFaviconUrl } from '@t
 import { CollectionIcon } from './CollectionIcon.js';
 import type { SortOption } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
+import { useIsMobile } from '../hooks/useIsMobile.js';
 
 const failedViewFaviconUrls = new Set<string>();
 const failedViewPreviewUrls = new Set<string>();
@@ -598,6 +599,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
   onSelectTag,
 }) => {
   const [failedFavicons, setFailedFavicons] = useState<Set<string>>(() => new Set());
+  const isMobile = useIsMobile();
   const collectionMap = useMemo(
     () => new Map(collections.map((c) => [c.id, c])),
     [collections],
@@ -630,8 +632,374 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
     cursor: 'pointer',
   };
 
+  if (isMobile) {
+    const mobileSortPill = (
+      label: string,
+      isActive: boolean,
+      asc: boolean,
+      onClick: () => void,
+    ) => (
+      <button
+        type="button"
+        onClick={onClick}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '3px',
+          padding: '4px 8px',
+          borderRadius: 'var(--radius-sm)',
+          border: `1px solid ${isActive ? 'var(--border-hover)' : 'var(--border)'}`,
+          background: isActive ? 'var(--surface-active)' : 'var(--bg-secondary)',
+          color: isActive ? 'var(--text-primary)' : 'var(--text-muted)',
+          fontSize: '10.5px',
+          fontWeight: 600,
+          textTransform: 'uppercase',
+          letterSpacing: '0.03em',
+          cursor: 'pointer',
+        }}
+      >
+        <span>{label}</span>
+        {isActive && renderSortArrow(asc)}
+      </button>
+    );
+
+    return (
+      <div className="bookmark-table-container" style={{ padding: '10px 14px 16px 14px' }}>
+        <div
+          style={{
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--surface)',
+            overflow: 'hidden',
+          }}
+        >
+          {/* Mobile Sortable Header */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              padding: '8px 10px',
+              background: 'var(--bg-secondary)',
+              borderBottom: '1px solid var(--border)',
+              flexWrap: 'wrap',
+            }}
+          >
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={allSelected}
+              aria-label="Select all rows"
+              onClick={onToggleSelectAll}
+              style={{
+                width: '16px',
+                height: '16px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderRadius: '3px',
+                border: `1px solid ${allSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
+                background: allSelected ? 'var(--accent)' : 'transparent',
+                color: allSelected ? 'var(--accent-contrast)' : 'transparent',
+                cursor: 'pointer',
+                padding: 0,
+              }}
+            >
+              <Check size={10} strokeWidth={3} />
+            </button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+              {mobileSortPill(
+                'Title',
+                sortBy === 'title_asc' || sortBy === 'title_desc',
+                sortBy === 'title_asc',
+                toggleTitleSort,
+              )}
+              {mobileSortPill(
+                'Domain',
+                sortBy === 'domain',
+                true,
+                () => onChangeSort('domain'),
+              )}
+              {mobileSortPill(
+                isTrashView ? 'Deleted' : sortBy === 'updated' ? 'Updated' : 'Added',
+                sortBy === 'newest' || sortBy === 'oldest' || sortBy === 'updated',
+                sortBy === 'oldest',
+                toggleDateSort,
+              )}
+            </div>
+          </div>
+
+          {/* Mobile Stacked Rows */}
+          {bookmarks.map((bookmark, index) => {
+            const isSelected = selectedIds.has(bookmark.id);
+            const domain = getDomain(bookmark.url);
+            const favicon =
+              sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) ||
+              getFallbackFavicon(bookmark.url);
+            const showFavicon = Boolean(
+              favicon &&
+                !failedFavicons.has(favicon) &&
+                !failedViewFaviconUrls.has(favicon),
+            );
+            const collection = bookmark.collectionId
+              ? collectionMap.get(bookmark.collectionId)
+              : undefined;
+            const dateIso = isTrashView
+              ? bookmark.deletedAt || bookmark.createdAt
+              : sortBy === 'updated'
+                ? bookmark.updatedAt || bookmark.createdAt
+                : bookmark.createdAt;
+            const isLast = index === bookmarks.length - 1;
+
+            return (
+              <div
+                key={bookmark.id}
+                style={{
+                  padding: '10px 10px 8px 10px',
+                  borderBottom: isLast ? 'none' : '1px solid var(--border)',
+                  background: isSelected ? 'var(--surface-active)' : 'transparent',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', minWidth: 0 }}>
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isSelected}
+                    aria-label={`Select ${bookmark.title}`}
+                    onClick={() => onToggleSelect(bookmark.id)}
+                    style={{
+                      width: '16px',
+                      height: '16px',
+                      marginTop: '2px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      borderRadius: '3px',
+                      border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--border-hover)'}`,
+                      background: isSelected ? 'var(--accent)' : 'transparent',
+                      color: isSelected ? 'var(--accent-contrast)' : 'transparent',
+                      cursor: 'pointer',
+                      padding: 0,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Check size={10} strokeWidth={3} />
+                  </button>
+                  <span
+                    style={{
+                      width: '15px',
+                      height: '15px',
+                      marginTop: '2px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {showFavicon ? (
+                      <img
+                        src={favicon}
+                        alt=""
+                        width={15}
+                        height={15}
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={() => {
+                          failedViewFaviconUrls.add(favicon);
+                          setFailedFavicons((prev) => new Set(prev).add(favicon));
+                        }}
+                        style={{ width: '15px', height: '15px', borderRadius: '3px', display: 'block' }}
+                      />
+                    ) : (
+                      <Globe size={12} style={{ color: 'var(--text-muted)' }} />
+                    )}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0 }}>
+                      {bookmark.isVault && (
+                        <Lock size={11} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+                      )}
+                      {bookmark.isPinned && (
+                        <Pin
+                          size={11}
+                          fill="currentColor"
+                          style={{ color: 'var(--accent)', flexShrink: 0 }}
+                        />
+                      )}
+                      <a
+                        href={bookmark.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          fontSize: '13px',
+                          fontWeight: 500,
+                          color: 'var(--text-primary)',
+                          textDecoration: 'none',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {bookmark.title}
+                      </a>
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        flexWrap: 'wrap',
+                        marginTop: '2px',
+                        fontSize: '11px',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <span style={{ fontFamily: 'var(--font-mono)' }}>{domain}</span>
+                      {collection && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          <span>·</span>
+                          <CollectionIcon
+                            icon={collection.icon}
+                            color={getCollectionColor(collection.name, collection.color)}
+                            size={10}
+                            dotSize={6}
+                            fallback="dot"
+                          />
+                          <span>{collection.name}</span>
+                        </span>
+                      )}
+                      <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10.5px' }}>
+                        · {formatShortDate(dateIso)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '6px',
+                    paddingLeft: '24px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                    {bookmark.tags.slice(0, 3).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => onSelectTag(tag)}
+                        style={{
+                          fontSize: '10px',
+                          fontFamily: 'var(--font-mono)',
+                          padding: '1px 5px',
+                          borderRadius: '4px',
+                          background: 'var(--bg-secondary)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-muted)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        #{tag}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '1px', marginLeft: 'auto' }}>
+                    {isTrashView ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onRestore(bookmark.id)}
+                          title="Restore"
+                          aria-label={`Restore ${bookmark.title}`}
+                          style={iconActionStyle}
+                        >
+                          <RotateCcw size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onPurge(bookmark.id)}
+                          title="Delete forever"
+                          aria-label={`Delete ${bookmark.title} forever`}
+                          style={{ ...iconActionStyle, color: '#f87171' }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onToggleFavorite(bookmark.id)}
+                          title={bookmark.isFavorite ? 'Unfavorite' : 'Favorite'}
+                          aria-label={bookmark.isFavorite ? 'Unfavorite' : 'Favorite'}
+                          style={{
+                            ...iconActionStyle,
+                            color: bookmark.isFavorite ? '#facc15' : 'var(--text-muted)',
+                          }}
+                        >
+                          <Star size={13} fill={bookmark.isFavorite ? 'currentColor' : 'none'} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onTogglePin(bookmark.id)}
+                          title={bookmark.isPinned ? 'Unpin' : 'Pin'}
+                          aria-label={bookmark.isPinned ? 'Unpin' : 'Pin'}
+                          style={{
+                            ...iconActionStyle,
+                            color: bookmark.isPinned ? 'var(--accent)' : 'var(--text-muted)',
+                          }}
+                        >
+                          <Pin size={13} fill={bookmark.isPinned ? 'currentColor' : 'none'} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onEdit(bookmark)}
+                          title="Edit"
+                          aria-label={`Edit ${bookmark.title}`}
+                          style={iconActionStyle}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onToggleArchive(bookmark.id)}
+                          title={bookmark.isArchived ? 'Unarchive' : 'Archive'}
+                          aria-label={bookmark.isArchived ? 'Unarchive' : 'Archive'}
+                          style={iconActionStyle}
+                        >
+                          <Archive size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDelete(bookmark.id)}
+                          title="Move to Trash"
+                          aria-label={`Move ${bookmark.title} to Trash`}
+                          style={iconActionStyle}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div style={{ padding: '12px 28px 16px 28px', overflowX: 'auto' }}>
+    <div className="bookmark-table-container" style={{ padding: '12px 28px 16px 28px', overflowX: 'auto' }}>
       <table
         style={{
           width: '100%',

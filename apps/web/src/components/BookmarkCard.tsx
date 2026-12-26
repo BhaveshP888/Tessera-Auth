@@ -185,7 +185,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
           transition: 'background-color 0.12s ease, border-color 0.12s ease',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '14px' }}>
+        <div className="bookmark-compact-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
             {onToggleSelect && (
               <SelectionCheckbox
@@ -243,6 +243,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                 href={bookmark.url}
                 target="_blank"
                 rel="noopener noreferrer"
+                className="bookmark-compact-title"
                 style={{
                   fontSize: '13px',
                   fontWeight: 500,
@@ -251,39 +252,59 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
+                  minWidth: 0,
                 }}
                 onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--accent)')}
                 onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
               >
                 {bookmark.title}
               </a>
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
+              <span
+                className="hide-on-mobile"
+                style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', flexShrink: 0 }}
+              >
                 {domain}
               </span>
             </div>
           </div>
 
           {/* Tags & Actions */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-            {(bookmark.tags || []).slice(0, 2).map((tag) => (
-              <button
-                key={tag}
-                onClick={() => onSelectTag(tag)}
+          <div className="bookmark-compact-meta">
+            <div className="bookmark-compact-tags">
+              <span
+                className="show-on-mobile bookmark-compact-mobile-domain"
                 style={{
                   fontSize: '10.5px',
+                  color: 'var(--text-muted)',
                   fontFamily: 'var(--font-mono)',
-                  padding: '2px 6px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'var(--accent-dim)',
-                  color: 'var(--accent-text)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
                 }}
               >
-                #{tag}
-              </button>
-            ))}
+                {domain}
+              </span>
+              {(bookmark.tags || []).slice(0, 2).map((tag) => (
+                <button
+                  key={tag}
+                  onClick={() => onSelectTag(tag)}
+                  style={{
+                    fontSize: '10.5px',
+                    fontFamily: 'var(--font-mono)',
+                    padding: '2px 6px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--accent-dim)',
+                    color: 'var(--accent-text)',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  #{tag}
+                </button>
+              ))}
+            </div>
 
             {/* Quick Actions (Hover) */}
-            <div className="bookmark-card-actions" style={{ display: 'flex', alignItems: 'center', gap: '2px', opacity: isHovered ? 1 : 0.75, transition: 'opacity 0.15s ease', zIndex: 5 }}>
+            <div className="bookmark-card-actions" style={{ display: 'flex', alignItems: 'center', gap: '2px', opacity: isHovered ? 1 : 0.75, transition: 'opacity 0.15s ease', zIndex: 5, flexShrink: 0 }}>
             {isTrashed ? (
               <>
                 <button
