@@ -69,6 +69,7 @@ export const SettingsModal: React.FC = () => {
   const setSyncServerUrl = useLibraryStore((s) => s.setSyncServerUrl);
   const performSync = useLibraryStore((s) => s.performSync);
   const isSyncing = useLibraryStore((s) => s.isSyncing);
+  const deviceId = useLibraryStore((s) => s.deviceId);
   const hasDemoBookmarks = useLibraryStore((s) =>
     s.bookmarks.some((b) => b.id.startsWith(DEMO_BOOKMARK_PREFIX)),
   );
@@ -549,6 +550,33 @@ export const SettingsModal: React.FC = () => {
                     <span>Clear Demo Bookmarks</span>
                   </button>
                 )}
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  paddingTop: '10px',
+                  marginTop: '4px',
+                  borderTop: '1px solid var(--border)',
+                  fontSize: '11.5px',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                <span>Device ID</span>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    fontFamily: 'var(--font-mono)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--green)' }} />
+                  <span>{deviceId}</span>
+                </span>
               </div>
             </div>
           )}

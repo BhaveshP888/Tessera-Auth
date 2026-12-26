@@ -93,7 +93,6 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const storeIsVaultConfigured = useLibraryStore((s) => s.vaultConfig.isConfigured);
   const storeIsVaultUnlocked = useLibraryStore((s) => s.isVaultUnlocked);
   const storeLockVault = useLibraryStore((s) => s.lockVault);
-  const storeDeviceId = useLibraryStore((s) => s.deviceId);
 
   const storeIsSidebarOpen = useUIStore((s) => s.isSidebarOpen);
   const storeSetSidebarOpen = useUIStore((s) => s.setSidebarOpen);
@@ -140,7 +139,6 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const onOpenVaultSettingsModal =
     props.onOpenVaultSettingsModal || (() => storeOpenModal('vault-settings'));
   const onLockVault = props.onLockVault || storeLockVault;
-  const deviceId = props.deviceId || storeDeviceId;
 
   const trashedBookmarksCount = storeTrashCount;
   const [isAddingCollection, setIsAddingCollection] = useState(false);
@@ -684,21 +682,6 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             </button>
           );
         })}
-
-        {/* Device Status Dot at bottom */}
-        <div
-          title={`Device: ${deviceId}`}
-          style={{
-            marginTop: 'auto',
-            paddingTop: '10px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: '100%',
-          }}
-        >
-          <div style={{ width: '7px', height: '7px', borderRadius: '50%', background: 'var(--green)' }} />
-        </div>
       </aside>
     );
   }
@@ -1090,26 +1073,6 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             );
           })}
         </div>
-      </div>
-
-      {/* Footer Device Identifier */}
-      <div
-        style={{
-          marginTop: 'auto',
-          paddingTop: '12px',
-          borderTop: '1px solid var(--border)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '6px',
-          fontSize: '11px',
-          color: 'var(--text-muted)',
-          fontFamily: 'var(--font-mono)',
-        }}
-      >
-        <div style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--green)' }} />
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {deviceId}
-        </span>
       </div>
     </>
   );
