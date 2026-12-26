@@ -115,48 +115,69 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const [isPinned, setIsPinned] = useState(false);
   const [autofillStatus, setAutofillStatus] = useState<string | null>(null);
 
+  const isEditingVaultLocked = Boolean(bookmarkToEdit?.isVault) && !isVaultUnlocked;
+  const isVaultToggleLocked = !isVaultUnlocked && !isVault;
+
   useEffect(() => {
-    if (isOpen) {
-      if (bookmarkToEdit) {
-        setUrl(bookmarkToEdit.url || '');
-        setTitle(bookmarkToEdit.title || '');
-        setDescription(bookmarkToEdit.description || '');
-        setNotes(bookmarkToEdit.notes || '');
-        setFaviconUrl(sanitizeFaviconUrl(bookmarkToEdit.faviconUrl, bookmarkToEdit.url));
-        setPreviewImageUrl(bookmarkToEdit.previewImageUrl || '');
-        setSelectedTags(bookmarkToEdit.tags || []);
-        setCollectionId(bookmarkToEdit.collectionId || null);
-        setIsVault(Boolean(bookmarkToEdit.isVault));
-        setIsFavorite(Boolean(bookmarkToEdit.isFavorite));
-        setIsPinned(Boolean(bookmarkToEdit.isPinned));
-      } else if (shareDraft && (shareDraft.url || shareDraft.title || shareDraft.text)) {
-        setUrl(shareDraft.url || '');
-        setTitle(shareDraft.title || '');
-        setDescription(shareDraft.text || '');
-        setNotes('');
-        setFaviconUrl('');
-        setPreviewImageUrl('');
-        setSelectedTags([]);
-        setCollectionId(null);
-        setIsVault(defaultIsVault);
-        setIsFavorite(false);
-        setIsPinned(false);
-      } else {
-        setUrl('');
-        setTitle('');
-        setDescription('');
-        setNotes('');
-        setFaviconUrl('');
-        setPreviewImageUrl('');
-        setSelectedTags([]);
-        setCollectionId(null);
-        setIsVault(defaultIsVault);
-        setIsFavorite(false);
-        setIsPinned(false);
-      }
+    if (!isOpen) return;
+    if (isEditingVaultLocked) {
+      // Immediately clear decrypted vault content from React state & close if auto-lock fires.
+      setUrl('');
+      setTitle('');
+      setDescription('');
+      setNotes('');
+      setFaviconUrl('');
+      setPreviewImageUrl('');
+      setSelectedTags([]);
+      setNewTagInput('');
+      setCollectionId(null);
+      setIsVault(false);
+      setIsFavorite(false);
+      setIsPinned(false);
       setAutofillStatus(null);
+      onClose();
+      return;
     }
-  }, [isOpen, bookmarkToEdit, defaultIsVault, shareDraft]);
+    if (bookmarkToEdit) {
+      setUrl(bookmarkToEdit.url || '');
+      setTitle(bookmarkToEdit.title || '');
+      setDescription(bookmarkToEdit.description || '');
+      setNotes(bookmarkToEdit.notes || '');
+      setFaviconUrl(sanitizeFaviconUrl(bookmarkToEdit.faviconUrl, bookmarkToEdit.url));
+      setPreviewImageUrl(bookmarkToEdit.previewImageUrl || '');
+      setSelectedTags(bookmarkToEdit.tags || []);
+      setCollectionId(bookmarkToEdit.collectionId || null);
+      setIsVault(Boolean(bookmarkToEdit.isVault));
+      setIsFavorite(Boolean(bookmarkToEdit.isFavorite));
+      setIsPinned(Boolean(bookmarkToEdit.isPinned));
+    } else if (shareDraft && (shareDraft.url || shareDraft.title || shareDraft.text)) {
+      setUrl(shareDraft.url || '');
+      setTitle(shareDraft.title || '');
+      setDescription(shareDraft.text || '');
+      setNotes('');
+      setFaviconUrl('');
+      setPreviewImageUrl('');
+      setSelectedTags([]);
+      setCollectionId(null);
+      setIsVault(isVaultUnlocked ? defaultIsVault : false);
+      setIsFavorite(false);
+      setIsPinned(false);
+    } else {
+      setUrl('');
+      setTitle('');
+      setDescription('');
+      setNotes('');
+      setFaviconUrl('');
+      setPreviewImageUrl('');
+      setSelectedTags([]);
+      setCollectionId(null);
+      setIsVault(isVaultUnlocked ? defaultIsVault : false);
+      setIsFavorite(false);
+      setIsPinned(false);
+    }
+    setAutofillStatus(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, bookmarkToEdit, defaultIsVault, shareDraft, isVaultUnlocked, isEditingVaultLocked]);
 
   const collectionOptions = useMemo(() => {
     const flat: Array<{ collection: Collection; depth: number }> = [];
@@ -261,6 +282,10 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     try {
       const finalUrl = normalizeUrlString(url);
       if (!finalUrl || !title.trim()) return;
+      if (isVault && !isVaultUnlocked) {
+        setAutofillStatus('Unlock Private Vault before saving Vault items.');
+        return;
+      }
 
       const sanitizedFavicon = sanitizeFaviconUrl(faviconUrl, finalUrl);
       const safeFavicon = sanitizedFavicon || getOriginFaviconUrl(finalUrl);
@@ -611,8 +636,16 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsVault(!isVault)}
-                  title="Store in Private Vault"
+                  disabled={isVaultToggleLocked}
+                  onClick={() => {
+                    if (!isVaultUnlocked && !isVault) return;
+                    setIsVault(!isVault);
+                  }}
+                  title={
+                    isVaultToggleLocked
+                      ? 'Unlock Private Vault first to store Vault items'
+                      : 'Store in Private Vault'
+                  }
                   style={{
                     flex: 1,
                     display: 'flex',
@@ -626,6 +659,8 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                     color: isVault ? 'var(--amber)' : 'var(--text-muted)',
                     fontSize: '11.5px',
                     fontWeight: 600,
+                    opacity: isVaultToggleLocked ? 0.5 : 1,
+                    cursor: isVaultToggleLocked ? 'not-allowed' : 'pointer',
                   }}
                 >
                   <Lock size={12} />

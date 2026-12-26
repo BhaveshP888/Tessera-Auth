@@ -33,6 +33,7 @@ export interface IVaultSessionManager {
  */
 export class VaultSessionManager implements IVaultSessionManager {
   private activeVaultMasterKey: Uint8Array | null = null;
+  private keyEpoch = 0;
 
   public isUnlocked(): boolean {
     return this.activeVaultMasterKey !== null;
@@ -42,6 +43,18 @@ export class VaultSessionManager implements IVaultSessionManager {
     return this.activeVaultMasterKey;
   }
 
+  public getKeyEpoch(): number {
+    return this.keyEpoch;
+  }
+
+  private setActiveKey(nextKey: Uint8Array): void {
+    if (this.activeVaultMasterKey) {
+      this.activeVaultMasterKey.fill(0);
+    }
+    this.activeVaultMasterKey = nextKey;
+    this.keyEpoch += 1;
+  }
+
   /**
    * Restores an active vault session directly from a 32-byte Vault Master Key.
    */
@@ -49,11 +62,7 @@ export class VaultSessionManager implements IVaultSessionManager {
     if (key.byteLength !== 32) {
       throw new Error('Vault key must be exactly 32 bytes');
     }
-    const keyCopy = new Uint8Array(key);
-    if (this.activeVaultMasterKey) {
-      this.activeVaultMasterKey.fill(0);
-    }
-    this.activeVaultMasterKey = keyCopy;
+    this.setActiveKey(new Uint8Array(key));
   }
 
   /**
@@ -68,24 +77,33 @@ export class VaultSessionManager implements IVaultSessionManager {
       return false;
     }
 
-    const salt = hexToUint8Array(config.pinSalt);
-    const pinKek = await derivePinKeyAsync(pin, salt);
-    const parts = (config.encryptedVaultKeyWithPin || '').split(':');
-    if (parts.length !== 2) return false;
-
-    const [ciphertextB64, nonceB64] = parts;
-    const unwrapResult = unwrapVaultKey(
-      ciphertextB64!,
-      nonceB64!,
-      pinKek,
-    );
-
-    if (!unwrapResult.data) {
+    let salt: Uint8Array;
+    try {
+      salt = hexToUint8Array(config.pinSalt);
+    } catch {
       return false;
     }
+    const pinKek = await derivePinKeyAsync(pin, salt);
+    try {
+      const parts = (config.encryptedVaultKeyWithPin || '').split(':');
+      if (parts.length !== 2) return false;
 
-    this.activeVaultMasterKey = unwrapResult.data;
-    return true;
+      const [ciphertextB64, nonceB64] = parts;
+      const unwrapResult = unwrapVaultKey(
+        ciphertextB64!,
+        nonceB64!,
+        pinKek,
+      );
+
+      if (!unwrapResult.data) {
+        return false;
+      }
+
+      this.setActiveKey(unwrapResult.data);
+      return true;
+    } finally {
+      pinKek.fill(0);
+    }
   }
 
   /**
@@ -95,35 +113,40 @@ export class VaultSessionManager implements IVaultSessionManager {
   public setup(pin: string, passphrase?: string, masterKey?: Uint8Array): VaultConfig {
     const pinSalt = generateVaultSalt();
     const pinKek = derivePinKey(pin, pinSalt);
+    try {
+      let vaultMasterKey: Uint8Array;
+      let isSyncEnabled = false;
+      let syncPassphraseSalt: string | undefined = undefined;
 
-    let vaultMasterKey: Uint8Array;
-    let isSyncEnabled = false;
-    let syncPassphraseSalt: string | undefined = undefined;
+      if (passphrase && masterKey) {
+        if (!(masterKey instanceof Uint8Array) || masterKey.byteLength !== 32) {
+          throw new Error('Master key must be exactly 32 bytes');
+        }
+        vaultMasterKey = deriveVaultMasterKeyFromPassphrase(passphrase, masterKey);
+        isSyncEnabled = true;
+        syncPassphraseSalt = uint8ArrayToHex(pinSalt);
+      } else {
+        vaultMasterKey = generateVaultMasterKey();
+      }
 
-    if (passphrase && masterKey) {
-      vaultMasterKey = deriveVaultMasterKeyFromPassphrase(passphrase, masterKey);
-      isSyncEnabled = true;
-      syncPassphraseSalt = uint8ArrayToHex(pinSalt);
-    } else {
-      vaultMasterKey = generateVaultMasterKey();
+      const wrappedKeyPin = wrapVaultKey(vaultMasterKey, pinKek);
+      this.setActiveKey(new Uint8Array(vaultMasterKey));
+      vaultMasterKey.fill(0);
+
+      return {
+        isConfigured: true,
+        pinSalt: uint8ArrayToHex(pinSalt),
+        pinHash: '',
+        wipeAfterAttempts: 5,
+        failedAttempts: 0,
+        isSyncEnabled,
+        syncPassphraseSalt,
+        encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
+        autoLockTimeoutMinutes: 5,
+      };
+    } finally {
+      pinKek.fill(0);
     }
-
-    const wrappedKeyPin = wrapVaultKey(vaultMasterKey, pinKek);
-
-    // Retain key in active memory
-    this.activeVaultMasterKey = new Uint8Array(vaultMasterKey);
-
-    return {
-      isConfigured: true,
-      pinSalt: uint8ArrayToHex(pinSalt),
-      pinHash: '',
-      wipeAfterAttempts: 5,
-      failedAttempts: 0,
-      isSyncEnabled,
-      syncPassphraseSalt,
-      encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
-      autoLockTimeoutMinutes: 5,
-    };
   }
 
   /**
@@ -140,24 +163,33 @@ export class VaultSessionManager implements IVaultSessionManager {
       return false;
     }
 
-    const salt = hexToUint8Array(config.pinSalt);
-    const pinKek = derivePinKey(pin, salt);
-    const parts = (config.encryptedVaultKeyWithPin || '').split(':');
-    if (parts.length !== 2) return false;
-
-    const [ciphertextB64, nonceB64] = parts;
-    const unwrapResult = unwrapVaultKey(
-      ciphertextB64!,
-      nonceB64!,
-      pinKek,
-    );
-
-    if (!unwrapResult.data) {
+    let salt: Uint8Array;
+    try {
+      salt = hexToUint8Array(config.pinSalt);
+    } catch {
       return false;
     }
+    const pinKek = derivePinKey(pin, salt);
+    try {
+      const parts = (config.encryptedVaultKeyWithPin || '').split(':');
+      if (parts.length !== 2) return false;
 
-    this.activeVaultMasterKey = unwrapResult.data;
-    return true;
+      const [ciphertextB64, nonceB64] = parts;
+      const unwrapResult = unwrapVaultKey(
+        ciphertextB64!,
+        nonceB64!,
+        pinKek,
+      );
+
+      if (!unwrapResult.data) {
+        return false;
+      }
+
+      this.setActiveKey(unwrapResult.data);
+      return true;
+    } finally {
+      pinKek.fill(0);
+    }
   }
 
   /**
@@ -168,6 +200,7 @@ export class VaultSessionManager implements IVaultSessionManager {
       this.activeVaultMasterKey.fill(0);
       this.activeVaultMasterKey = null;
     }
+    this.keyEpoch += 1;
   }
 
   /**
@@ -206,27 +239,51 @@ export class VaultSessionManager implements IVaultSessionManager {
       throw new Error('Cannot enable sync: Vault is locked.');
     }
 
+    if (!(masterKey instanceof Uint8Array) || masterKey.byteLength !== 32) {
+      throw new Error('Master key must be exactly 32 bytes');
+    }
+
     if (!isValidPin(userPin)) {
       throw new Error('Valid 7-digit PIN required to enable sync');
     }
 
-    // Deterministically derive synced vault master key
-    const syncedVaultMasterKey = deriveVaultMasterKeyFromPassphrase(passphrase, masterKey);
-    this.activeVaultMasterKey = new Uint8Array(syncedVaultMasterKey);
+    const pinParts = (config.encryptedVaultKeyWithPin || '').split(':');
+    if (pinParts.length !== 2 || !config.pinSalt) {
+      throw new Error('Vault PIN configuration is invalid.');
+    }
 
     const pinSalt = hexToUint8Array(config.pinSalt);
     const realPinKek = derivePinKey(userPin, pinSalt);
-    const wrappedKeyPin = wrapVaultKey(syncedVaultMasterKey, realPinKek);
+    try {
+      // Verify the supplied PIN actually unwraps the current vault key so a typo
+      // can never silently re-wrap the vault under an unintended PIN.
+      const verifyCheck = unwrapVaultKey(pinParts[0]!, pinParts[1]!, realPinKek);
+      if (!verifyCheck.data) {
+        throw new Error('Incorrect 7-digit PIN.');
+      }
+      verifyCheck.data.fill(0);
 
-    // The synced Vault Key differs from the local-only key, so any existing
-    // passkey envelope (wrapping the old key) must be removed and re-enrolled.
-    const { passkeyUnlock: _stalePasskey, ...configWithoutPasskey } = config;
-    return {
-      ...configWithoutPasskey,
-      isSyncEnabled: true,
-      syncPassphraseSalt: config.pinSalt,
-      encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
-    };
+      // Deterministically derive synced vault master key and zero the prior key.
+      const syncedVaultMasterKey = deriveVaultMasterKeyFromPassphrase(passphrase, masterKey);
+      try {
+        const wrappedKeyPin = wrapVaultKey(syncedVaultMasterKey, realPinKek);
+        this.setActiveKey(new Uint8Array(syncedVaultMasterKey));
+
+        // The synced Vault Key differs from the local-only key, so any existing
+        // passkey envelope (wrapping the old key) must be removed and re-enrolled.
+        const { passkeyUnlock: _stalePasskey, ...configWithoutPasskey } = config;
+        return {
+          ...configWithoutPasskey,
+          isSyncEnabled: true,
+          syncPassphraseSalt: config.pinSalt,
+          encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
+        };
+      } finally {
+        syncedVaultMasterKey.fill(0);
+      }
+    } finally {
+      realPinKek.fill(0);
+    }
   }
 
   /**
@@ -246,43 +303,51 @@ export class VaultSessionManager implements IVaultSessionManager {
     }
     const pinSalt = generateVaultSalt();
     const pinKek = derivePinKey(newPin, pinSalt);
-    const wrappedKeyPin = wrapVaultKey(vaultMasterKey, pinKek);
-    if (this.activeVaultMasterKey) {
-      this.activeVaultMasterKey.fill(0);
+    try {
+      const wrappedKeyPin = wrapVaultKey(vaultMasterKey, pinKek);
+      this.setActiveKey(new Uint8Array(vaultMasterKey));
+      return {
+        ...baseConfig,
+        isConfigured: true,
+        pinSalt: uint8ArrayToHex(pinSalt),
+        pinHash: '',
+        failedAttempts: 0,
+        encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
+      };
+    } finally {
+      pinKek.fill(0);
     }
-    this.activeVaultMasterKey = new Uint8Array(vaultMasterKey);
-    return {
-      ...baseConfig,
-      isConfigured: true,
-      pinSalt: uint8ArrayToHex(pinSalt),
-      pinHash: '',
-      failedAttempts: 0,
-      encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
-    };
   }
 
   /**
    * Restores a paired cloud vault on another device using the sync passphrase and sets a local PIN.
    */
   public restoreFromSync(passphrase: string, masterKey: Uint8Array, localPin: string): VaultConfig {
+    if (!(masterKey instanceof Uint8Array) || masterKey.byteLength !== 32) {
+      throw new Error('Master key must be exactly 32 bytes');
+    }
     const vaultMasterKey = deriveVaultMasterKeyFromPassphrase(passphrase, masterKey);
     const pinSalt = generateVaultSalt();
     const pinKek = derivePinKey(localPin, pinSalt);
-    const wrappedKeyPin = wrapVaultKey(vaultMasterKey, pinKek);
+    try {
+      const wrappedKeyPin = wrapVaultKey(vaultMasterKey, pinKek);
+      this.setActiveKey(new Uint8Array(vaultMasterKey));
 
-    this.activeVaultMasterKey = new Uint8Array(vaultMasterKey);
-
-    return {
-      isConfigured: true,
-      pinSalt: uint8ArrayToHex(pinSalt),
-      pinHash: '',
-      wipeAfterAttempts: 5,
-      failedAttempts: 0,
-      isSyncEnabled: true,
-      syncPassphraseSalt: uint8ArrayToHex(pinSalt),
-      encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
-      autoLockTimeoutMinutes: 5,
-    };
+      return {
+        isConfigured: true,
+        pinSalt: uint8ArrayToHex(pinSalt),
+        pinHash: '',
+        wipeAfterAttempts: 5,
+        failedAttempts: 0,
+        isSyncEnabled: true,
+        syncPassphraseSalt: uint8ArrayToHex(pinSalt),
+        encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
+        autoLockTimeoutMinutes: 5,
+      };
+    } finally {
+      vaultMasterKey.fill(0);
+      pinKek.fill(0);
+    }
   }
 
   /**
