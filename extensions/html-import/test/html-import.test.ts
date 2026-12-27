@@ -322,4 +322,16 @@ Line two","Fast runtime",https://bun.sh/docs,"Bookmarks Bar / Development","runt
     expect(raindropParsed.format).toBe('raindrop-csv');
     expect(raindropParsed.bookmarks[0]!.collectionPath).toEqual(['Root', 'Sub']);
   });
+
+  it('preserves empty nested subcollections in folderPaths when parsing HTML', () => {
+    const now = new Date().toISOString();
+    const collections: Collection[] = [
+      { id: 'c-parent', name: 'Parent', color: '#fff', parentId: null, sortOrder: 0, createdAt: now, updatedAt: now },
+      { id: 'c-empty', name: 'Empty Sub', color: '#fff', parentId: 'c-parent', sortOrder: 0, createdAt: now, updatedAt: now },
+    ];
+    const html = exportToNetscapeHtml([], collections);
+    const parsed = parseBookmarkFile(html, { fileName: 'tessera_bookmarks.html' });
+    expect(parsed.bookmarks).toEqual([]);
+    expect(parsed.folderPaths).toEqual([['Parent'], ['Parent', 'Empty Sub']]);
+  });
 });

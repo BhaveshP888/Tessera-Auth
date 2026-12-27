@@ -47,6 +47,8 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
   const storeAddTag = useLibraryStore((s) => s.addTag);
   const storeAddCollection = useLibraryStore((s) => s.addCollection);
   const storeLogAudit = useLibraryStore((s) => s.logAudit);
+  const exportFullBackup = useLibraryStore((s) => s.exportFullBackup);
+  const restoreFullBackup = useLibraryStore((s) => s.restoreFullBackup);
 
   const isOpen = props.isOpen !== undefined ? props.isOpen : storeIsOpen;
   const onClose = props.onClose || storeCloseModal;
@@ -63,7 +65,9 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
   const [executionOutput, setExecutionOutput] = useState<string | null>(null);
   const [importInput, setImportInput] = useState('');
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [isRestoringBackup, setIsRestoringBackup] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const backupFileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
@@ -105,6 +109,69 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
     reader.readAsText(file);
   };
 
+  const handleExportFullBackup = () => {
+    try {
+      const payload = exportFullBackup();
+      const json = JSON.stringify(payload, null, 2);
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `tessera-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+
+      onLogAudit('export_data', 'success', {
+        format: 'tessera_json',
+        bookmarks: payload.bookmarks.length,
+        collections: payload.collections.length,
+      });
+      setExecutionOutput(
+        `Exported full Tessera backup (${payload.bookmarks.length} bookmark(s), ${payload.collections.length} collection(s), ${payload.tags.length} tag(s)). Preserves pinned, favorites, notes, empty subcollections, icons, colors, and sealed Vault items.`,
+      );
+    } catch (err) {
+      const msg = (err as Error).message;
+      setExecutionOutput(`Backup Export Error: ${msg}`);
+      onLogAudit('export_data', 'error', { format: 'tessera_json' }, msg);
+    }
+  };
+
+  const handleRestoreFullBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    setIsRestoringBackup(true);
+    setExecutionOutput(null);
+
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const raw = String(event.target?.result ?? '');
+        const parsed = JSON.parse(raw) as unknown;
+        if (
+          !parsed ||
+          typeof parsed !== 'object' ||
+          !Array.isArray((parsed as { bookmarks?: unknown }).bookmarks)
+        ) {
+          throw new Error('Invalid Tessera backup JSON file.');
+        }
+        const res = await restoreFullBackup(parsed as ReturnType<typeof exportFullBackup>);
+        if (!res.success) {
+          setExecutionOutput(`Restore Error: ${res.error || 'Failed to restore backup.'}`);
+        } else {
+          setExecutionOutput(
+            `Restored ${res.restoredCount} bookmark(s) with full fidelity (pinned, favorites, notes, collections, icons, tags, and Vault items).`,
+          );
+        }
+      } catch (err) {
+        setExecutionOutput(`Restore Error: ${(err as Error).message}`);
+      } finally {
+        setIsRestoringBackup(false);
+      }
+    };
+    reader.readAsText(file);
+  };
+
   const handleExportHtml = () => {
     try {
       const htmlContent = exportToNetscapeHtml(bookmarks, collections);
@@ -139,10 +206,10 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
           return;
         }
 
-        const { format, bookmarks: parsedItems } = parseBookmarkFile(importInput, {
+        const { format, bookmarks: parsedItems, folderPaths } = parseBookmarkFile(importInput, {
           fileName: uploadedFileName ?? undefined,
         });
-        if (!parsedItems || parsedItems.length === 0) {
+        if ((!parsedItems || parsedItems.length === 0) && (!folderPaths || folderPaths.length === 0)) {
           throw new Error(
             'No valid bookmarks found. Supported formats: Netscape/Chrome HTML, Raindrop.io CSV, and Pocket HTML/CSV exports.',
           );
@@ -196,6 +263,11 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
           }
           return lastId;
         };
+
+        // Recreate all folder paths first so empty subcollections are preserved on import.
+        for (const path of folderPaths || []) {
+          ensureCollectionPath(path);
+        }
 
         for (const item of parsedItems) {
           const comparableUrl = normalizeComparableUrl(item.url);
@@ -350,6 +422,98 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
         </div>
 
         <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto', flex: 1 }}>
+          {/* Primary Full-Fidelity Tessera Backup Card */}
+          <div
+            style={{
+              padding: '14px 16px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--surface)',
+              border: '1px solid var(--accent)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+              <div style={{ flex: 1, minWidth: '200px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <ShieldCheck size={14} style={{ color: 'var(--accent)' }} />
+                  <span style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                    Tessera Full Backup (JSON)
+                  </span>
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: 600,
+                      padding: '1px 6px',
+                      borderRadius: '999px',
+                      background: 'var(--accent-dim)',
+                      color: 'var(--accent-text)',
+                    }}
+                  >
+                    Recommended
+                  </span>
+                </div>
+                <p style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '3px', lineHeight: 1.4 }}>
+                  Lossless Tessera-to-Tessera backup: preserves pinned, favorites, archived, notes,
+                  empty subcollections, icons, colors, highlights, and sealed Private Vault items.
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                <input
+                  type="file"
+                  ref={backupFileInputRef}
+                  accept=".json,application/json"
+                  onChange={handleRestoreFullBackupFile}
+                  style={{ display: 'none' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => backupFileInputRef.current?.click()}
+                  disabled={isRestoringBackup}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '6px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--surface-active)',
+                    border: '1px solid var(--border)',
+                    fontSize: '11.5px',
+                    fontWeight: 500,
+                    color: 'var(--text-primary)',
+                    cursor: isRestoringBackup ? 'not-allowed' : 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <Upload size={12} />
+                  <span>{isRestoringBackup ? 'Restoring...' : 'Restore JSON'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportFullBackup}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '6px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--accent-dim)',
+                    border: '1px solid var(--accent)',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    color: 'var(--accent-text)',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <Download size={12} />
+                  <span>Export JSON</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Extension Cards */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {installedExtensions.map((ext) => (
@@ -376,7 +540,9 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
                       </span>
                     </div>
                     <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', lineHeight: 1.4 }}>
-                      {ext.description}
+                      {ext.id === 'html-import'
+                        ? 'Browser compatibility (partial): transfers links, nested folders (including empty ones), tags, and descriptions. Use Tessera Full Backup JSON above to keep pinned, favorites, notes, and Vault items.'
+                        : ext.description}
                     </p>
                   </div>
 

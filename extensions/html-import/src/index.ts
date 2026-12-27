@@ -19,6 +19,8 @@ export type BookmarkImportFormat =
 export interface BookmarkImportResult {
   format: BookmarkImportFormat;
   bookmarks: ParsedHtmlBookmark[];
+  /** All nested folder paths encountered (including empty folders/subcollections). */
+  folderPaths?: string[][];
 }
 
 export const manifest = defineExtension({
@@ -136,15 +138,27 @@ const makeParsedBookmark = (params: {
 };
 
 /**
- * Parses a standard Netscape Bookmarks HTML export (Chrome, Firefox, Safari,
- * Edge, Arc) into Tessera bookmark inputs preserving the full nested folder path.
+ * Parses a standard Netscape Bookmarks HTML export and returns both parsed
+ * bookmarks and all encountered folder paths (including empty subcollections).
  */
-export const parseNetscapeBookmarksHtml = (htmlContent: string): ParsedHtmlBookmark[] => {
+export const parseNetscapeBookmarksHtmlWithFolders = (
+  htmlContent: string,
+): { bookmarks: ParsedHtmlBookmark[]; folderPaths: string[][] } => {
   if (!htmlContent || typeof htmlContent !== 'string') {
     throw new Error('Invalid HTML content: Expected non-empty string.');
   }
 
   const results: ParsedHtmlBookmark[] = [];
+  const folderPaths: string[][] = [];
+  const seenFolderKeys = new Set<string>();
+  const recordFolderPath = (path: string[]): void => {
+    const clean = path.map((p) => p.trim()).filter(Boolean);
+    if (clean.length === 0) return;
+    const key = clean.join('\u0000').toLowerCase();
+    if (seenFolderKeys.has(key)) return;
+    seenFolderKeys.add(key);
+    folderPaths.push(clean);
+  };
 
   const parseAnchorAttributes = (
     href: string,
@@ -223,6 +237,7 @@ export const parseNetscapeBookmarksHtml = (htmlContent: string): ParsedHtmlBookm
             if (h3) {
               const folderName = h3.textContent?.trim() || null;
               const nextPath = folderName ? [...path, folderName] : path;
+              recordFolderPath(nextPath);
               for (const dl of nestedDls) {
                 sawStructure = true;
                 walk(dl, nextPath);
@@ -249,8 +264,12 @@ export const parseNetscapeBookmarksHtml = (htmlContent: string): ParsedHtmlBookm
           } else if (tag === 'H3') {
             const folderName = child.textContent?.trim();
             pendingFolder = folderName || null;
+            if (pendingFolder) {
+              recordFolderPath([...path, pendingFolder]);
+            }
           } else if (tag === 'DL') {
             const nextPath = pendingFolder ? [...path, pendingFolder] : path;
+            recordFolderPath(nextPath);
             pendingFolder = null;
             walk(child, nextPath);
           } else if (tag === 'A') {
@@ -271,10 +290,14 @@ export const parseNetscapeBookmarksHtml = (htmlContent: string): ParsedHtmlBookm
       if (root) {
         walk(root, []);
       }
-      if (sawStructure && results.length > 0) return results;
+      if (sawStructure && (results.length > 0 || folderPaths.length > 0)) {
+        return { bookmarks: results, folderPaths };
+      }
       // Browser DOM produces anchors even in malformed exports without <DL>;
       // if we found folderless anchors but no DL structure, still return them.
-      if (results.length > 0) return results;
+      if (results.length > 0 || folderPaths.length > 0) {
+        return { bookmarks: results, folderPaths };
+      }
     } catch {
       // Fallback to regex parsing if DOMParser fails
     }
@@ -298,7 +321,9 @@ export const parseNetscapeBookmarksHtml = (htmlContent: string): ParsedHtmlBookm
     // Check for folder header <H3 ...>Folder Name</H3>
     const folderMatch = /<H3[^>]*>([\s\S]*?)<\/H3>/i.exec(line);
     if (folderMatch && folderMatch[1] !== undefined) {
-      folderStack.push(decodeHtmlEntities(folderMatch[1]).trim());
+      const folderName = decodeHtmlEntities(folderMatch[1]).trim();
+      folderStack.push(folderName);
+      recordFolderPath(folderStack);
       continue;
     }
 
@@ -332,7 +357,15 @@ export const parseNetscapeBookmarksHtml = (htmlContent: string): ParsedHtmlBookm
     }
   }
 
-  return results;
+  return { bookmarks: results, folderPaths };
+};
+
+/**
+ * Parses a standard Netscape Bookmarks HTML export (Chrome, Firefox, Safari,
+ * Edge, Arc) into Tessera bookmark inputs preserving the full nested folder path.
+ */
+export const parseNetscapeBookmarksHtml = (htmlContent: string): ParsedHtmlBookmark[] => {
+  return parseNetscapeBookmarksHtmlWithFolders(htmlContent).bookmarks;
 };
 
 const parseCsvRows = (csvContent: string): string[][] => {
@@ -612,6 +645,7 @@ export const parseBookmarkFile = (
     : detectBookmarkFormat(content, options.fileName);
 
   let bookmarks: ParsedHtmlBookmark[];
+  let folderPaths: string[][] | undefined;
   switch (requested) {
     case 'raindrop-csv':
       bookmarks = parseRaindropCsv(content);
@@ -622,16 +656,24 @@ export const parseBookmarkFile = (
     case 'pocket-html':
       bookmarks = parsePocketHtml(content);
       break;
-    case 'chrome':
-      bookmarks = parseChromeBookmarksHtml(content);
+    case 'chrome': {
+      const parsed = parseNetscapeBookmarksHtmlWithFolders(content);
+      bookmarks = parsed.bookmarks.map((item) => ({ ...item, source: 'chrome' }));
+      folderPaths = parsed.folderPaths;
       break;
+    }
     case 'netscape':
-    default:
-      bookmarks = parseNetscapeBookmarksHtml(content);
+    default: {
+      const parsed = parseNetscapeBookmarksHtmlWithFolders(content);
+      bookmarks = parsed.bookmarks;
+      folderPaths = parsed.folderPaths;
       break;
+    }
   }
 
-  return { format: requested, bookmarks };
+  return folderPaths && folderPaths.length > 0
+    ? { format: requested, bookmarks, folderPaths }
+    : { format: requested, bookmarks };
 };
 
 /**
