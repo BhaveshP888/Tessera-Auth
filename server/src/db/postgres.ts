@@ -497,7 +497,8 @@ export class PostgresDatabase implements ITesseraDatabase {
       if (prevRes.rows[0]) {
         const prevSession = mapSessionRow(prevRes.rows[0]);
         const rotatedAtMs = prevSession.rotated_at ? new Date(prevSession.rotated_at).getTime() : 0;
-        const withinGrace = rotatedAtMs > 0 && Date.now() - rotatedAtMs <= graceWindowMs;
+        const withinGrace =
+          graceWindowMs > 0 && rotatedAtMs > 0 && Date.now() - rotatedAtMs <= graceWindowMs;
 
         if (withinGrace && !prevSession.revoked_at) {
           await client.query('COMMIT');

@@ -661,7 +661,8 @@ export class TesseraDatabase implements ITesseraDatabase {
     if (prevRes.rows.length > 0) {
       const prevSession = prevRes.rows[0] as unknown as DbSession;
       const rotatedAtMs = prevSession.rotated_at ? new Date(prevSession.rotated_at).getTime() : 0;
-      const withinGrace = rotatedAtMs > 0 && Date.now() - rotatedAtMs <= graceWindowMs;
+      const withinGrace =
+        graceWindowMs > 0 && rotatedAtMs > 0 && Date.now() - rotatedAtMs <= graceWindowMs;
 
       if (withinGrace && !prevSession.revoked_at) {
         return {
