@@ -380,7 +380,7 @@ export class MutationLog {
     const now = new Date(hlc.physical).toISOString();
 
     if (isDeleted) {
-      this.recordTombstone(collection.id, now);
+      this.recordTombstone(collection.id, now, hlc);
     }
 
     const stampedCollection: Collection = {
@@ -419,7 +419,7 @@ export class MutationLog {
     const now = new Date(hlc.physical).toISOString();
 
     if (isDeleted) {
-      this.recordTombstone(tag.id, now);
+      this.recordTombstone(tag.id, now, hlc);
     }
 
     const stampedTag: Tag = {
@@ -702,15 +702,7 @@ export class MutationLog {
               }
 
               this.recordTombstone(delta.entityId, delTime, delHlc);
-              const incomingParentId = incomingCol.parentId || null;
-              collections = collections.filter(
-                (c) =>
-                  c.id !== delta.entityId &&
-                  !(
-                    c.name.toLowerCase() === incomingCol.name?.toLowerCase() &&
-                    (c.parentId || null) === incomingParentId
-                  ),
-              );
+              collections = collections.filter((c) => c.id !== delta.entityId);
               pulledCount++;
             } else {
               const incomingHlc =

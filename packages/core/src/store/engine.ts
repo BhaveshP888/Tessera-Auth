@@ -320,7 +320,20 @@ export function buildCollectionTree(collections: Collection[]): CollectionTreeNo
     return nodes;
   };
 
-  return build(null, 0, new Set());
+  const visited = new Set<string>();
+  const nodes = build(null, 0, visited);
+  // Surface any collections trapped in a parentId cycle at root so none become invisible.
+  for (const col of sorted) {
+    if (!visited.has(col.id)) {
+      visited.add(col.id);
+      nodes.push({
+        collection: col,
+        depth: 0,
+        children: build(col.id, 1, visited),
+      });
+    }
+  }
+  return nodes;
 }
 
 export interface IStorageAdapter {
@@ -903,6 +916,14 @@ export class LocalStoreEngine {
       masterKey: this.masterKey,
       deviceId: this.deviceId,
     });
+    // Retain the stamped HLC locally so skewed peers cannot overwrite newer local vault state.
+    this.vaultConfig = {
+      ...this.vaultConfig,
+      updatedAt: delta.createdAt,
+      hlc: this.mutationLog.getHlc(),
+    };
+    this.persist('vaultConfig', this.vaultConfig);
+    this.persist('lastHlc', this.mutationLog.getHlc());
     // Replace any older unsent vault_config delta so pushes stay compact.
     this.pendingDeltas = [
       ...this.pendingDeltas.filter((d) => d.entityType !== 'vault_config'),

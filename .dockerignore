@@ -11,9 +11,15 @@
 !.env.example
 data/
 *.sqlite
+*.sqlite3
 *.sqlite-journal
+*-wal
+*-shm
 *.db
+.neon
 tests/
 __tests__/
+server/test/
+apps/extension/release/
 *.test.ts
 *.spec.ts
