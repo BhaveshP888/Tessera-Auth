@@ -14,6 +14,7 @@ import type {
 import { sha256 } from '@noble/hashes/sha256';
 import {
   base64ToUint8Array,
+  buildDeltaAad,
   deriveRecordKey,
   generateMasterKey,
   sealRecord,
@@ -817,7 +818,12 @@ export class LocalStoreEngine {
           if (matchingDelta) {
             try {
               const recordKey = deriveRecordKey(vaultKey, b.id);
-              const unsealed = unsealRecord<Bookmark>(recordKey, matchingDelta.ciphertext, matchingDelta.nonce);
+              const unsealed = unsealRecord<Bookmark>(
+                recordKey,
+                matchingDelta.ciphertext,
+                matchingDelta.nonce,
+                buildDeltaAad(matchingDelta.entityType, matchingDelta.entityId),
+              );
               if (unsealed?.data) {
                 return {
                   ...unsealed.data,
@@ -834,7 +840,12 @@ export class LocalStoreEngine {
 
             try {
               const masterRecordKey = deriveRecordKey(this.masterKey, b.id);
-              const unsealed = unsealRecord<Bookmark>(masterRecordKey, matchingDelta.ciphertext, matchingDelta.nonce);
+              const unsealed = unsealRecord<Bookmark>(
+                masterRecordKey,
+                matchingDelta.ciphertext,
+                matchingDelta.nonce,
+                buildDeltaAad(matchingDelta.entityType, matchingDelta.entityId),
+              );
               if (unsealed?.data) {
                 return {
                   ...unsealed.data,

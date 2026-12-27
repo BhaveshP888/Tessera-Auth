@@ -4,6 +4,7 @@ import {
   deriveSharedSessionKey,
   generateDeviceKeyPair,
   generateMasterKey,
+  buildDeltaAad,
   sealRecord,
   unsealRecord,
 } from '../src/crypto/index.js';
@@ -59,6 +60,22 @@ describe('Crypto module', () => {
 
     expect(result.data).toBeNull();
     expect(result.error).toContain('Unseal failed');
+  });
+
+  it('rejects ciphertext when AEAD AAD entityType or entityId is tampered', () => {
+    const masterKey = generateMasterKey();
+    const recordKey = deriveRecordKey(masterKey, 'bm-1');
+    const sealed = sealRecord(recordKey, { title: 'Keep' }, buildDeltaAad('bookmark', 'bm-1'));
+
+    expect(
+      unsealRecord(recordKey, sealed.ciphertext, sealed.nonce, buildDeltaAad('bookmark', 'bm-1')).data,
+    ).toEqual({ title: 'Keep' });
+    expect(
+      unsealRecord(recordKey, sealed.ciphertext, sealed.nonce, buildDeltaAad('tombstone', 'bm-1')).data,
+    ).toBeNull();
+    expect(
+      unsealRecord(recordKey, sealed.ciphertext, sealed.nonce, buildDeltaAad('bookmark', 'bm-2')).data,
+    ).toBeNull();
   });
 
   it('performs Diffie-Hellman X25519 key exchange between two devices', () => {

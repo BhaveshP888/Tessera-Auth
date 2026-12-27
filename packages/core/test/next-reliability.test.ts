@@ -5,6 +5,7 @@ import {
   MemoryStorageAdapter,
   MutationLog,
   deriveRecordKey,
+  buildDeltaAad,
   sealRecord,
 } from '../src/index.js';
 import type { Bookmark, Collection, SyncDelta } from '@tessera/schemas';
@@ -200,7 +201,11 @@ describe('Next reliability fixes (vault cache key, remote Trash, lock skip)', ()
       versionClock: { 'dev-b': 2 },
     };
     const recordKey = deriveRecordKey(masterKey, localBookmark.id);
-    const sealedPatch = sealRecord(recordKey, patchPayload);
+    const sealedPatch = sealRecord(
+      recordKey,
+      patchPayload,
+      buildDeltaAad('bookmark_patch', localBookmark.id),
+    );
     const patchDelta: SyncDelta = {
       id: 'd-patch-del',
       entityType: 'bookmark_patch',
@@ -244,7 +249,11 @@ describe('Next reliability fixes (vault cache key, remote Trash, lock skip)', ()
         deletedAt: { physical: Date.parse(deletedAt), logical: 0, deviceId: 'dev-b' },
       },
     };
-    const sealedStale = sealRecord(recordKey, staleDeletedBookmark);
+    const sealedStale = sealRecord(
+      recordKey,
+      staleDeletedBookmark,
+      buildDeltaAad('tombstone', localBookmark.id),
+    );
     const staleDelta: SyncDelta = {
       id: 'd-stale-del',
       entityType: 'tombstone',
@@ -473,7 +482,11 @@ describe('Next reliability fixes (vault cache key, remote Trash, lock skip)', ()
       },
     };
 
-    const sealed = sealRecord(deriveRecordKey(masterKey, localBookmark.id), incomingTombstoneBookmark);
+    const sealed = sealRecord(
+      deriveRecordKey(masterKey, localBookmark.id),
+      incomingTombstoneBookmark,
+      buildDeltaAad('tombstone', localBookmark.id),
+    );
     const delta: SyncDelta = {
       id: 'd-tomb-merge',
       entityType: 'tombstone',
@@ -512,7 +525,11 @@ describe('Next reliability fixes (vault cache key, remote Trash, lock skip)', ()
         deletedAt: { physical: Date.parse(createdAt), logical: 0, deviceId: 'dev-b' },
       },
     };
-    const sealedOlder = sealRecord(deriveRecordKey(masterKey, localBookmark.id), olderTombstone);
+    const sealedOlder = sealRecord(
+      deriveRecordKey(masterKey, localBookmark.id),
+      olderTombstone,
+      buildDeltaAad('tombstone', localBookmark.id),
+    );
     const staleDelta: SyncDelta = {
       ...delta,
       id: 'd-tomb-stale',
@@ -553,7 +570,11 @@ describe('Next reliability fixes (vault cache key, remote Trash, lock skip)', ()
       updatedAt: olderDeleteAt,
       hlc: { physical: Date.parse(olderDeleteAt), logical: 0, deviceId: 'dev-b' },
     };
-    const sealed = sealRecord(deriveRecordKey(masterKey, localCol.id), staleDeletedCol);
+    const sealed = sealRecord(
+      deriveRecordKey(masterKey, localCol.id),
+      staleDeletedCol,
+      buildDeltaAad('tombstone', localCol.id),
+    );
     const colDeleteDelta: SyncDelta = {
       id: 'd-col-stale-del',
       entityType: 'tombstone',

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 
-import { deriveRecordKey, sealRecord } from '../src/crypto/index.js';
+import { buildDeltaAad, deriveRecordKey, sealRecord } from '../src/crypto/index.js';
 import { LocalStoreEngine, type IStorageAdapter } from '../src/store/engine.js';
 import { IndexedDbStorageAdapter } from '../src/store/indexeddb-adapter.js';
 import { RelayHttpTransport, type SyncTransport } from '../src/sync/transport.js';
@@ -141,8 +141,8 @@ describe('Batch 5 fixes — C6, H13, H16, H17, M7', () => {
       fields: { title: 'Patched Title' },
       fieldClocks: { title: { physical: Date.now() + 5_000, counter: 0, nodeId: 'dev-remote' } },
       updatedAt: now,
-    });
-    const baseSealed = sealRecord(recKey, created);
+    }, buildDeltaAad('bookmark_patch', created.id));
+    const baseSealed = sealRecord(recKey, created, buildDeltaAad('bookmark', created.id));
 
     const patchDelta: SyncDelta = {
       id: crypto.randomUUID(),

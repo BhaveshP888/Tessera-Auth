@@ -7,7 +7,7 @@ import type {
   TagClockEntry,
   VaultConfig,
 } from '@tessera/schemas';
-import { deriveRecordKey, sealRecord, unsealRecord } from '../crypto/index.js';
+import { buildDeltaAad, deriveRecordKey, sealRecord, unsealRecord } from '../crypto/index.js';
 import {
   MERGEABLE_BOOKMARK_FIELDS,
   compareHlc,
@@ -244,12 +244,13 @@ export class MutationLog {
       this.recordTombstone(bookmark.id, now, hlc);
     }
 
+    const entityType = isDeleted ? 'tombstone' : 'bookmark';
     const recordKey = deriveRecordKey(key, bookmark.id);
-    const sealed = sealRecord(recordKey, updatedBookmark);
+    const sealed = sealRecord(recordKey, updatedBookmark, buildDeltaAad(entityType, bookmark.id));
 
     const delta: SyncDelta = {
       id: crypto.randomUUID(),
-      entityType: isDeleted ? 'tombstone' : 'bookmark',
+      entityType,
       entityId: bookmark.id,
       deviceId,
       lamportTs: clock[deviceId] || 1,
@@ -349,7 +350,11 @@ export class MutationLog {
     };
 
     const recordKey = deriveRecordKey(key, bookmark.id);
-    const sealed = sealRecord(recordKey, patchPayload);
+    const sealed = sealRecord(
+      recordKey,
+      patchPayload,
+      buildDeltaAad('bookmark_patch', bookmark.id),
+    );
 
     const delta: SyncDelta = {
       id: crypto.randomUUID(),
@@ -389,12 +394,13 @@ export class MutationLog {
       hlc,
     };
 
+    const entityType = isDeleted ? 'tombstone' : 'collection';
     const colKey = deriveRecordKey(masterKey, collection.id);
-    const sealed = sealRecord(colKey, stampedCollection);
+    const sealed = sealRecord(colKey, stampedCollection, buildDeltaAad(entityType, collection.id));
 
     return {
       id: crypto.randomUUID(),
-      entityType: isDeleted ? 'tombstone' : 'collection',
+      entityType,
       entityId: collection.id,
       deviceId,
       lamportTs: hlc.logical,
@@ -428,12 +434,13 @@ export class MutationLog {
       hlc,
     };
 
+    const entityType = isDeleted ? 'tombstone' : 'tag';
     const tagKey = deriveRecordKey(masterKey, tag.id);
-    const sealed = sealRecord(tagKey, stampedTag);
+    const sealed = sealRecord(tagKey, stampedTag, buildDeltaAad(entityType, tag.id));
 
     return {
       id: crypto.randomUUID(),
-      entityType: isDeleted ? 'tombstone' : 'tag',
+      entityType,
       entityId: tag.id,
       deviceId,
       lamportTs: hlc.logical,
@@ -465,7 +472,11 @@ export class MutationLog {
     };
 
     const configKey = deriveRecordKey(masterKey, VAULT_CONFIG_ENTITY_ID);
-    const sealed = sealRecord(configKey, payload);
+    const sealed = sealRecord(
+      configKey,
+      payload,
+      buildDeltaAad('vault_config', VAULT_CONFIG_ENTITY_ID),
+    );
 
     return {
       id: crypto.randomUUID(),
@@ -556,6 +567,7 @@ export class MutationLog {
             configRecordKey,
             delta.ciphertext,
             delta.nonce,
+            buildDeltaAad(delta.entityType, delta.entityId),
           );
           if (unsealedConfig.data) {
             const incomingConfig = unsealedConfig.data;
@@ -599,6 +611,7 @@ export class MutationLog {
             tagRecordKey,
             delta.ciphertext,
             delta.nonce,
+            buildDeltaAad(delta.entityType, delta.entityId),
           );
           if (unsealedTag.data) {
             const incomingTag = unsealedTag.data;
@@ -664,6 +677,7 @@ export class MutationLog {
             colRecordKey,
             delta.ciphertext,
             delta.nonce,
+            buildDeltaAad(delta.entityType, delta.entityId),
           );
           if (unsealedCol.data) {
             const incomingCol = unsealedCol.data;
@@ -744,11 +758,12 @@ export class MutationLog {
 
       // 2. Handle field-level Bookmark Patch deltas (~200 bytes for metadata edits)
       if (delta.entityType === 'bookmark_patch') {
+        const aad = buildDeltaAad(delta.entityType, delta.entityId);
         const recordKey = deriveRecordKey(masterKey, delta.entityId);
-        let unsealedPatch = unsealRecord<BookmarkPatchPayload>(recordKey, delta.ciphertext, delta.nonce);
+        let unsealedPatch = unsealRecord<BookmarkPatchPayload>(recordKey, delta.ciphertext, delta.nonce, aad);
         if (!unsealedPatch.data && vaultMasterKey) {
           const vRecordKey = deriveRecordKey(vaultMasterKey, delta.entityId);
-          unsealedPatch = unsealRecord<BookmarkPatchPayload>(vRecordKey, delta.ciphertext, delta.nonce);
+          unsealedPatch = unsealRecord<BookmarkPatchPayload>(vRecordKey, delta.ciphertext, delta.nonce, aad);
         }
 
         if (!unsealedPatch.data || unsealedPatch.data.kind !== 'patch') {
@@ -874,13 +889,14 @@ export class MutationLog {
       }
 
       // 3. Handle full Bookmark deltas
+      const aad = buildDeltaAad(delta.entityType, delta.entityId);
       const recordKey = deriveRecordKey(masterKey, delta.entityId);
-      let unsealed = unsealRecord<Bookmark>(recordKey, delta.ciphertext, delta.nonce);
+      let unsealed = unsealRecord<Bookmark>(recordKey, delta.ciphertext, delta.nonce, aad);
 
       // Try Vault Master Key if Master Key failed
       if (!unsealed.data && vaultMasterKey) {
         const vRecordKey = deriveRecordKey(vaultMasterKey, delta.entityId);
-        unsealed = unsealRecord<Bookmark>(vRecordKey, delta.ciphertext, delta.nonce);
+        unsealed = unsealRecord<Bookmark>(vRecordKey, delta.ciphertext, delta.nonce, aad);
       }
 
       if (unsealed.data) {

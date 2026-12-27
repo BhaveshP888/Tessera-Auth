@@ -6,6 +6,7 @@ import {
   MutationLog,
   SyncEventStream,
   deriveRecordKey,
+  buildDeltaAad,
   sealRecord,
 } from '../src/index.js';
 import type { Collection, SyncDelta } from '@tessera/schemas';
@@ -83,7 +84,11 @@ describe('Top 3 reliability & vault safety fixes', () => {
       updatedAt: new Date(1500).toISOString(),
       hlc: staleClock,
     };
-    const sealed = sealRecord(deriveRecordKey(masterKey, 'col-1'), staleCollection);
+    const sealed = sealRecord(
+      deriveRecordKey(masterKey, 'col-1'),
+      staleCollection,
+      buildDeltaAad('collection', 'col-1'),
+    );
     const delta: SyncDelta = {
       id: 'd-col-stale',
       entityType: 'collection',
