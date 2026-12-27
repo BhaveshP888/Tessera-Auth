@@ -987,7 +987,8 @@ describe('useExtensionStore', () => {
 
     const archived = await useExtensionStore.getState().archiveBookmark(bookmarkId);
     expect(archived.success).toBe(true);
-    expect(archived.bookmark?.archiveSnapshot?.text).toContain('offline archives');
+    expect(archived.bookmark?.archiveSnapshot?.text).toBe('');
+    expect(archived.bookmark?.archiveSnapshot?.paragraphs.join('\n\n')).toContain('offline archives');
 
     const checked = await useExtensionStore.getState().checkLinkHealth(bookmarkId);
     expect(checked.success).toBe(true);

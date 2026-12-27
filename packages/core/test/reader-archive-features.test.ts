@@ -480,7 +480,8 @@ describe('Archive snapshots, link rot, and duplicate merge', () => {
 
     const archived = await engine.archiveBookmark(bookmark.id, { fetchFn: mockFetch, now: NOW });
     expect(archived.success).toBe(true);
-    expect(archived.bookmark?.archiveSnapshot?.text).toContain('Persist this paragraph forever.');
+    expect(archived.bookmark?.archiveSnapshot?.text).toBe('');
+    expect(archived.bookmark?.archiveSnapshot?.paragraphs.join('\n\n')).toContain('Persist this paragraph forever.');
     expect(archived.bookmark?.readerContent?.text).toContain('Persist this paragraph forever.');
     expect(archived.bookmark?.linkHealth?.status).toBe('ok');
 
@@ -496,7 +497,7 @@ describe('Archive snapshots, link rot, and duplicate merge', () => {
     expect(failedArchive.success).toBe(false);
     expect(failedArchive.bookmark?.linkHealth?.status).toBe('broken');
     expect(failedArchive.bookmark?.linkHealth?.consecutiveFailures).toBe(1);
-    expect(failedArchive.bookmark?.archiveSnapshot?.text).toContain('Persist this paragraph forever.');
+    expect(failedArchive.bookmark?.archiveSnapshot?.paragraphs.join('\n\n')).toContain('Persist this paragraph forever.');
 
     const failedCheck = await engine.checkBookmarkLink(bookmark.id, {
       fetchFn: mockFetch,

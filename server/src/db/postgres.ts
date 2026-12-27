@@ -835,11 +835,15 @@ export class PostgresDatabase implements ITesseraDatabase {
     try {
       await client.query('BEGIN');
       const stateRes = await client.query(
-        `SELECT latest_seq, min_retained_seq, snapshot_seq FROM user_sync_state WHERE user_id = $1 FOR UPDATE`,
+        `SELECT latest_seq, min_retained_seq, snapshot_seq, snapshot_key FROM user_sync_state WHERE user_id = $1 FOR UPDATE`,
         [params.userId],
       );
       const latestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
       const currentSnapshotSeq = Number(stateRes.rows[0]?.['snapshot_seq'] ?? 0);
+      const previousSnapshotKey =
+        stateRes.rows[0]?.['snapshot_key'] != null
+          ? String(stateRes.rows[0]['snapshot_key'])
+          : null;
       if (params.snapshotSeq > latestSeq) {
         await client.query('ROLLBACK');
         return { ok: false, error: 'snapshotSeq exceeds latest_seq' };
@@ -864,6 +868,19 @@ export class PostgresDatabase implements ITesseraDatabase {
         `,
         [params.userId, params.snapshotKey, params.snapshotSeq, minRetainedSeq],
       );
+
+      // Mark superseded snapshot deleted with a 24h GC grace window so in-flight
+      // downloads referencing the previous snapshot finish cleanly.
+      if (previousSnapshotKey && previousSnapshotKey !== params.snapshotKey) {
+        await client.query(
+          `
+            UPDATE user_blobs
+            SET status = 'deleted', deleted_at = NOW()
+            WHERE user_id = $1 AND blob_key = $2 AND status != 'deleted'
+          `,
+          [params.userId, previousSnapshotKey],
+        );
+      }
 
       const delRes = await client.query(
         `DELETE FROM sync_changelog WHERE user_id = $1 AND seq < $2`,

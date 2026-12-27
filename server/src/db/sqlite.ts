@@ -969,11 +969,15 @@ export class TesseraDatabase implements ITesseraDatabase {
     await this.initTables();
     const keepTail = Math.max(0, params.keepTail ?? 200);
     const stateRes = await this.client.execute({
-      sql: `SELECT latest_seq, min_retained_seq, snapshot_seq FROM user_sync_state WHERE user_id = ?`,
+      sql: `SELECT latest_seq, min_retained_seq, snapshot_seq, snapshot_key FROM user_sync_state WHERE user_id = ?`,
       args: [params.userId],
     });
     const latestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
     const currentSnapshotSeq = Number(stateRes.rows[0]?.['snapshot_seq'] ?? 0);
+    const previousSnapshotKey =
+      stateRes.rows[0]?.['snapshot_key'] != null
+        ? String(stateRes.rows[0]['snapshot_key'])
+        : null;
     if (params.snapshotSeq > latestSeq) {
       return { ok: false, error: 'snapshotSeq exceeds latest_seq' };
     }
@@ -996,6 +1000,19 @@ export class TesseraDatabase implements ITesseraDatabase {
       `,
       args: [params.snapshotKey, params.snapshotSeq, minRetainedSeq, now, params.userId],
     });
+
+    // Mark superseded snapshot deleted with a 24h GC grace window so in-flight
+    // downloads referencing the previous snapshot finish cleanly.
+    if (previousSnapshotKey && previousSnapshotKey !== params.snapshotKey) {
+      await this.client.execute({
+        sql: `
+          UPDATE user_blobs
+          SET status = 'deleted', deleted_at = ?
+          WHERE user_id = ? AND blob_key = ? AND status != 'deleted'
+        `,
+        args: [now, params.userId, previousSnapshotKey],
+      });
+    }
 
     const delRes = await this.client.execute({
       sql: `DELETE FROM sync_changelog WHERE user_id = ? AND seq < ?`,

@@ -67,6 +67,19 @@ export function extractContentSnippet(
   return `${prefix}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${suffix}`;
 }
 
+const readableTextCache = new WeakMap<object, string>();
+
+function getReadableText(content: { text?: string; paragraphs?: string[] }): string {
+  const cached = readableTextCache.get(content);
+  if (cached !== undefined) return cached;
+  const resolved =
+    content.text && content.text.length > 0
+      ? content.text
+      : (content.paragraphs?.join('\n\n') ?? '');
+  readableTextCache.set(content, resolved);
+  return resolved;
+}
+
 /**
  * Builds a local-only searchable text representation for a bookmark,
  * including captured reader content, highlights, and archive snapshots.
@@ -85,7 +98,7 @@ export function buildBookmarkSearchText(bookmark: Bookmark): string {
       bookmark.readerContent.title,
       bookmark.readerContent.excerpt,
       bookmark.readerContent.byline ?? '',
-      bookmark.readerContent.text,
+      getReadableText(bookmark.readerContent),
     );
   }
   if (bookmark.highlights?.length) {
@@ -97,7 +110,7 @@ export function buildBookmarkSearchText(bookmark: Bookmark): string {
     parts.push(
       bookmark.archiveSnapshot.title,
       bookmark.archiveSnapshot.excerpt,
-      bookmark.archiveSnapshot.text,
+      getReadableText(bookmark.archiveSnapshot),
     );
   }
   return parts.filter((part) => Boolean(part)).join(' ');
@@ -157,9 +170,10 @@ export function searchBookmarksWithContent(
         'readerExcerpt',
         scoreText(q, tokens, trigrams, bookmark.readerContent.excerpt) * 0.78,
       );
-      const readerScore = scoreContentText(q, tokens, bookmark.readerContent.text) * 0.85;
+      const readerText = getReadableText(bookmark.readerContent);
+      const readerScore = scoreContentText(q, tokens, readerText) * 0.85;
       if (readerScore > 0) {
-        contentSnippetSource = bookmark.readerContent.text;
+        contentSnippetSource = readerText;
         contentSnippetField = 'readerText';
       }
       consider('readerText', readerScore);
@@ -177,10 +191,11 @@ export function searchBookmarksWithContent(
         'archiveTitle',
         scoreText(q, tokens, trigrams, bookmark.archiveSnapshot.title) * 0.72,
       );
+      const archiveText = getReadableText(bookmark.archiveSnapshot);
       const archiveScore =
-        scoreContentText(q, tokens, bookmark.archiveSnapshot.text) * 0.75;
+        scoreContentText(q, tokens, archiveText) * 0.75;
       if (archiveScore > 0 && !contentSnippetSource) {
-        contentSnippetSource = bookmark.archiveSnapshot.text;
+        contentSnippetSource = archiveText;
         contentSnippetField = 'archiveText';
       }
       consider('archiveText', archiveScore);

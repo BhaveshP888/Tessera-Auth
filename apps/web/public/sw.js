@@ -1,7 +1,8 @@
 /* Tessera PWA service worker: offline app shell + static asset + public image caching. */
 const CACHE_NAME = 'tessera-shell-v1';
 const MEDIA_CACHE_NAME = 'tessera-media-v1';
-const MAX_MEDIA_CACHE_ENTRIES = 300;
+const MAX_MEDIA_CACHE_ENTRIES = 100;
+const MAX_MEDIA_CACHE_ENTRY_BYTES = 512 * 1024;
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -89,11 +90,18 @@ self.addEventListener('fetch', (event) => {
         const cached = await cache.match(request);
         const networkPromise = fetch(request)
           .then(async (response) => {
-            // Only cache CORS-readable OK responses; caching opaque responses consumes ~7 MB
-            // padded quota per entry in Chromium and caches upstream 404/500 errors.
+            // Only cache CORS-readable OK image responses; skip oversized entries when
+            // Content-Length is reported (opaque responses consume ~7 MB padded quota in Chromium).
             if (response && response.ok && response.type !== 'opaque') {
-              await cache.put(request, response.clone());
-              void trimMediaCache(cache);
+              const contentType = (response.headers.get('content-type') || '').toLowerCase();
+              const rawLength = response.headers.get('content-length');
+              const byteLength = rawLength ? Number.parseInt(rawLength, 10) : NaN;
+              const isImage = contentType.startsWith('image/');
+              const isWithinCap = !Number.isFinite(byteLength) || byteLength <= MAX_MEDIA_CACHE_ENTRY_BYTES;
+              if (isImage && isWithinCap) {
+                await cache.put(request, response.clone());
+                void trimMediaCache(cache);
+              }
             }
             return response;
           })

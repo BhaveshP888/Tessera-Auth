@@ -28,7 +28,8 @@ export function createArchiveSnapshotFromReader(
     ...(options.contentType ? { contentType: options.contentType } : {}),
     title: reader.title,
     excerpt: reader.excerpt,
-    text: reader.text,
+    // Avoid duplicating full article body across both `text` and `paragraphs`.
+    text: reader.paragraphs.length > 0 ? '' : reader.text,
     paragraphs: reader.paragraphs,
     wordCount: reader.wordCount,
     readingMinutes: reader.readingMinutes,
