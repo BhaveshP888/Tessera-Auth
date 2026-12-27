@@ -152,6 +152,40 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const [moveCollectionId, setMoveCollectionId] = useState('');
   const [isFiltersOpen, setIsFiltersOpen] = useState(false);
   const filtersMenuRef = useRef<HTMLDivElement | null>(null);
+  const masonryContainerRef = useRef<HTMLDivElement | null>(null);
+  const [masonryColumns, setMasonryColumns] = useState<number>(2);
+
+  useEffect(() => {
+    if (viewLayout !== 'grid') return;
+    const el = masonryContainerRef.current;
+    if (!el) return;
+
+    const computeColumns = (contentWidth: number): number => {
+      if (contentWidth <= 0) return 1;
+      // Matches columnWidth: 320px + columnGap: 14px
+      return Math.max(1, Math.floor((contentWidth + 14) / 334));
+    };
+
+    const updateFromWidth = (contentWidth: number) => {
+      const next = computeColumns(contentWidth);
+      setMasonryColumns((prev) => (prev === next ? prev : next));
+    };
+
+    const styles = window.getComputedStyle(el);
+    const padX =
+      (Number.parseFloat(styles.paddingLeft) || 0) +
+      (Number.parseFloat(styles.paddingRight) || 0);
+    updateFromWidth(el.clientWidth - padX);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      updateFromWidth(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [viewLayout, items.length]);
 
   const activeFilterKeys = useMemo(
     () => FILTER_OPTIONS.filter((opt) => activeFilters[opt.key]),
@@ -1000,42 +1034,57 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
     );
   }
 
-  // Masonry Column Grid Mode (avoids forced equal-height row gaps)
+  // Row-major Masonry Grid Mode: distributes items left-to-right across columns
+  // (1 | 2, 3 | 4, 5 | 6) so newest/top filter results always sit at the top
+  // while avoiding forced equal-height row gaps.
+  const columns: Bookmark[][] = Array.from({ length: masonryColumns }, () => []);
+  for (let i = 0; i < visibleItems.length; i++) {
+    columns[i % masonryColumns]!.push(visibleItems[i]!);
+  }
+
   return (
     <div className="bookmark-list-wrapper">
       {selectionToolbar}
       <div
+        ref={masonryContainerRef}
         className="bookmark-grid-container"
         style={{
           padding: '12px 28px 6px 28px',
-          columnWidth: '320px',
-          columnGap: '14px',
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: '14px',
         }}
       >
-        {visibleItems.map((bookmark) => (
+        {columns.map((columnItems, colIndex) => (
           <div
-            key={bookmark.id}
+            key={colIndex}
             style={{
-              breakInside: 'avoid',
-              pageBreakInside: 'avoid',
-              marginBottom: '14px',
+              flex: '1 1 0',
+              minWidth: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
             }}
           >
-            <BookmarkCard
-              bookmark={bookmark}
-              collections={props.collections}
-              onToggleFavorite={props.onToggleFavorite}
-              onTogglePin={props.onTogglePin}
-              onToggleArchive={props.onToggleArchive}
-              onDelete={props.onDelete}
-              onRestore={props.onRestore}
-              onPurge={props.onPurge}
-              onSelectTag={props.onSelectTag}
-              onEdit={props.onEditBookmark}
-              isCompact={false}
-              isSelected={selectedIds.has(bookmark.id)}
-              onToggleSelect={isSelectMode ? toggleSelect : undefined}
-            />
+            {columnItems.map((bookmark) => (
+              <div key={bookmark.id}>
+                <BookmarkCard
+                  bookmark={bookmark}
+                  collections={props.collections}
+                  onToggleFavorite={props.onToggleFavorite}
+                  onTogglePin={props.onTogglePin}
+                  onToggleArchive={props.onToggleArchive}
+                  onDelete={props.onDelete}
+                  onRestore={props.onRestore}
+                  onPurge={props.onPurge}
+                  onSelectTag={props.onSelectTag}
+                  onEdit={props.onEditBookmark}
+                  isCompact={false}
+                  isSelected={selectedIds.has(bookmark.id)}
+                  onToggleSelect={isSelectMode ? toggleSelect : undefined}
+                />
+              </div>
+            ))}
           </div>
         ))}
       </div>
