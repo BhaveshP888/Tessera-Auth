@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-27
+
+### Added
+- **Views, filtering & selection (Web):** Added Gallery and sortable Table view modes with sort/filter chips, moved Pinned and Favorites into a composable Filters menu, and hid bulk checkboxes behind an explicit **Select** mode.
+- **Metadata backfill, duplicate merge & self-hosted fonts:** Added shared local metadata backfill ("Refresh Previews") for web and extension, duplicate detection with keep/delete suggestions and merge modal, self-hosted UI & monospace font selector in Settings, and grouped Audit Log / Extensions / Master Key into a **Tools** menu.
+- **Lossless Tessera Full Backup (JSON):** Added primary JSON export/restore card in Extension Manager preserving `isPinned`, `isFavorite`, `isArchived`, `notes`, empty subcollections, icons, colors, highlights, archives, and sealed Private Vault items.
+- **R2 blob offload for large reader/archive payloads:** Automatically encrypts (AAD-bound) and uploads reader/archive bodies `> 128 KB` via existing presigned R2 URLs referenced by `SyncDelta.blobKeys`, with lazy hydration (`ensureBookmarkReaderLoaded` / `ensureBookmarkArchiveLoaded`).
+- **Repository governance:** Added `AGPL-3.0` `LICENSE` and `SECURITY.md`.
+
+### Changed
+- **Balanced row-major Masonry Grid:** Replaced CSS `column-width` with shortest-column flex buckets (first row strictly left-to-right `1 | 2 | 3`, then shortest estimated column) so newest/filtered items stay at the top without piling tall preview cards into one lane.
+- **Storage & performance optimizations:** Added 24-hour grace GC for superseded compaction snapshots in `applySyncCheckpoint()`, deduplicated `archiveSnapshot.text` when `paragraphs` is present (with `WeakMap`-cached search extraction), capped SW `tessera-media-v1` at 100 `image/*` entries (`<= 512 KB` fast-path skip), and added LRU/TTL metadata caching (`tessera_meta_cache_v1`).
+- **KDF & crypto hardening:** Raised Vault PBKDF2-SHA256 iterations (`120k` PIN, `210k` passphrase, `25k` secret hash), added strict hex validation to `hexToUint8Array()`, added HKDF domain separation to `deriveSharedSessionKey()`, and bound sync delta AEAD ciphertexts to `tessera-v2:<entityType>:<entityId>` AAD.
+- **Sidebar & mobile polish:** Moved device ID into Settings, added trash item count badge to the minimized sidebar icon, and made List/Table layouts responsive on small screens.
+
+### Security & Fixed
+- **Deep audit remediation (Batches 1–6):** Fixed `persist()` reference-equality dropping `.push()` mutations, locked-vault fail-open encryption & `forceFullPush` stub overwrites, `enableVaultSync()` PIN verification & key re-seal, unlocked snapshot/backup stripping Vault encryption, passkey PRF salt mismatch, full logout/deleteAccount state isolation, transient `429`/`5xx` session preservation, `onRequest` auth before 56 MiB push parsing, 2FA/recovery-email rate limits & `409` active-2FA guard, R2 GC TOCTOU, migration `005` readiness, URL scheme XSS & SSRF hardening, Gist `raw_url` PAT leak, SDK RPC validation, HTTP `400` push bisect + dead-lettering, IndexedDB prefix-scoped `clear()` & lifecycle handlers, `purgeBookmark`/`emptyTrash` vault guards + tombstone deltas, HLC retention, and cycle-safe collections.
+- **Auth step-up & atomic OTP:** Required `authKeyHash` on `POST /api/auth/2fa/enable` and `/api/auth/recovery/email/*` (with web password confirmation prompts) and added atomic `VERIFY_OTP_LUA` in `UpstashRestCacheStore`.
+- **PostgreSQL `rotateSession` clock-skew fix:** Required `graceWindowMs > 0` before checking `Date.now() - rotatedAtMs <= graceWindowMs` in both Postgres and SQLite adapters (caught by live Neon Postgres integration tests).
+- **Empty nested HTML subcollections:** Added `parseNetscapeBookmarksHtmlWithFolders()` so HTML imports recreate empty nested folders too.
+- **CI & dependency hygiene:** Added `permissions: contents: read` to `ci.yml`, updated `.dockerignore`, removed tracked junk artifacts and unused deps, and refreshed `bun.lock`.
+
 ## [2.1.0] - 2026-12-25
 
 ### Added

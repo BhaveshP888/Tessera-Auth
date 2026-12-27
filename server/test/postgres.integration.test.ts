@@ -110,5 +110,5 @@ describePg('PostgreSQL integration (hardening migration)', () => {
       await db.deleteUser(userId);
       await db.close();
     }
-  });
+  }, 30_000);
 });

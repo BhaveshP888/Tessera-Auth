@@ -11,9 +11,9 @@
     <a href="https://github.com/BhaveshP888/Tessera-Auth/actions">
       <img src="https://img.shields.io/github/actions/workflow/status/BhaveshP888/Tessera-Auth/ci.yml?style=flat-square&label=CI" alt="CI" />
     </a>
-    <img src="https://img.shields.io/badge/Tests-260%20passed%20(inc.%20Neon%20PG)-16a34a?style=flat-square" alt="Tests" />
+    <img src="https://img.shields.io/badge/Tests-261%20passed%20(inc.%20Neon%20PG)-16a34a?style=flat-square" alt="Tests" />
     <img src="https://img.shields.io/badge/TypeScript-12%2F12%20strict-3178c6?style=flat-square" alt="TypeScript" />
-    <img src="https://img.shields.io/badge/Extension-v2.1.0%20MV3-8b5cf6?style=flat-square" alt="Extension v2.1.0" />
+    <img src="https://img.shields.io/badge/Extension-v2.2.0%20MV3-8b5cf6?style=flat-square" alt="Extension v2.2.0" />
     <img src="https://img.shields.io/badge/Bun-%3E%3D1.3-fbf0df?logo=bun&logoColor=black&style=flat-square" alt="Bun" />
     <a href="https://tesserabm.pages.dev">
       <img src="https://img.shields.io/badge/Live-tesserabm.pages.dev-0ea5e9?style=flat-square" alt="Live App" />
@@ -150,7 +150,7 @@ Tessera splits the **durable data plane** from the **realtime notification plane
 ## Architecture
 
 ```text
-  Web App (Cloudflare Pages)                 Browser Extension (Chrome / Firefox MV3 v2.1.0)
+  Web App (Cloudflare Pages)                 Browser Extension (Chrome / Firefox MV3 v2.2.0)
   tesserabm.pages.dev                        Popup • Side Panel • Background Worker • Omnibox
                   │                                           │
                   └───────────────────┬───────────────────────┘
@@ -181,7 +181,7 @@ Tessera splits the **durable data plane** from the **realtime notification plane
 │   └── sdk/            # Typed plugin SDK and validated capability-gated RPC dispatcher
 ├── apps/
 │   ├── web/            # React 19 + Vite PWA (deployed on Cloudflare Pages)
-│   └── extension/      # Manifest V3 extension v2.1.0 (Chrome, Brave, Edge, Arc, Firefox, Zen)
+│   └── extension/      # Manifest V3 extension v2.2.0 (Chrome, Brave, Edge, Arc, Firefox, Zen)
 ├── server/             # API-only Fastify 5 backend (Postgres, SQLite dev fallback, Redis, R2, Mailer)
 ├── extensions/
 │   ├── html-import/    # Netscape HTML, Raindrop CSV, Pocket importer & nested exporter
@@ -233,7 +233,7 @@ bun run dev
 
 ## Browser Extension
 
-The **v2.1.0** Manifest V3 extension supports **Chrome, Brave, Edge, Arc, Firefox, and Zen**:
+The **v2.2.0** Manifest V3 extension supports **Chrome, Brave, Edge, Arc, Firefox, and Zen**:
 - Quick-save popup, context menu capture, and silent **Save All Open Tabs**.
 - Local DOM metadata extraction (title, description, `og:image`, favicon, selected text) directly from the active tab.
 - Side panel with **SSE realtime sync**, Reader Mode, content search, highlights, duplicate merge, link-health checks, metadata backfill, and Private Vault controls (passkey unlock + Recovery Kit).
@@ -259,8 +259,8 @@ bun run --cwd apps/extension build && bun run --cwd apps/extension package
 ```
 
 Generated archives:
-- `apps/extension/release/tessera-chrome-v2.1.0.zip`
-- `apps/extension/release/tessera-firefox-v2.1.0.zip`
+- `apps/extension/release/tessera-chrome-v2.2.0.zip`
+- `apps/extension/release/tessera-firefox-v2.2.0.zip`
 
 ### Load Unpacked
 - **Chrome / Brave / Edge / Arc:** `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select `apps/extension/dist`.

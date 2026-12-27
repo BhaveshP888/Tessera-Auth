@@ -7,10 +7,10 @@ Chrome Web Store and Firefox Add-ons listings.
 
 - **Name:** Tessera — Privacy-First Bookmark Manager
 - **Short name:** Tessera
-- **Version:** 2.0.0
+- **Version:** 2.2.0
 - **Tagline:** Save pages, notes, and tags to your local-first, end-to-end encrypted library.
 - **Category:** Productivity
-- **Homepage:** https://tesserabm.vercel.app
+- **Homepage:** https://tesserabm.pages.dev
 - **Support:** https://github.com/BhaveshP888/Tessera-Auth/issues
 - **Privacy Policy:** `apps/extension/PRIVACY_POLICY.md` (publish publicly before submitting)
 
@@ -55,6 +55,7 @@ Features:
 | `contextMenus` | Add "Save Page to Tessera" and "Save Selection to Tessera as Note" actions. |
 | `alarms` | Schedule periodic encrypted sync and vault auto-lock timers in the MV3 service worker. |
 | `sidePanel` | Show the Tessera side panel for quick library access. |
+| `scripting` | Run a local, user-initiated script on the active tab when saving a bookmark to extract its meta description, `og:image`, favicon link, and selected text directly from the page DOM (zero-knowledge, never proxied through Tessera). |
 | Host permissions (`http://localhost/*`, `http://127.0.0.1/*`, `https://*/*`) | Connect to a self-hosted or hosted Tessera sync server and let the content bridge detect the Tessera web app. Host permissions also allow optional, user-initiated reader capture, archive snapshots, and link-health checks to contact the bookmarked page's own origin directly from the device; results stay local and are never proxied through Tessera. |
 
 ## Privacy Practices
@@ -79,8 +80,8 @@ Features:
 
 1. Run `bun run --cwd apps/extension build` (or `bun run build` from the repository root).
 2. Run `bun run --cwd apps/extension package` to generate store-specific archives with contents at the zip root:
-   - **Chrome Web Store:** `apps/extension/release/tessera-chrome-v2.0.0.zip` (removes `browser_specific_settings`)
-   - **Firefox Add-ons (AMO):** `apps/extension/release/tessera-firefox-v2.0.0.zip` (uses `background.scripts` + `sidebar_action` and removes `minimum_chrome_version`, `sidePanel`, and `side_panel`)
+   - **Chrome Web Store:** `apps/extension/release/tessera-chrome-v2.2.0.zip` (removes `browser_specific_settings`)
+   - **Firefox Add-ons (AMO):** `apps/extension/release/tessera-firefox-v2.2.0.zip` (uses `background.scripts` + `sidebar_action` and removes `minimum_chrome_version`, `sidePanel`, and `side_panel`)
 3. Upload the matching `.zip` file to each store dashboard.
 4. Publish `apps/extension/PRIVACY_POLICY.md` at a public URL and link it in both store listings.
 5. Add screenshots (1280×800) and the 128px store icon (`apps/extension/public/icon-128.png`).
