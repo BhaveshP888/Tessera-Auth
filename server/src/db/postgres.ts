@@ -158,9 +158,15 @@ export class PostgresDatabase implements ITesseraDatabase {
     try {
       const res = await this.pool.query(
         `SELECT version FROM schema_migrations WHERE version = ANY($1::text[])`,
-        [['001_init.sql', '002_blobs.sql', '003_hardening.sql', '004_blob_deletion.sql']],
+        [[
+          '001_init.sql',
+          '002_blobs.sql',
+          '003_hardening.sql',
+          '004_blob_deletion.sql',
+          '005_account_profile_and_recovery.sql',
+        ]],
       );
-      return res.rows.length >= 4;
+      return res.rows.length >= 5;
     } catch {
       return false;
     }
@@ -1031,6 +1037,7 @@ export class PostgresDatabase implements ITesseraDatabase {
         `
           DELETE FROM user_blobs
           WHERE blob_key = ANY($1::text[])
+            AND status IN ('pending', 'deleted')
           RETURNING user_id, byte_length, status
         `,
         [blobKeys],

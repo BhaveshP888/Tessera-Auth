@@ -24,9 +24,15 @@ import {
   type SyncNotifier,
 } from './sync/notifier.js';
 
+const EXTENSION_ORIGIN_REGEX = /^(chrome-extension|moz-extension):\/\/[a-z0-9-]+$/i;
+
 function normalizeOrigin(origin: string): string | null {
+  const trimmed = origin.trim();
+  if (EXTENSION_ORIGIN_REGEX.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
   try {
-    const parsed = new URL(origin.trim());
+    const parsed = new URL(trimmed);
     if (parsed.origin === 'null') return null;
     return parsed.origin.toLowerCase();
   } catch {
@@ -195,7 +201,25 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     }
   }
 
-  app.addHook('onClose', async () => {
+  app.addHook('onSend', async (_request, reply, payload) => {
+    if (!reply.getHeader('x-content-type-options')) {
+      reply.header('X-Content-Type-Options', 'nosniff');
+    }
+    if (!reply.getHeader('x-frame-options')) {
+      reply.header('X-Frame-Options', 'DENY');
+    }
+    if (!reply.getHeader('referrer-policy')) {
+      reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    }
+    if (!reply.getHeader('permissions-policy')) {
+      reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    }
+    return payload;
+  });
+
+  // Use preClose (not onClose) because Fastify's server.close() runs before LIFO onClose hooks
+  // and would otherwise deadlock waiting on open hijacked SSE streams.
+  app.addHook('preClose', async () => {
     for (const closeStream of activeStreamClosers) {
       closeStream();
     }
@@ -268,7 +292,10 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   const verifyUploadedBlobs = async (
     userId: string,
     blobKeys: string[],
-  ): Promise<{ ok: true; verifiedKeys: string[] } | { ok: false; blobKey: string }> => {
+  ): Promise<
+    | { ok: true; verifiedKeys: string[] }
+    | { ok: false; blobKey: string; transient?: boolean }
+  > => {
     const uniqueFileKeys = Array.from(new Set(blobKeys));
     if (uniqueFileKeys.length === 0) return { ok: true, verifiedKeys: [] };
     const storedFileRecords = await db.getBlobsByKeys(userId, uniqueFileKeys);
@@ -282,7 +309,11 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
           return { ok: false, blobKey: fileKey };
         }
         const storageFileInfo = await blobStorage.headObject(fileKey);
-        if (!storageFileInfo || !storageFileInfo.exists) {
+        if (!storageFileInfo) {
+          // Transient object-storage failure; ask client to retry rather than rejecting permanently.
+          return { ok: false, blobKey: fileKey, transient: true };
+        }
+        if (!storageFileInfo.exists) {
           return { ok: false, blobKey: fileKey };
         }
         if (
@@ -309,16 +340,30 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
 
   // Sync Relay: Push encrypted deltas (authentication required)
   // Body limit accommodates the schema maximum (100 deltas * 512 KiB ciphertext).
+  // Verify auth & rate limits in `onRequest` BEFORE Fastify buffers/parses up to 56 MiB.
   app.post(
     '/api/sync/push',
-    { bodyLimit: 56 * 1024 * 1024 },
+    {
+      bodyLimit: 56 * 1024 * 1024,
+      onRequest: async (request, reply) => {
+        const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
+        if (!authenticatedUser) {
+          return reply.status(401).send({ error: 'Authentication required' });
+        }
+        if (!(await enforceUserRateLimit('sync-push', authenticatedUser.userId, 120, 60, reply))) {
+          return;
+        }
+        request.authContext = {
+          userId: authenticatedUser.userId,
+          email: '',
+          deviceId: '',
+        };
+      },
+    },
     async (request, reply) => {
-      const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
+      const authenticatedUser = request.authContext;
       if (!authenticatedUser) {
         return reply.status(401).send({ error: 'Authentication required' });
-      }
-      if (!(await enforceUserRateLimit('sync-push', authenticatedUser.userId, 120, 60, reply))) {
-        return;
       }
 
       const parsed = SyncPushRequestSchema.safeParse(request.body);
@@ -341,6 +386,11 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       if (allReferencedBlobKeys.length > 0) {
         const verified = await verifyUploadedBlobs(authenticatedUser.userId, allReferencedBlobKeys);
         if (!verified.ok) {
+          if (verified.transient) {
+            return reply.status(503).send({
+              error: 'Blob storage verification temporarily unavailable. Please retry.',
+            });
+          }
           return reply.status(400).send({
             error: 'Referenced blob upload was not found or failed size verification.',
           });

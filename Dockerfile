@@ -48,4 +48,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -f http://localhost:8787/readyz || exit 1
 
 # Apply pending Postgres migrations, then start the relay server.
-CMD ["sh", "-c", "bun server/src/db/migrate.ts && bun server/src/index.ts"]
+CMD ["sh", "-c", "bun server/src/db/migrate.ts && exec bun server/src/index.ts"]

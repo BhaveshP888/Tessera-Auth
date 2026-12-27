@@ -159,9 +159,9 @@ export type Setup2FAResponse = z.infer<typeof Setup2FAResponseSchema>;
  * Enable 2FA request with verification of the first code.
  */
 export const Enable2FARequestSchema = z.object({
-  secret: z.string().min(16),
+  secret: z.string().min(16).max(128),
   code: z.string().length(6),
-  backupCodes: z.array(z.string().min(6)),
+  backupCodes: z.array(z.string().min(6).max(32)).min(1).max(20),
 });
 export type Enable2FARequest = z.infer<typeof Enable2FARequestSchema>;
 
@@ -282,6 +282,12 @@ export type RecoverCompleteRequest = z.infer<typeof RecoverCompleteRequestSchema
 export const ResetAccountVaultRequestSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   otpCode: OtpCodeSchema,
+  totpCode: z
+    .string()
+    .min(6)
+    .max(16)
+    .transform((v) => v.trim().replace(/\s+/g, ''))
+    .optional(),
   confirmReset: z.literal(true),
   newKdfSalt: z.string().trim().min(16).max(128).optional(),
   newKdfVersion: z.union([z.literal(1), z.literal(2)]).optional(),

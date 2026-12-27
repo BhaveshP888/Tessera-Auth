@@ -414,6 +414,15 @@ export const registerAuthRoutes = (
 
   // 1. Register
   app.post('/api/auth/register', async (request, reply) => {
+    const regIpAttempts = await cache.incrementRateLimit(
+      `rl:register:ip:${request.ip}`,
+      RECOVERY_WINDOW_SECONDS,
+    );
+    if (regIpAttempts > 20) {
+      reply.header('Retry-After', String(RECOVERY_WINDOW_SECONDS));
+      return reply.status(429).send({ error: 'Too many registration attempts. Please try again later.' });
+    }
+
     const parsed = RegisterRequestSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: parsed.error.message });
@@ -834,6 +843,16 @@ export const registerAuthRoutes = (
 
       const { secret, code, backupCodes } = parsed.data;
       const { userId } = request.authContext!;
+
+      const existingUser = await db.getUserById(userId);
+      if (!existingUser) {
+        return reply.status(404).send({ error: 'User not found.' });
+      }
+      if (Boolean(existingUser.totp_enabled)) {
+        return reply.status(409).send({
+          error: '2FA is already enabled. Disable your existing 2FA before configuring a new secret.',
+        });
+      }
 
       // Verify the provided code against the provided secret before enabling
       const isVerified = verifyTotpCode(secret, code);
@@ -1302,6 +1321,16 @@ export const registerAuthRoutes = (
       }
       const { recoveryEmail } = parsed.data;
       const { userId } = request.authContext!;
+      const ipAttempts = await cache.incrementRateLimit(`rl:rec-email-otp:ip:${request.ip}`, 3600);
+      if (ipAttempts > 20) {
+        reply.header('Retry-After', '3600');
+        return reply.status(429).send({ error: 'Too many verification code requests. Please try again later.' });
+      }
+      const userAttempts = await cache.incrementRateLimit(`rl:rec-email-otp:user:${userId}`, 3600);
+      if (userAttempts > 5) {
+        reply.header('Retry-After', '3600');
+        return reply.status(429).send({ error: 'Too many recovery email requests. Please try again later.' });
+      }
       const user = await db.getUserById(userId);
       if (!user) return reply.status(404).send({ error: 'User not found.' });
 
@@ -1336,6 +1365,18 @@ export const registerAuthRoutes = (
       }
       const { recoveryEmail, otpCode } = parsed.data;
       const { userId } = request.authContext!;
+      const verifyAttempts = await cache.incrementRateLimit(`rl:rec-email-verify:user:${userId}`, RECOVERY_WINDOW_SECONDS);
+      if (verifyAttempts > 10) {
+        reply.header('Retry-After', String(RECOVERY_WINDOW_SECONDS));
+        return reply.status(429).send({ error: 'Too many verification attempts. Please try again later.' });
+      }
+      const user = await db.getUserById(userId);
+      if (!user) return reply.status(404).send({ error: 'User not found.' });
+      if (recoveryEmail === user.email.toLowerCase()) {
+        return reply.status(400).send({
+          error: 'Backup recovery email must be different from your primary email.',
+        });
+      }
       const otpKey = `recovery-email:${userId}:${sha256Hex(recoveryEmail)}`;
       const check = await checkOtpForKey(otpKey, otpCode, true);
       if (!check.ok) {
@@ -1485,6 +1526,15 @@ export const registerAuthRoutes = (
 
   // 18. Forgot Password / Lossless Recovery (Step 3: Burn OTP & set new password wrap)
   app.post('/api/auth/recovery/complete', async (request, reply) => {
+    const ipAttempts = await cache.incrementRateLimit(
+      `rl:recovery-complete:ip:${request.ip}`,
+      RECOVERY_WINDOW_SECONDS,
+    );
+    if (ipAttempts > MAX_RECOVERY_IP_ATTEMPTS) {
+      reply.header('Retry-After', String(RECOVERY_WINDOW_SECONDS));
+      return reply.status(429).send({ error: 'Too many recovery attempts. Please try again later.' });
+    }
+
     const parsed = RecoverCompleteRequestSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: parsed.error.message });
@@ -1516,7 +1566,11 @@ export const registerAuthRoutes = (
       return reply.status(401).send({ error: 'Invalid Account Recovery Key.' });
     }
 
-    await checkOtpForKey(otpKey, otpCode, true);
+    // Consume OTP atomically and verify it wasn't already burned by a concurrent request.
+    const burn = await checkOtpForKey(otpKey, otpCode, true);
+    if (!burn.ok) {
+      return reply.status(burn.status).send({ error: burn.error });
+    }
     const { hashHex, saltHex } = hashAuthKey(newAuthKeyHash);
     await db.updateUser(user.id, {
       auth_key_hash: hashHex,
@@ -1536,15 +1590,32 @@ export const registerAuthRoutes = (
 
   // 19. Destructive Account Vault Reset (when both password & Recovery Key are lost)
   app.post('/api/auth/recovery/reset-vault', async (request, reply) => {
+    const ipAttempts = await cache.incrementRateLimit(
+      `rl:recovery-reset:ip:${request.ip}`,
+      RECOVERY_WINDOW_SECONDS,
+    );
+    if (ipAttempts > 10) {
+      reply.header('Retry-After', String(RECOVERY_WINDOW_SECONDS));
+      return reply.status(429).send({ error: 'Too many vault reset attempts. Please try again later.' });
+    }
+
     const parsed = ResetAccountVaultRequestSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: parsed.error.message });
     }
 
-    const { email, otpCode, newKdfSalt, newKdfVersion, newAuthKeyHash, newWrappedMasterKey, newWrappedMasterKeyNonce } =
-      parsed.data;
+    const {
+      email,
+      otpCode,
+      totpCode,
+      newKdfSalt,
+      newKdfVersion,
+      newAuthKeyHash,
+      newWrappedMasterKey,
+      newWrappedMasterKeyNonce,
+    } = parsed.data;
     const otpKey = `account-recovery:${sha256Hex(email)}`;
-    const check = await checkOtpForKey(otpKey, otpCode, true);
+    const check = await checkOtpForKey(otpKey, otpCode, false);
     if (!check.ok) {
       return reply.status(check.status).send({ error: check.error });
     }
@@ -1552,6 +1623,38 @@ export const registerAuthRoutes = (
     const user = (await db.getUserByEmail(email)) || (await db.getUserByRecoveryEmail(email));
     if (!user) {
       return reply.status(404).send({ error: 'No account found for that email.' });
+    }
+
+    if (Boolean(user.totp_enabled) && user.totp_secret) {
+      const twoFaAttempts = await cache.incrementRateLimit(
+        `rl:reset-2fa:${user.id}`,
+        TWO_FACTOR_WINDOW_SECONDS,
+      );
+      if (twoFaAttempts > MAX_2FA_ATTEMPTS) {
+        reply.header('Retry-After', String(TWO_FACTOR_WINDOW_SECONDS));
+        return reply.status(429).send({ error: 'Too many 2FA attempts. Please try again later.' });
+      }
+      if (!totpCode) {
+        return reply.status(400).send({ error: '2FA verification code is required to reset your vault.' });
+      }
+      let decryptedSecret: string;
+      try {
+        decryptedSecret = decryptDatabaseSecret(user.totp_secret);
+      } catch {
+        return reply.status(500).send({ error: 'Unable to verify 2FA configuration.' });
+      }
+      let isValid2FA = verifyTotpCode(decryptedSecret, totpCode);
+      if (!isValid2FA && user.backup_codes) {
+        isValid2FA = matchBackupCode(user.backup_codes, totpCode).matched;
+      }
+      if (!isValid2FA) {
+        return reply.status(401).send({ error: 'Invalid 2FA verification code.' });
+      }
+    }
+
+    const burn = await checkOtpForKey(otpKey, otpCode, true);
+    if (!burn.ok) {
+      return reply.status(burn.status).send({ error: burn.error });
     }
 
     await db.resetUserVault(user.id);
@@ -1587,6 +1690,15 @@ export const registerAuthRoutes = (
       const user = await db.getUserById(userId);
       if (!user) return reply.status(404).send({ error: 'User not found.' });
 
+      const deleteAttempts = await cache.incrementRateLimit(
+        `rl:delete-account:${userId}`,
+        TWO_FACTOR_WINDOW_SECONDS,
+      );
+      if (deleteAttempts > MAX_2FA_ATTEMPTS) {
+        reply.header('Retry-After', String(TWO_FACTOR_WINDOW_SECONDS));
+        return reply.status(429).send({ error: 'Too many account deletion attempts. Please try again later.' });
+      }
+
       if (!verifyAuthKey(authKeyHash, user.auth_key_hash, user.auth_key_salt)) {
         return reply.status(401).send({ error: 'Current password is incorrect.' });
       }
@@ -1595,7 +1707,12 @@ export const registerAuthRoutes = (
         if (!totpCode) {
           return reply.status(400).send({ error: '2FA verification code is required to delete your account.' });
         }
-        const decryptedSecret = decryptDatabaseSecret(user.totp_secret);
+        let decryptedSecret: string;
+        try {
+          decryptedSecret = decryptDatabaseSecret(user.totp_secret);
+        } catch {
+          return reply.status(500).send({ error: 'Unable to verify 2FA configuration.' });
+        }
         let isValid2FA = verifyTotpCode(decryptedSecret, totpCode);
         if (!isValid2FA && user.backup_codes) {
           isValid2FA = matchBackupCode(user.backup_codes, totpCode).matched;

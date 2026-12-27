@@ -91,16 +91,23 @@ async function main(): Promise<void> {
       for (const row of rows) {
         await client.query(
           `INSERT INTO users (
-             id, email, auth_key_hash, auth_key_salt,
+             id, email, username, kdf_salt, kdf_version,
+             auth_key_hash, auth_key_salt,
              wrapped_master_key, wrapped_master_key_nonce,
              totp_secret, totp_enabled, backup_codes,
+             recovery_email, recovery_email_verified,
+             recovery_wrapped_master_key, recovery_wrapped_master_key_nonce,
+             recovery_key_hash, recovery_updated_at,
              storage_quota_bytes, storage_used_bytes, token_version,
              created_at, updated_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
            ON CONFLICT (id) DO NOTHING`,
           [
             requireUuid(row['id'], 'users', 'id'),
             String(row['email']).toLowerCase().trim(),
+            row['username'] != null ? String(row['username']).toLowerCase().trim() : null,
+            row['kdf_salt'] != null ? String(row['kdf_salt']) : null,
+            Number(row['kdf_version'] ?? 1) === 2 ? 2 : 1,
             String(row['auth_key_hash']),
             String(row['auth_key_salt'] ?? ''),
             String(row['wrapped_master_key']),
@@ -108,6 +115,12 @@ async function main(): Promise<void> {
             row['totp_secret'] ?? null,
             Boolean(Number(row['totp_enabled'] ?? 0)),
             row['backup_codes'] ?? null,
+            row['recovery_email'] != null ? String(row['recovery_email']).toLowerCase().trim() : null,
+            Boolean(Number(row['recovery_email_verified'] ?? 0)),
+            row['recovery_wrapped_master_key'] ?? null,
+            row['recovery_wrapped_master_key_nonce'] ?? null,
+            row['recovery_key_hash'] ?? null,
+            toIso(row['recovery_updated_at']),
             Number(row['storage_quota_bytes'] ?? 10485760),
             Number(row['storage_used_bytes'] ?? 0),
             Number(row['token_version'] ?? 0),
@@ -292,6 +305,7 @@ async function main(): Promise<void> {
   } finally {
     client.release();
     await pool.end();
+    sqlite.close();
   }
 
   for (const [table, count] of Object.entries(counts)) {

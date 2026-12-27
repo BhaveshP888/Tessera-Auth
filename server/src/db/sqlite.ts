@@ -1159,19 +1159,19 @@ export class TesseraDatabase implements ITesseraDatabase {
     const uniqueKeys = Array.from(new Set(blobKeys));
     const placeholders = uniqueKeys.map(() => '?').join(', ');
     const rowsRes = await this.client.execute({
-      sql: `SELECT user_id, byte_length, status FROM user_blobs WHERE blob_key IN (${placeholders})`,
+      sql: `SELECT user_id, byte_length, status FROM user_blobs WHERE blob_key IN (${placeholders}) AND status IN ('pending', 'deleted')`,
       args: uniqueKeys,
     });
     const decrements = new Map<string, number>();
     for (const row of rowsRes.rows) {
-      if (row['status'] === 'committed' || row['status'] === 'deleted') {
+      if (row['status'] === 'deleted') {
         const uid = row['user_id'] != null ? String(row['user_id']) : '';
         if (!uid) continue;
         decrements.set(uid, (decrements.get(uid) ?? 0) + Number(row['byte_length'] ?? 0));
       }
     }
     const delRes = await this.client.execute({
-      sql: `DELETE FROM user_blobs WHERE blob_key IN (${placeholders})`,
+      sql: `DELETE FROM user_blobs WHERE blob_key IN (${placeholders}) AND status IN ('pending', 'deleted')`,
       args: uniqueKeys,
     });
     for (const [uid, bytes] of decrements.entries()) {

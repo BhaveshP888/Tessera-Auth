@@ -19,13 +19,32 @@ async function getApp() {
 
 export default async function handler(req, res) {
   try {
+    const reqUrl = req.url || '/api';
+    if (reqUrl.startsWith('/api/sync/events')) {
+      res.statusCode = 501;
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        JSON.stringify({
+          error: 'Realtime SSE streaming is not supported on serverless deployments; use polling sync.',
+        }),
+      );
+      return;
+    }
+
     const app = await getApp();
     const method = (req.method || 'GET').toUpperCase();
     const hasBody = method !== 'GET' && method !== 'HEAD';
+    const rawForwarded = req.headers?.['x-forwarded-for'];
+    const forwardedIp = Array.isArray(rawForwarded)
+      ? rawForwarded[0]
+      : typeof rawForwarded === 'string'
+        ? rawForwarded.split(',')[0]?.trim()
+        : undefined;
     const response = await app.inject({
       method,
-      url: req.url || '/api',
+      url: reqUrl,
       headers: req.headers || {},
+      ...(forwardedIp ? { remoteAddress: forwardedIp } : {}),
       ...(hasBody && req.body !== undefined ? { payload: req.body } : {}),
     });
 
