@@ -850,34 +850,45 @@ export class LocalStoreEngine {
     this.persistBookmarks();
   }
 
-  private replayDeferredVaultDeltas(): void {
+  private replayDeferredVaultDeltas(allowLockedNonVault = false): void {
     if (this.deferredVaultDeltas.length === 0) return;
     const vaultKey = this.vaultSession.isUnlocked()
       ? this.vaultSession.getVaultMasterKey()
       : null;
-    if (!vaultKey) return;
+    if (!vaultKey && !allowLockedNonVault) return;
 
-    const result = this.mutationLog.reconcileRemoteDeltas({
-      deltas: this.deferredVaultDeltas,
-      localBookmarks: this.bookmarks,
-      localCollections: this.collections,
-      localTags: this.tags,
-      localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
-      localVaultConfigHlc: this.vaultConfig.hlc,
-      masterKey: this.masterKey,
-      vaultMasterKey: vaultKey,
-      deviceId: this.deviceId,
-    });
+    const MAX_REPLAY_PASSES = 3;
+    let changed = false;
+    for (let pass = 0; pass < MAX_REPLAY_PASSES; pass++) {
+      if (this.deferredVaultDeltas.length === 0) break;
+      const prevLen = this.deferredVaultDeltas.length;
+      const result = this.mutationLog.reconcileRemoteDeltas({
+        deltas: this.deferredVaultDeltas,
+        localBookmarks: this.bookmarks,
+        localCollections: this.collections,
+        localTags: this.tags,
+        localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
+        localVaultConfigHlc: this.vaultConfig.hlc,
+        masterKey: this.masterKey,
+        vaultMasterKey: vaultKey,
+        deviceId: this.deviceId,
+      });
 
-    this.bookmarks = result.updatedBookmarks;
-    this.collections = result.updatedCollections;
-    this.tags = result.updatedTags;
-    this.deferredVaultDeltas = result.deferredVaultDeltas;
-    this.persist('collections', this.collections);
-    this.persist('tags', this.tags);
-    this.persistTombstones();
-    this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
-    this.persist('lastHlc', this.mutationLog.getHlc());
+      this.bookmarks = result.updatedBookmarks;
+      this.collections = result.updatedCollections;
+      this.tags = result.updatedTags;
+      this.deferredVaultDeltas = result.deferredVaultDeltas;
+      if (result.pulledCount > 0) changed = true;
+      if (this.deferredVaultDeltas.length >= prevLen) break;
+    }
+
+    if (changed || !allowLockedNonVault) {
+      this.persist('collections', this.collections);
+      this.persist('tags', this.tags);
+      this.persistTombstones();
+      this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
+      this.persist('lastHlc', this.mutationLog.getHlc());
+    }
   }
 
   private queueVaultConfigSync(): void {
@@ -3283,13 +3294,26 @@ export class LocalStoreEngine {
     if (existingIndex < 0) return false;
 
     const b = this.bookmarks[existingIndex]!;
+    if (this.getMutableBookmarkGuard(b)) return false;
+
     if (!b.deletedAt) {
       // Permanent delete of an active bookmark first tombstones it.
       if (!this.deleteBookmark(id)) return false;
+    } else {
+      const key = b.isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
+      const { delta } = this.mutationLog.recordBookmarkMutation({
+        bookmark: b,
+        previousBookmark: b,
+        key,
+        deviceId: this.deviceId,
+        isDeleted: true,
+      });
+      this.pendingDeltas = [...this.pendingDeltas, delta];
+      this.persist('pendingDeltas', this.pendingDeltas);
     }
 
-    this.mutationLog.recordTombstone(id, new Date().toISOString());
     this.bookmarks = this.bookmarks.filter((item) => item.id !== id);
+    this.sealedVaultEnvelopes.delete(id);
 
     this.persistBookmarks();
     this.persistTombstones();
@@ -3300,16 +3324,32 @@ export class LocalStoreEngine {
   }
 
   public emptyTrash(): number {
-    const trashed = this.bookmarks.filter((b) => Boolean(b.deletedAt));
+    const trashed = this.bookmarks.filter(
+      (b) => Boolean(b.deletedAt) && (!b.isVault || this.vaultSession.isUnlocked()),
+    );
     if (trashed.length === 0) return 0;
 
+    const purgedIds = new Set<string>();
+    const newDeltas: SyncDelta[] = [];
     for (const b of trashed) {
-      this.mutationLog.recordTombstone(b.id, new Date().toISOString());
+      const key = b.isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
+      const { delta } = this.mutationLog.recordBookmarkMutation({
+        bookmark: b,
+        previousBookmark: b,
+        key,
+        deviceId: this.deviceId,
+        isDeleted: true,
+      });
+      newDeltas.push(delta);
+      purgedIds.add(b.id);
+      this.sealedVaultEnvelopes.delete(b.id);
     }
-    this.bookmarks = this.bookmarks.filter((b) => !b.deletedAt);
+    this.bookmarks = this.bookmarks.filter((b) => !purgedIds.has(b.id));
+    this.pendingDeltas = [...this.pendingDeltas, ...newDeltas];
 
     this.persistBookmarks();
     this.persistTombstones();
+    this.persist('pendingDeltas', this.pendingDeltas);
     this.notify();
     this.triggerGistAutoBackup();
 
@@ -3837,6 +3877,7 @@ export class LocalStoreEngine {
 
           const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
             bookmark: b,
+            previousBookmark: b,
             key,
             deviceId: this.deviceId,
           });
@@ -3889,6 +3930,60 @@ export class LocalStoreEngine {
           });
 
           if (!pushRes.success) {
+            if (pushRes.statusCode === 400) {
+              // Isolate schema-rejected / oversized deltas so they never head-of-line block the queue.
+              const badIds = new Set<string>();
+              let transientFailure = false;
+              const candidates = chunk.length > 1 ? chunk.map((d) => [d]) : [chunk];
+              for (const single of candidates) {
+                const retryRes =
+                  chunk.length > 1
+                    ? await transport.push({
+                        deviceId: this.deviceId,
+                        clientCursor: this.syncCursor,
+                        deltas: single,
+                      })
+                    : pushRes;
+                if (retryRes.success) {
+                  pushedCount += single.length;
+                  const pushedIds = new Set(single.map((d) => d.id));
+                  this.pendingDeltas = this.pendingDeltas.filter((d) => !pushedIds.has(d.id));
+                  this.persist('pendingDeltas', this.pendingDeltas);
+                  this.recordRecentPushedIds(pushedIds);
+                  if (
+                    typeof retryRes.startSeq === 'number' &&
+                    typeof retryRes.endSeq === 'number' &&
+                    retryRes.startSeq === this.syncCursor + 1
+                  ) {
+                    this.persistSyncCursor(retryRes.endSeq);
+                  }
+                } else if (retryRes.statusCode === 400) {
+                  for (const bad of single) {
+                    badIds.add(bad.id);
+                    console.warn('[LocalStoreEngine] Dead-lettered rejected sync delta:', bad.id, retryRes.error);
+                  }
+                } else {
+                  syncError = retryRes.error ?? 'Failed to push changes';
+                  statusCode = retryRes.statusCode;
+                  retryAfterMs = retryRes.retryAfterMs;
+                  if (statusCode === 426) upgradeRequired = true;
+                  transientFailure = true;
+                  break;
+                }
+              }
+              if (badIds.size > 0) {
+                const existingDead = this.safeJsonParse<SyncDelta[]>('deadLetterDeltas', []);
+                const rejected = chunk.filter((d) => badIds.has(d.id));
+                const nextDead = [...existingDead, ...rejected].slice(-50);
+                this.persist('deadLetterDeltas', nextDead);
+                this.pendingDeltas = this.pendingDeltas.filter((d) => !badIds.has(d.id));
+                this.persist('pendingDeltas', this.pendingDeltas);
+                syncError = syncError ?? `Skipped ${badIds.size} invalid or oversized sync delta(s)`;
+                statusCode = statusCode ?? 400;
+              }
+              if (transientFailure) break;
+              continue;
+            }
             syncError = pushRes.error ?? 'Failed to push changes';
             statusCode = pushRes.statusCode;
             retryAfterMs = pushRes.retryAfterMs;
@@ -3983,12 +4078,15 @@ export class LocalStoreEngine {
             }
             if (result.deferredVaultDeltas.length > 0) {
               const seenIds = new Set(this.deferredVaultDeltas.map((d) => d.id));
+              const nextDeferred = [...this.deferredVaultDeltas];
               for (const deferred of result.deferredVaultDeltas) {
                 if (!seenIds.has(deferred.id)) {
-                  this.deferredVaultDeltas.push(deferred);
+                  nextDeferred.push(deferred);
                   seenIds.add(deferred.id);
                 }
               }
+              // Cap deferred queue size to prevent unbounded growth.
+              this.deferredVaultDeltas = nextDeferred.slice(-500);
               this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
             }
             pulledCount += result.pulledCount;
@@ -4016,6 +4114,12 @@ export class LocalStoreEngine {
             }
             break;
           }
+        }
+
+        // Replay any deferred non-vault bookmark_patch deltas whose base bookmark
+        // arrived on a later pull page (even while the Private Vault is locked).
+        if (this.deferredVaultDeltas.length > 0) {
+          this.replayDeferredVaultDeltas(true);
         }
       }
 

@@ -47,6 +47,7 @@ export class IndexedDbStorageAdapter implements IStorageAdapter {
   private writeChain: Promise<void> = Promise.resolve();
   private closed = false;
   private onWriteError?: (error: unknown) => void;
+  private lastWriteError: unknown = null;
 
   constructor(
     private readonly db: IDBDatabase,
@@ -55,6 +56,17 @@ export class IndexedDbStorageAdapter implements IStorageAdapter {
     onWriteError?: (error: unknown) => void,
   ) {
     this.onWriteError = onWriteError;
+    // Close cleanly when another tab upgrades the schema so we don't block it.
+    this.db.onversionchange = () => {
+      this.close();
+    };
+    this.db.onclose = () => {
+      this.closed = true;
+    };
+  }
+
+  public getLastWriteError(): unknown {
+    return this.lastWriteError;
   }
 
   public setWriteErrorListener(listener: ((error: unknown) => void) | undefined): void {
@@ -163,6 +175,7 @@ export class IndexedDbStorageAdapter implements IStorageAdapter {
 
   private enqueue(task: () => Promise<void>): void {
     this.writeChain = this.writeChain.then(task).catch((err: unknown) => {
+      this.lastWriteError = err;
       console.warn('[IndexedDbStorageAdapter] write failed:', err);
       try {
         this.onWriteError?.(err);
@@ -202,9 +215,13 @@ export class IndexedDbStorageAdapter implements IStorageAdapter {
   }
 
   clear(): void {
+    const keysToDelete = Array.from(this.cache.keys());
     this.cache.clear();
+    if (keysToDelete.length === 0) return;
     this.runWrite('readwrite', (store) => {
-      store.clear();
+      for (const key of keysToDelete) {
+        store.delete(key);
+      }
     });
   }
 

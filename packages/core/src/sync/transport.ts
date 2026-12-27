@@ -1,6 +1,14 @@
 import type { SyncDelta } from '@tessera/schemas';
 
 export const DEFAULT_SYNC_CLIENT_VERSION = '2.0.0';
+const DEFAULT_REQUEST_TIMEOUT_MS = 25_000;
+
+function createTimeoutSignal(timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): AbortSignal | undefined {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(timeoutMs);
+  }
+  return undefined;
+}
 
 export interface TransportPushPayload {
   deviceId: string;
@@ -135,6 +143,7 @@ export class RelayHttpTransport implements SyncTransport {
       const res = await this.fetchFn(`${this.baseUrl}/api/sync/push`, {
         method: 'POST',
         headers: this.buildHeaders(),
+        signal: createTimeoutSignal(),
         body: JSON.stringify({
           deviceId: payload.deviceId,
           clientCursor: payload.clientCursor,
@@ -189,6 +198,7 @@ export class RelayHttpTransport implements SyncTransport {
       const res = await this.fetchFn(`${this.baseUrl}/api/sync/pull`, {
         method: 'POST',
         headers: this.buildHeaders(),
+        signal: createTimeoutSignal(),
         body: JSON.stringify({
           deviceId: payload.deviceId,
           sinceCursor: payload.sinceCursor,
@@ -255,6 +265,7 @@ export class RelayHttpTransport implements SyncTransport {
       const res = await this.fetchFn(`${this.baseUrl}/api/blobs/presign-upload`, {
         method: 'POST',
         headers: this.buildHeaders(),
+        signal: createTimeoutSignal(),
         body: JSON.stringify({
           kind: params.kind ?? 'blob',
           sha256: params.sha256,
@@ -296,6 +307,7 @@ export class RelayHttpTransport implements SyncTransport {
       const res = await this.fetchFn(`${this.baseUrl}/api/blobs/presign-download`, {
         method: 'POST',
         headers: this.buildHeaders(),
+        signal: createTimeoutSignal(),
         body: JSON.stringify({ blobKeys }),
       });
       if (!res.ok) {
@@ -319,7 +331,7 @@ export class RelayHttpTransport implements SyncTransport {
     error?: string;
   }> {
     try {
-      const res = await this.fetchFn(url, { method: 'GET' });
+      const res = await this.fetchFn(url, { method: 'GET', signal: createTimeoutSignal() });
       if (!res.ok) {
         return {
           success: false,
@@ -348,6 +360,7 @@ export class RelayHttpTransport implements SyncTransport {
       const res = await this.fetchFn(`${this.baseUrl}/api/sync/checkpoint`, {
         method: 'POST',
         headers: this.buildHeaders(),
+        signal: createTimeoutSignal(),
         body: JSON.stringify(params),
       });
       if (!res.ok) {
