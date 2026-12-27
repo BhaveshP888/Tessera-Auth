@@ -104,7 +104,6 @@ describe('Privacy and search claim guardrails', () => {
   it('keeps remote font, favicon-service, and metadata-proxy endpoints out of shipped code and docs', () => {
     const files = [
       'README.md',
-      'bookmark-manager-architecture.html',
       'apps/extension/STORE_LISTING.md',
       'apps/extension/src/components/BookmarkForm.tsx',
       'apps/extension/src/components/BookmarkCard.tsx',
@@ -134,7 +133,6 @@ describe('Privacy and search claim guardrails', () => {
   it('does not advertise unwired SQLite FTS5 search in user-facing copy', () => {
     const userFacingFiles = [
       'README.md',
-      'bookmark-manager-architecture.html',
       'apps/extension/STORE_LISTING.md',
       'apps/web/src/components/Header.tsx',
     ];

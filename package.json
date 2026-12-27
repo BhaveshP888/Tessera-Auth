@@ -33,7 +33,6 @@
     "@noble/ciphers": "^1.2.1",
     "@noble/curves": "^1.8.1",
     "@noble/hashes": "^1.7.1",
-    "@simplewebauthn/server": "^13.1.1",
     "@tessera/core": "workspace:*",
     "@tessera/schemas": "workspace:*",
     "drizzle-orm": "^0.38.4",

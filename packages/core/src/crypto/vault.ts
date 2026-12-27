@@ -8,8 +8,9 @@ import {
 } from './keys.js';
 import { PIN_REGEX } from '@tessera/schemas';
 
-const PIN_PBKDF2_ITERATIONS = 100_000;
-const PASSPHRASE_PBKDF2_ITERATIONS = 200_000;
+const PIN_PBKDF2_ITERATIONS = 120_000;
+const PASSPHRASE_PBKDF2_ITERATIONS = 210_000;
+const SECRET_HASH_PBKDF2_ITERATIONS = 25_000;
 const SALT_BYTE_LENGTH = 16;
 const VAULT_KEY_BYTE_LENGTH = 32;
 const NONCE_BYTE_LENGTH = 24;
@@ -168,7 +169,7 @@ export const deriveVaultMasterKeyFromPassphraseAsync = async (
  */
 export const computeSecretHash = (secret: string, salt: Uint8Array): string => {
   const bytes = new TextEncoder().encode(secret);
-  const derived = pbkdf2(sha256, bytes, salt, { c: 10_000, dkLen: 32 });
+  const derived = pbkdf2(sha256, bytes, salt, { c: SECRET_HASH_PBKDF2_ITERATIONS, dkLen: 32 });
   return uint8ArrayToHex(derived);
 };
 
@@ -177,7 +178,7 @@ export const computeSecretHash = (secret: string, salt: Uint8Array): string => {
  */
 export const computeSecretHashAsync = async (secret: string, salt: Uint8Array): Promise<string> => {
   const bytes = new TextEncoder().encode(secret);
-  const derived = await pbkdf2Async(bytes, salt, 10_000, 32);
+  const derived = await pbkdf2Async(bytes, salt, SECRET_HASH_PBKDF2_ITERATIONS, 32);
   return uint8ArrayToHex(derived);
 };
 

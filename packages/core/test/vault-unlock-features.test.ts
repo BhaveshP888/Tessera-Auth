@@ -125,7 +125,7 @@ describe('Recovery Kit encryption', () => {
     const rawStorage = JSON.stringify(storage);
     expect(rawStorage).not.toContain('Recoverable Secret');
     expect(rawStorage).not.toContain('sealed note');
-  });
+  }, 15_000);
 });
 
 describe('Passkey unlock envelopes', () => {

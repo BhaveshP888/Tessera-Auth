@@ -18,8 +18,8 @@ export const uint8ArrayToHex = (bytes: Uint8Array): string => {
  * Converts a hex string to a Uint8Array.
  */
 export const hexToUint8Array = (hex: string): Uint8Array => {
-  if (hex.length % 2 !== 0) {
-    throw new Error('Invalid hex string length');
+  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error('Invalid hex string');
   }
   const array = new Uint8Array(hex.length / 2);
   for (let i = 0; i < hex.length; i += 2) {
@@ -106,5 +106,6 @@ export const deriveSharedSessionKey = (
 ): Uint8Array => {
   const priv = hexToUint8Array(privateKeyHex);
   const pub = hexToUint8Array(peerPublicKeyHex);
-  return x25519.getSharedSecret(priv, pub);
+  const rawShared = x25519.getSharedSecret(priv, pub);
+  return hkdf(sha256, rawShared, HKDF_SALT, new TextEncoder().encode('tessera-v1-device-session'), 32);
 };
