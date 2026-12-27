@@ -14,6 +14,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import type { Bookmark } from '@tessera/schemas';
+import { safeHttpUrl } from '@tessera/core';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
@@ -56,7 +57,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (props) => {
   const onOpenKeyModal = props.onOpenKeyModal || (() => storeOpenModal('key'));
   const onOpenAuditModal = props.onOpenAuditModal || (() => storeOpenModal('audit'));
   const onOpenExtensionModal = props.onOpenExtensionModal || (() => storeOpenModal('extension'));
-  const onSelectBookmark = props.onSelectBookmark || ((url: string) => window.open(url, '_blank'));
+  const onSelectBookmark =
+    props.onSelectBookmark ||
+    ((url: string) => {
+      const safe = safeHttpUrl(url);
+      if (safe) window.open(safe, '_blank', 'noopener,noreferrer');
+    });
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -121,12 +127,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (props) => {
   const matchedActions = actions.filter((a) => (a.title || '').toLowerCase().includes(q));
   const matchedBookmarks = q
     ? (bookmarks || [])
-        .filter(
-          (b) =>
+        .filter((b) => {
+          if (b.deletedAt) return false;
+          if (b.isVault && !isVaultUnlocked) return false;
+          return (
             (b.title || '').toLowerCase().includes(q) ||
             (b.url || '').toLowerCase().includes(q) ||
             (b.tags || []).some((t) => (t || '').toLowerCase().includes(q))
-        )
+          );
+        })
         .slice(0, 5)
     : [];
 
@@ -147,7 +156,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (props) => {
       } else {
         const b = matchedBookmarks[selectedIndex - matchedActions.length];
         if (b) {
-          window.open(b.url, '_blank', 'noopener,noreferrer');
+          const safe = safeHttpUrl(b.url);
+          if (safe) window.open(safe, '_blank', 'noopener,noreferrer');
           onClose();
         }
       }
@@ -293,7 +303,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (props) => {
                   <div
                     key={b.id}
                     onClick={() => {
-                      window.open(b.url, '_blank', 'noopener,noreferrer');
+                      const safe = safeHttpUrl(b.url);
+                      if (safe) window.open(safe, '_blank', 'noopener,noreferrer');
                       onClose();
                     }}
                     style={{

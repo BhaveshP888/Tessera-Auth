@@ -22,6 +22,7 @@ import {
   handleContextMenuClick,
   handleRuntimeMessage,
   openSidePanelPreservingGesture,
+  resetBackgroundThrottleForTests,
   saveAllOpenTabs,
   setupInstalledState,
 } from '../src/background.js';
@@ -646,6 +647,7 @@ describe('background MV3 service worker', () => {
       return jsonResponse({ success: true });
     }) as typeof fetch;
 
+    resetBackgroundThrottleForTests();
     await handleRuntimeMessage(
       { type: 'TESSERA_WEB_MUTATION_HINT' },
       { id: 'tessera-ext-id', tab: { id: 1, url: 'https://tesserabm.vercel.app/' } as chrome.tabs.Tab },
@@ -906,6 +908,7 @@ describe('background MV3 service worker', () => {
         [`${STORAGE_PREFIX}authToken`]: 'jwt-valid',
       },
     });
+    resetBackgroundThrottleForTests();
     await handleRuntimeMessage(
       { type: 'TESSERA_WEB_MUTATION_HINT' },
       { id: 'tessera-ext-id', tab: { id: 10, url: 'https://evil.example.com' } as chrome.tabs.Tab },
@@ -976,6 +979,7 @@ describe('background MV3 service worker', () => {
       return new Response('{}', { status: 404 });
     }) as typeof fetch;
 
+    resetBackgroundThrottleForTests();
     await handleRuntimeMessage(
       { type: 'TESSERA_WEB_MUTATION_HINT' },
       {

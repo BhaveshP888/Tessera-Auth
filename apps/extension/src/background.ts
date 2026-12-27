@@ -33,6 +33,12 @@ export const SAVE_PAGE_MENU_ID = 'tessera-save-page';
 export const SAVE_SELECTION_MENU_ID = 'tessera-save-selection';
 export const PERIODIC_SYNC_ALARM = 'tessera-periodic-sync';
 export const VAULT_AUTOLOCK_ALARM = 'tessera-vault-autolock';
+
+let lastWebHintSyncMs = 0;
+
+export function resetBackgroundThrottleForTests(): void {
+  lastWebHintSyncMs = 0;
+}
 export const BADGE_RESET_ALARM = 'tessera-badge-reset';
 export const SAVE_PAGE_COMMAND = 'save-current-page';
 export const SAVE_ALL_TABS_COMMAND = 'save-all-tabs';
@@ -692,10 +698,12 @@ function normalizeOmniboxUrl(raw: string): string | null {
 
 function escapeOmniboxXml(value: string): string {
   return value
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
 }
 
 export function handleOmniboxInputChanged(
@@ -754,10 +762,9 @@ export async function handleOmniboxEntered(text: string): Promise<void> {
     return;
   }
 
-  const settings = await getExtensionSettings();
-  const base = validateHttpUrl(settings.serverUrl) || DEFAULT_SERVER_URL;
+  const webAppBase = 'https://tesserabm.pages.dev';
   if (chrome.tabs?.create) {
-    await chrome.tabs.create({ url: `${base}/?q=${encodeURIComponent(trimmed)}` });
+    await chrome.tabs.create({ url: `${webAppBase}/?q=${encodeURIComponent(trimmed)}` });
   }
 }
 
@@ -894,6 +901,11 @@ export async function handleRuntimeMessage(
           return;
         }
       }
+      const nowMs = Date.now();
+      if (nowMs - lastWebHintSyncMs < 3_000) {
+        return;
+      }
+      lastWebHintSyncMs = nowMs;
       const context = await hydrateBackgroundEngine();
       try {
         if (context.engine.getAuthToken()) {

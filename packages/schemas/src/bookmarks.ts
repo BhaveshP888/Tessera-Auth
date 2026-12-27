@@ -93,12 +93,26 @@ export const HighlightSchema = z.object({
 });
 export type Highlight = z.infer<typeof HighlightSchema>;
 
+const HttpUrlSchema = z
+  .string()
+  .url()
+  .refine((val) => {
+    try {
+      const protocol = new URL(val).protocol;
+      return protocol === 'http:' || protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'URL must use http:// or https://');
+
+const OptionalHttpUrlSchema = HttpUrlSchema.or(z.string().length(0));
+
 /**
  * Offline archive snapshot of a bookmark's readable page content.
  */
 export const ArchiveSnapshotSchema = z.object({
   archivedAt: z.string().datetime(),
-  finalUrl: z.string().url().or(z.string().length(0)).default(''),
+  finalUrl: OptionalHttpUrlSchema.default(''),
   statusCode: z.number().int().optional(),
   contentType: z.string().max(256).optional(),
   title: z.string().max(512).default(''),
@@ -148,12 +162,12 @@ export type EncryptedBlobRef = z.infer<typeof EncryptedBlobRefSchema>;
  */
 export const BookmarkSchema = z.object({
   id: z.string().min(1),
-  url: z.string().url(),
+  url: HttpUrlSchema,
   title: z.string().min(1).max(512),
   description: z.string().max(4096).default(''),
   notes: z.string().max(65536).default(''),
-  faviconUrl: z.string().url().or(z.string().length(0)).default(''),
-  previewImageUrl: z.string().url().or(z.string().length(0)).default(''),
+  faviconUrl: OptionalHttpUrlSchema.default(''),
+  previewImageUrl: OptionalHttpUrlSchema.default(''),
   tags: z.array(z.string().min(1)).default([]),
   collectionId: z.string().min(1).nullable().default(null),
   isVault: z.boolean().default(false),

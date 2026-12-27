@@ -251,17 +251,25 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
         setImportInput('');
         setUploadedFileName(null);
       } else if (ext.id === 'markdown-export') {
+        const exportable = (bookmarks || []).filter(
+          (b) => !b.deletedAt && !b.isArchived && !b.isVault && /^https?:\/\//i.test((b.url || '').trim()),
+        );
         const lines: string[] = [
           `# Tessera Bookmark Library Export`,
           `*Exported on ${new Date().toLocaleString()}*`,
           '',
         ];
 
-        for (const b of bookmarks || []) {
-          const tagStr = (b.tags || []).map((t) => `#${t}`).join(' ');
-          lines.push(`- [${b.title}](${b.url}) ${tagStr}`);
-          if (b.description) lines.push(`  > ${b.description}`);
-          if (b.notes) lines.push(`  \`\`\`notes\n  ${b.notes}\n  \`\`\``);
+        const escapeMd = (value: string) => value.replace(/[\r\n]+/g, ' ').replace(/([\\[\]])/g, '\\$1');
+        for (const b of exportable) {
+          const tagStr = (b.tags || []).map((t) => `#${escapeMd(t)}`).join(' ');
+          const safeUrl = b.url.trim().replace(/[()<>]/g, encodeURIComponent);
+          lines.push(`- [${escapeMd(b.title)}](${safeUrl}) ${tagStr}`);
+          if (b.description) lines.push(`  > ${escapeMd(b.description)}`);
+          if (b.notes) {
+            const safeNotes = b.notes.replace(/`{3,}/g, "'''");
+            lines.push(`  \`\`\`notes\n  ${safeNotes}\n  \`\`\``);
+          }
         }
 
         const mdContent = lines.join('\n');
@@ -273,8 +281,8 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
         a.click();
         URL.revokeObjectURL(url);
 
-        onLogAudit('export_data', 'success', { format: 'markdown', count: (bookmarks || []).length });
-        setExecutionOutput(`Successfully exported ${(bookmarks || []).length} bookmarks to Markdown!`);
+        onLogAudit('export_data', 'success', { format: 'markdown', count: exportable.length });
+        setExecutionOutput(`Successfully exported ${exportable.length} bookmarks to Markdown!`);
       }
     } catch (err) {
       const msg = (err as Error).message;

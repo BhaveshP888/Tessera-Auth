@@ -89,7 +89,9 @@ self.addEventListener('fetch', (event) => {
         const cached = await cache.match(request);
         const networkPromise = fetch(request)
           .then(async (response) => {
-            if (response && (response.ok || response.type === 'opaque')) {
+            // Only cache CORS-readable OK responses; caching opaque responses consumes ~7 MB
+            // padded quota per entry in Chromium and caches upstream 404/500 errors.
+            if (response && response.ok && response.type !== 'opaque') {
               await cache.put(request, response.clone());
               void trimMediaCache(cache);
             }
@@ -107,13 +109,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
 
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then(async (response) => {
-          if (response && response.ok) {
+          const contentType = response?.headers?.get('content-type') || '';
+          if (response && response.ok && !response.redirected && contentType.includes('text/html')) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
             return response;

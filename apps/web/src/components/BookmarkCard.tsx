@@ -13,7 +13,12 @@ import {
   Globe,
 } from 'lucide-react';
 import type { Bookmark, Collection } from '@tessera/schemas';
-import { getCollectionColor, isPrivateOrLocalHost, sanitizeFaviconUrl } from '@tessera/core';
+import {
+  getCollectionColor,
+  isPrivateOrLocalHost,
+  safeHttpUrl,
+  sanitizeFaviconUrl,
+} from '@tessera/core';
 import { CollectionIcon } from './CollectionIcon.js';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
@@ -127,8 +132,10 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   };
 
   const domain = getHostname(bookmark.url);
-  const storedFavicon = sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url);
-  const favicon = storedFavicon || getFallbackFavicon(bookmark.url);
+  const isVaultItem = Boolean(bookmark.isVault);
+  const safeHref = safeHttpUrl(bookmark.url) || '#';
+  const storedFavicon = isVaultItem ? '' : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url);
+  const favicon = isVaultItem ? '' : storedFavicon || getFallbackFavicon(bookmark.url);
   const showFavicon = Boolean(
     favicon && failedFaviconUrl !== favicon && !failedFaviconUrls.has(favicon),
   );
@@ -139,12 +146,15 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
     }
   };
   const safePreviewImage = (() => {
-    if (!showPreviewImages) return '';
+    if (!showPreviewImages || isVaultItem) return '';
     const raw = (bookmark.previewImageUrl || '').trim();
     if (!raw || failedPreviewUrl === raw || failedPreviewUrls.has(raw)) return '';
     try {
       const parsed = new URL(raw);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
+      if (parsed.protocol !== 'https:' && (isHttpsPage || parsed.protocol !== 'http:')) {
+        return '';
+      }
       if (isPrivateOrLocalHost(raw)) return '';
       const normalized = parsed.toString();
       if (failedPreviewUrl === normalized || failedPreviewUrls.has(normalized)) return '';
@@ -240,7 +250,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               {bookmark.isVault && <Lock size={12} style={{ color: 'var(--amber)', flexShrink: 0 }} />}
               {bookmark.isPinned && <Pin size={12} fill="var(--amber)" style={{ color: 'var(--amber)', flexShrink: 0 }} />}
               <a
-                href={bookmark.url}
+                href={safeHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="bookmark-compact-title"
@@ -716,7 +726,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
       <div>
         {safePreviewImage && (
           <a
-            href={bookmark.url}
+            href={safeHref}
             target="_blank"
             rel="noopener noreferrer"
             style={{ display: 'block', marginBottom: '10px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--border)' }}
@@ -743,7 +753,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
           </a>
         )}
         <a
-          href={bookmark.url}
+          href={safeHref}
           target="_blank"
           rel="noopener noreferrer"
           style={{

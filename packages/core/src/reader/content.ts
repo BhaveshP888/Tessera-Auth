@@ -228,6 +228,43 @@ export interface CaptureReaderResult {
   error?: string;
 }
 
+export function isPrivateOrLocalTarget(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '')
+      .replace(/\.+$/, '');
+    if (!host) return false;
+    if (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === '0.0.0.0' ||
+      host === '::' ||
+      host === '::1' ||
+      host.startsWith('::ffff:') ||
+      host.startsWith('fe80:') ||
+      (host.includes(':') && /^f[cd][0-9a-f]{2}:/i.test(host))
+    ) {
+      return true;
+    }
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) {
+      const a = Number(ipv4[1]);
+      const b = Number(ipv4[2]);
+      if (a === 127 || a === 10 || a === 0) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function safeHttpUrl(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl);
@@ -289,6 +326,9 @@ export async function captureReaderContent(
   if (!safeUrl) {
     return { success: false, error: 'Only http:// and https:// URLs are supported.' };
   }
+  if (isPrivateOrLocalTarget(safeUrl)) {
+    return { success: false, error: 'Refusing to fetch private or loopback network URLs.' };
+  }
 
   const fetchFn =
     options.fetchFn ??
@@ -318,7 +358,18 @@ export async function captureReaderContent(
     const finalUrl = response.url || safeUrl;
     const statusCode = response.status;
 
+    if (isPrivateOrLocalTarget(finalUrl)) {
+      await response.body?.cancel?.().catch(() => {});
+      return {
+        success: false,
+        statusCode,
+        finalUrl,
+        error: 'Refusing redirect to a private or loopback network URL.',
+      };
+    }
+
     if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
       return {
         success: false,
         statusCode,
@@ -332,6 +383,7 @@ export async function captureReaderContent(
       contentType &&
       !/(text\/html|application\/xhtml\+xml|text\/plain|application\/xml|text\/xml)/i.test(contentType)
     ) {
+      await response.body?.cancel?.().catch(() => {});
       return {
         success: false,
         statusCode,

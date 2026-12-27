@@ -171,10 +171,15 @@ export class SyncEventStream {
       const decoder = new TextDecoder();
       let buffer = '';
 
+      const MAX_SSE_BUFFER_CHARS = 64 * 1024;
       while (this.running && !controller.signal.aborted) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > MAX_SSE_BUFFER_CHARS) {
+          buffer = '';
+          break;
+        }
 
         let boundaryIndex = buffer.search(/\r?\n\r?\n/);
         while (boundaryIndex >= 0) {
@@ -193,10 +198,10 @@ export class SyncEventStream {
     } finally {
       if (this.abortController === controller) {
         this.abortController = null;
-      }
-      this.setConnected(false);
-      if (this.running) {
-        this.scheduleReconnect();
+        this.setConnected(false);
+        if (this.running) {
+          this.scheduleReconnect();
+        }
       }
     }
   }

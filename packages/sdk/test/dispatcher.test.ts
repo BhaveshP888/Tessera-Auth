@@ -82,7 +82,7 @@ describe('ExtensionHostDispatcher', () => {
     dispatcher.registerExtension(readManifest);
 
     const response = await dispatcher.handleRequest({
-      id: 'req-1',
+      id: '11111111-1111-4111-8111-111111111111',
       extensionId: 'reader-plugin',
       method: 'bookmarks.list',
       params: {},
@@ -105,7 +105,7 @@ describe('ExtensionHostDispatcher', () => {
     dispatcher.registerExtension(readOnlyManifest);
 
     const response = await dispatcher.handleRequest({
-      id: 'req-2',
+      id: '22222222-2222-4222-8222-222222222222',
       extensionId: 'reader-plugin',
       method: 'bookmarks.delete',
       params: { id: 'b-100' },

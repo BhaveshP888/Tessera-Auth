@@ -69,20 +69,31 @@ export async function pushEncryptedGistBackup(
       'Content-Type': 'application/json',
     };
 
+    const GIST_ID_REGEX = /^[a-fA-F0-9]{1,64}$/;
+    const GIST_TIMEOUT_MS = 15_000;
+
     if (gistId && gistId.trim()) {
+      const cleanId = gistId.trim();
+      if (!GIST_ID_REGEX.test(cleanId)) {
+        return { success: false, error: 'Invalid GitHub Gist ID format.' };
+      }
       // 2a. Update existing Gist
-      const updateRes = await fetchFn(`https://api.github.com/gists/${gistId.trim()}`, {
-        method: 'PATCH',
-        headers,
-        body: JSON.stringify({
-          description: GIST_DESCRIPTION,
-          files: {
-            [GIST_BACKUP_FILENAME]: {
-              content: fileContentStr,
+      const updateRes = await fetchFn(
+        `https://api.github.com/gists/${encodeURIComponent(cleanId)}`,
+        {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            description: GIST_DESCRIPTION,
+            files: {
+              [GIST_BACKUP_FILENAME]: {
+                content: fileContentStr,
+              },
             },
-          },
-        }),
-      });
+          }),
+          signal: AbortSignal.timeout(GIST_TIMEOUT_MS),
+        },
+      );
 
       if (!updateRes.ok) {
         if (updateRes.status === 404) {
@@ -116,6 +127,7 @@ export async function pushEncryptedGistBackup(
           },
         },
       }),
+      signal: AbortSignal.timeout(GIST_TIMEOUT_MS),
     });
 
     if (!createRes.ok) {
@@ -151,8 +163,8 @@ export async function pullEncryptedGistBackup(
   if (!cleanToken) {
     return { success: false, error: 'GitHub Personal Access Token is required.' };
   }
-  if (!cleanGistId) {
-    return { success: false, error: 'Gist ID is required to restore.' };
+  if (!cleanGistId || !/^[a-fA-F0-9]{1,64}$/.test(cleanGistId)) {
+    return { success: false, error: 'Valid Gist ID is required to restore.' };
   }
 
   try {
@@ -162,10 +174,14 @@ export async function pullEncryptedGistBackup(
       'X-GitHub-Api-Version': '2022-11-28',
     };
 
-    const res = await fetchFn(`https://api.github.com/gists/${cleanGistId}`, {
-      method: 'GET',
-      headers,
-    });
+    const res = await fetchFn(
+      `https://api.github.com/gists/${encodeURIComponent(cleanGistId)}`,
+      {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
 
     if (!res.ok) {
       const errText = await res.text();
@@ -183,8 +199,29 @@ export async function pullEncryptedGistBackup(
     }
 
     let rawContent = file.content;
-    if (!rawContent && file.raw_url) {
-      const rawRes = await fetchFn(file.raw_url, { headers });
+    if ((!rawContent || file.truncated) && file.raw_url) {
+      let parsedRawUrl: URL;
+      try {
+        parsedRawUrl = new URL(file.raw_url);
+      } catch {
+        return { success: false, error: 'Invalid backup raw URL returned by GitHub.' };
+      }
+      if (
+        parsedRawUrl.protocol !== 'https:' ||
+        parsedRawUrl.hostname.toLowerCase() !== 'gist.githubusercontent.com'
+      ) {
+        return { success: false, error: 'Untrusted backup download host returned by GitHub.' };
+      }
+      // Never forward Authorization Bearer PAT to raw content downloads.
+      const rawRes = await fetchFn(parsedRawUrl.toString(), {
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!rawRes.ok) {
+        return {
+          success: false,
+          error: `Failed to download full Gist backup (${rawRes.status}).`,
+        };
+      }
       rawContent = await rawRes.text();
     }
 

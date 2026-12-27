@@ -37,20 +37,28 @@ export const tickHlc = (
  * Ensures causal ordering: the resulting clock is strictly greater than both
  * the local and remote clocks.
  */
+const MAX_VALID_DATE_MS = 8_640_000_000_000_000 - 1_000;
+const MAX_CLOCK_DRIFT_MS = 365 * 24 * 60 * 60 * 1000;
+
 export const receiveHlc = (
   local: HlcTimestamp,
   remote: HlcTimestamp,
   nowMs: number = Date.now(),
 ): HlcTimestamp => {
-  const safeNow = Math.max(0, Math.floor(nowMs));
-  const nextPhysical = Math.max(local.physical, remote.physical, safeNow);
+  const safeNow = Math.min(MAX_VALID_DATE_MS, Math.max(0, Math.floor(nowMs)));
+  const maxAllowedPhysical = Math.min(MAX_VALID_DATE_MS, safeNow + MAX_CLOCK_DRIFT_MS);
+  const clampedRemote = Math.min(
+    maxAllowedPhysical,
+    Math.max(0, Number.isFinite(remote.physical) ? Math.floor(remote.physical) : 0),
+  );
+  const nextPhysical = Math.max(local.physical, clampedRemote, safeNow);
 
   let nextLogical = 0;
-  if (nextPhysical === local.physical && nextPhysical === remote.physical) {
+  if (nextPhysical === local.physical && nextPhysical === clampedRemote) {
     nextLogical = Math.max(local.logical, remote.logical) + 1;
   } else if (nextPhysical === local.physical) {
     nextLogical = local.logical + 1;
-  } else if (nextPhysical === remote.physical) {
+  } else if (nextPhysical === clampedRemote) {
     nextLogical = remote.logical + 1;
   }
 

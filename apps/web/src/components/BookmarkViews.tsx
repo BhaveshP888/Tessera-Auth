@@ -15,7 +15,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { Bookmark, Collection } from '@tessera/schemas';
-import { getCollectionColor, isPrivateOrLocalHost, sanitizeFaviconUrl } from '@tessera/core';
+import {
+  getCollectionColor,
+  isPrivateOrLocalHost,
+  safeHttpUrl,
+  sanitizeFaviconUrl,
+} from '@tessera/core';
 
 import { CollectionIcon } from './CollectionIcon.js';
 import type { SortOption } from '../store/useLibraryStore.js';
@@ -42,13 +47,20 @@ function getFallbackFavicon(urlStr: string): string {
   }
 }
 
-function resolveSafePreview(rawUrl: string | undefined, enabled: boolean): string {
-  if (!enabled) return '';
+function resolveSafePreview(
+  rawUrl: string | undefined,
+  enabled: boolean,
+  isVaultItem = false,
+): string {
+  if (!enabled || isVaultItem) return '';
   const raw = (rawUrl || '').trim();
   if (!raw || failedViewPreviewUrls.has(raw)) return '';
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
+    if (parsed.protocol !== 'https:' && (isHttpsPage || parsed.protocol !== 'http:')) {
+      return '';
+    }
     if (isPrivateOrLocalHost(raw)) return '';
     const normalized = parsed.toString();
     return failedViewPreviewUrls.has(normalized) ? '' : normalized;
@@ -120,11 +132,14 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
 
   const domain = getDomain(bookmark.url);
   const collection = collections.find((c) => c.id === bookmark.collectionId);
-  const favicon = sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) || getFallbackFavicon(bookmark.url);
+  const isVaultItem = Boolean(bookmark.isVault);
+  const favicon = isVaultItem
+    ? ''
+    : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) || getFallbackFavicon(bookmark.url);
   const showFavicon = Boolean(
     favicon && failedFaviconUrl !== favicon && !failedViewFaviconUrls.has(favicon),
   );
-  const previewUrl = resolveSafePreview(bookmark.previewImageUrl, showPreviewImages);
+  const previewUrl = resolveSafePreview(bookmark.previewImageUrl, showPreviewImages, isVaultItem);
   const showPreview = Boolean(previewUrl && failedPreviewUrl !== previewUrl);
 
   const handleCopy = (e: React.MouseEvent) => {
@@ -155,7 +170,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
     >
       {/* Visual 16:9 Cover Frame */}
       <a
-        href={bookmark.url}
+        href={safeHttpUrl(bookmark.url) || '#'}
         target="_blank"
         rel="noopener noreferrer"
         style={{
@@ -389,7 +404,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
         </div>
 
         <a
-          href={bookmark.url}
+          href={safeHttpUrl(bookmark.url) || '#'}
           target="_blank"
           rel="noopener noreferrer"
           style={{
@@ -750,9 +765,10 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
           {bookmarks.map((bookmark, index) => {
             const isSelected = selectedIds.has(bookmark.id);
             const domain = getDomain(bookmark.url);
-            const favicon =
-              sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) ||
-              getFallbackFavicon(bookmark.url);
+            const favicon = bookmark.isVault
+              ? ''
+              : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) ||
+                getFallbackFavicon(bookmark.url);
             const showFavicon = Boolean(
               favicon &&
                 !failedFavicons.has(favicon) &&
@@ -849,7 +865,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                         />
                       )}
                       <a
-                        href={bookmark.url}
+                        href={safeHttpUrl(bookmark.url) || '#'}
                         target="_blank"
                         rel="noopener noreferrer"
                         style={{
@@ -1161,9 +1177,10 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
           {bookmarks.map((bookmark, index) => {
             const isSelected = selectedIds.has(bookmark.id);
             const domain = getDomain(bookmark.url);
-            const favicon =
-              sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) ||
-              getFallbackFavicon(bookmark.url);
+            const favicon = bookmark.isVault
+              ? ''
+              : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) ||
+                getFallbackFavicon(bookmark.url);
             const showFavicon = Boolean(
               favicon &&
                 !failedFavicons.has(favicon) &&
@@ -1254,7 +1271,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                       />
                     )}
                     <a
-                      href={bookmark.url}
+                      href={safeHttpUrl(bookmark.url) || '#'}
                       target="_blank"
                       rel="noopener noreferrer"
                       style={{
@@ -1378,7 +1395,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                     ) : (
                       <>
                         <a
-                          href={bookmark.url}
+                          href={safeHttpUrl(bookmark.url) || '#'}
                           target="_blank"
                           rel="noopener noreferrer"
                           title="Open link"

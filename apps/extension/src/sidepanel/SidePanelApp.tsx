@@ -52,6 +52,7 @@ import {
   initExtensionStore,
   useExtensionStore,
 } from '../shared/useExtensionStore.js';
+import { VAULT_SESSION_STORAGE_KEY } from '../shared/vault-bridge.js';
 
 type LibrarySection = 'all' | 'favorites' | 'pinned' | 'archived' | 'vault';
 
@@ -177,7 +178,7 @@ export const SidePanelApp: React.FC = () => {
         (key) =>
           key.startsWith('tessera_v1_') ||
           key.startsWith('tessera_ext_') ||
-          key === 'tessera_vault_session_key',
+          key === VAULT_SESSION_STORAGE_KEY,
       );
       if (hasRelevantKey) {
         void reloadFromExternalStorage();

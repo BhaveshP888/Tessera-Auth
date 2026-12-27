@@ -1,12 +1,34 @@
-import type {
-  CreateBookmarkInput,
-  ExtensionManifest,
-  ExtensionPermission,
-  ExtensionRPCRequest,
-  ExtensionRPCResponse,
-  UpdateBookmarkInput,
+import {
+  ExtensionManifestSchema,
+  ExtensionRPCRequestSchema,
+  type CreateBookmarkInput,
+  type ExtensionManifest,
+  type ExtensionPermission,
+  type ExtensionRPCRequest,
+  type ExtensionRPCResponse,
+  type UpdateBookmarkInput,
 } from '@tessera/schemas';
 import type { ExtensionHostServices } from './types.js';
+
+const FORBIDDEN_STORAGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertSafeStorageKey(key: unknown): string {
+  if (typeof key !== 'string' || !key.trim() || FORBIDDEN_STORAGE_KEYS.has(key)) {
+    throw new Error('Invalid storage key');
+  }
+  return key;
+}
+
+function assertSafeFetchUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string') {
+    throw new Error('Fetch URL must be a string');
+  }
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Only http:// and https:// URLs are permitted');
+  }
+  return parsed.toString();
+}
 
 export class CapabilityViolationError extends Error {
   constructor(
@@ -32,7 +54,8 @@ export class ExtensionHostDispatcher {
    * Registers an installed extension manifest.
    */
   public registerExtension(manifest: ExtensionManifest): void {
-    this.registeredManifests.set(manifest.id, manifest);
+    const validated = ExtensionManifestSchema.parse(manifest);
+    this.registeredManifests.set(validated.id, validated);
   }
 
   /**
@@ -62,7 +85,17 @@ export class ExtensionHostDispatcher {
   public async handleRequest(
     request: ExtensionRPCRequest,
   ): Promise<ExtensionRPCResponse> {
-    const { id, extensionId, method, params } = request;
+    const validatedReq = ExtensionRPCRequestSchema.safeParse(request);
+    if (!validatedReq.success) {
+      return {
+        id: typeof (request as { id?: unknown })?.id === 'string' ? request.id : 'invalid',
+        error: {
+          code: 'INVALID_REQUEST',
+          message: validatedReq.error.message,
+        },
+      };
+    }
+    const { id, extensionId, method, params } = validatedReq.data;
 
     try {
       if (!this.registeredManifests.has(extensionId)) {
@@ -78,10 +111,11 @@ export class ExtensionHostDispatcher {
       let result: unknown;
 
       switch (method) {
-        // Bookmarks
+        // Bookmarks (always exclude Private Vault items from sandboxed extensions)
         case 'bookmarks.list': {
           this.assertCapability(extensionId, 'bookmarks.read');
-          result = await this.services.bookmarks.list(params['query'] as string | undefined);
+          const list = await this.services.bookmarks.list(params['query'] as string | undefined);
+          result = Array.isArray(list) ? list.filter((b) => !b?.isVault) : list;
           break;
         }
         case 'bookmarks.create': {
@@ -138,14 +172,14 @@ export class ExtensionHostDispatcher {
         // Storage (isolated KV per extension)
         case 'storage.get': {
           this.assertCapability(extensionId, 'storage');
-          result = await this.services.storage.get(extensionId, params['key'] as string);
+          result = await this.services.storage.get(extensionId, assertSafeStorageKey(params['key']));
           break;
         }
         case 'storage.set': {
           this.assertCapability(extensionId, 'storage');
           await this.services.storage.set(
             extensionId,
-            params['key'] as string,
+            assertSafeStorageKey(params['key']),
             params['value'],
           );
           result = { success: true };
@@ -153,7 +187,7 @@ export class ExtensionHostDispatcher {
         }
         case 'storage.delete': {
           this.assertCapability(extensionId, 'storage');
-          await this.services.storage.delete(extensionId, params['key'] as string);
+          await this.services.storage.delete(extensionId, assertSafeStorageKey(params['key']));
           result = { success: true };
           break;
         }
@@ -162,7 +196,7 @@ export class ExtensionHostDispatcher {
         case 'network.fetch': {
           this.assertCapability(extensionId, 'network.fetch');
           result = await this.services.network.proxyFetch(
-            params['url'] as string,
+            assertSafeFetchUrl(params['url']),
             params['init'] as RequestInit | undefined,
           );
           break;

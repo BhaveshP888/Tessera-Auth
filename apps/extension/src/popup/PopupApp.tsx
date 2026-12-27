@@ -19,7 +19,11 @@ import { parseRuntimeMessage } from '../shared/bridge-protocol.js';
 import { captureActiveTabMetadata } from '../shared/dom-metadata.js';
 import { findDuplicateBookmark, validateHttpUrl } from '../shared/url-match.js';
 import { initExtensionStore, useExtensionStore } from '../shared/useExtensionStore.js';
-import { consumePendingClip, type PendingClipDraft } from '../shared/vault-bridge.js';
+import {
+  VAULT_SESSION_STORAGE_KEY,
+  consumePendingClip,
+  type PendingClipDraft,
+} from '../shared/vault-bridge.js';
 
 interface ActiveTabInfo {
   url: string;
@@ -116,7 +120,7 @@ export const PopupApp: React.FC = () => {
         (key) =>
           key.startsWith('tessera_v1_') ||
           key.startsWith('tessera_ext_') ||
-          key === 'tessera_vault_session_key',
+          key === VAULT_SESSION_STORAGE_KEY,
       );
       if (hasRelevantKey) {
         void reloadFromExternalStorage();

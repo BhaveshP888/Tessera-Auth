@@ -144,6 +144,22 @@ export function isThirdPartyFaviconUrl(rawUrl: string | undefined | null): boole
 }
 
 /**
+ * Returns the normalized URL when it uses `http:` or `https:`, or `''` otherwise.
+ * Prevents `javascript:`, `data:`, and `vbscript:` links from rendering or opening.
+ */
+export function safeHttpUrl(rawUrl: string | undefined | null): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Returns true when a URL targets loopback, `.local`, or RFC1918/link-local private
  * network hosts. Fetching favicons from those hosts from a public HTTPS web app
  * triggers Chromium/Brave's scary "Access other apps and services on this device" prompt.
@@ -152,17 +168,22 @@ export function isPrivateOrLocalHost(rawUrl: string | undefined | null): boolean
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return false;
   try {
-    const host = new URL(trimmed).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const host = new URL(trimmed).hostname
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '')
+      .replace(/\.+$/, '');
     if (!host) return false;
     if (
       host === 'localhost' ||
       host.endsWith('.localhost') ||
       host.endsWith('.local') ||
+      host.endsWith('.internal') ||
       host === '0.0.0.0' ||
+      host === '::' ||
       host === '::1' ||
+      host.startsWith('::ffff:') ||
       host.startsWith('fe80:') ||
-      host.startsWith('fc') ||
-      host.startsWith('fd')
+      (host.includes(':') && /^f[cd][0-9a-f]{2}:/i.test(host))
     ) {
       return true;
     }
@@ -174,6 +195,7 @@ export function isPrivateOrLocalHost(rawUrl: string | undefined | null): boolean
       if (a === 192 && b === 168) return true;
       if (a === 169 && b === 254) return true;
       if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
     }
     return false;
   } catch {
@@ -183,20 +205,20 @@ export function isPrivateOrLocalHost(rawUrl: string | undefined | null): boolean
 
 /**
  * Replaces third-party favicon service URLs with the bookmark's own origin
- * favicon, and drops loopback/LAN favicon URLs so browsers never prompt for
- * Local Network Access permission.
+ * favicon, rejects non-HTTP(S) schemes, and drops loopback/LAN favicon URLs so
+ * browsers never prompt for Local Network Access permission.
  */
 export function sanitizeFaviconUrl(
   rawUrl: string | undefined | null,
   pageUrl: string,
 ): string {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return '';
-  if (isPrivateOrLocalHost(trimmed)) return '';
-  if (isThirdPartyFaviconUrl(trimmed)) {
+  const safe = safeHttpUrl(rawUrl);
+  if (!safe) return '';
+  if (isPrivateOrLocalHost(safe)) return '';
+  if (isThirdPartyFaviconUrl(safe)) {
     return isPrivateOrLocalHost(pageUrl) ? '' : getOriginFaviconUrl(pageUrl);
   }
-  return trimmed;
+  return safe;
 }
 
 export const COLLECTION_PALETTE = [
@@ -3173,6 +3195,7 @@ export class LocalStoreEngine {
 
     const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
       bookmark: b,
+      previousBookmark: b,
       key,
       deviceId: this.deviceId,
       isDeleted: true,
@@ -3977,11 +4000,16 @@ export class LocalStoreEngine {
             this.persist('lastHlc', this.mutationLog.getHlc());
           }
 
+          const previousCursor = this.syncCursor;
           if (pullRes.nextCursor > this.syncCursor) {
             this.persistSyncCursor(pullRes.nextCursor);
           }
 
-          if (!pullRes.hasMore || pullRes.deltas.length === 0) {
+          if (
+            !pullRes.hasMore ||
+            pullRes.deltas.length === 0 ||
+            pullRes.nextCursor <= previousCursor
+          ) {
             if (!this.hasCompletedInitialPull) {
               this.hasCompletedInitialPull = true;
               this.persist('hasCompletedInitialPull', true);

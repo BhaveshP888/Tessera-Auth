@@ -158,6 +158,8 @@ export const parseNetscapeBookmarksHtml = (htmlContent: string): ParsedHtmlBookm
     const tagsMatch = /\bTAGS=["']([^"']*)["']/i.exec(attrs);
     const iconMatch = /\b(?:ICON|ICON_URI)=["']([^"']*)["']/i.exec(attrs);
     const addDateMatch = /\b(?:ADD_DATE|LAST_MODIFIED)=["']([^"']*)["']/i.exec(attrs);
+    const rawIcon = iconMatch?.[1] ? decodeHtmlEntities(iconMatch[1]).trim() : '';
+    const safeIcon = /^https?:\/\//i.test(rawIcon) ? rawIcon : '';
     results.push(
       makeParsedBookmark({
         url: href,
@@ -165,7 +167,7 @@ export const parseNetscapeBookmarksHtml = (htmlContent: string): ParsedHtmlBookm
         description,
         tags: normalizeTags(tagsMatch?.[1]),
         folderPath,
-        faviconUrl: iconMatch?.[1] ? decodeHtmlEntities(iconMatch[1]) : '',
+        faviconUrl: safeIcon,
         createdAt: parseImportDate(addDateMatch?.[1]),
         source: 'netscape',
       }),
@@ -663,7 +665,8 @@ export const exportToNetscapeHtml = (
   const bookmarksByCollection = new Map<string, Bookmark[]>();
   const unclassified: Bookmark[] = [];
   for (const b of bookmarks) {
-    if (b.deletedAt) continue;
+    if (b.deletedAt || b.isVault) continue;
+    if (!/^https?:\/\//i.test((b.url || '').trim())) continue;
     if (b.collectionId && collectionIds.has(b.collectionId)) {
       const list = bookmarksByCollection.get(b.collectionId) || [];
       list.push(b);
@@ -676,7 +679,8 @@ export const exportToNetscapeHtml = (
   const renderBookmarkLine = (b: Bookmark, indent: string): string => {
     const addDate = Math.floor(new Date(b.createdAt || Date.now()).getTime() / 1000);
     const tagsAttr = b.tags && b.tags.length > 0 ? ` TAGS="${escapeHtml(b.tags.join(','))}"` : '';
-    const iconAttr = b.faviconUrl ? ` ICON="${escapeHtml(b.faviconUrl)}"` : '';
+    const safeIcon = b.faviconUrl && /^https?:\/\//i.test(b.faviconUrl.trim()) ? b.faviconUrl.trim() : '';
+    const iconAttr = safeIcon ? ` ICON="${escapeHtml(safeIcon)}"` : '';
     const desc = b.description ? `\n${indent}    <DD>${escapeHtml(b.description)}` : '';
     return `${indent}<DT><A HREF="${escapeHtml(b.url)}" ADD_DATE="${addDate}"${iconAttr}${tagsAttr}>${escapeHtml(b.title || b.url)}</A>${desc}`;
   };

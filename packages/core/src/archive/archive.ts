@@ -4,7 +4,11 @@ import type {
   LinkHealthStatus,
   ReaderContent,
 } from '@tessera/schemas';
-import { captureReaderContent, type CapturePageOptions } from '../reader/content.js';
+import {
+  captureReaderContent,
+  isPrivateOrLocalTarget,
+  type CapturePageOptions,
+} from '../reader/content.js';
 
 export interface CreateArchiveSnapshotOptions {
   finalUrl?: string;
@@ -109,6 +113,16 @@ export async function checkLinkHealth(
       },
     };
   }
+  if (isPrivateOrLocalTarget(safeUrl)) {
+    return {
+      linkHealth: {
+        status: 'unreachable',
+        checkedAt: now.toISOString(),
+        error: 'Refusing to check private or loopback network URLs.',
+        consecutiveFailures: 0,
+      },
+    };
+  }
 
   const fetchFn =
     options.fetchFn ??
@@ -145,10 +159,23 @@ export async function checkLinkHealth(
   try {
     let response = await request('HEAD');
     if (response.status === 405 || response.status === 501) {
+      await response.body?.cancel?.().catch(() => {});
       response = await request('GET');
     }
 
     const finalUrl = response.url || safeUrl;
+    if (isPrivateOrLocalTarget(finalUrl)) {
+      await response.body?.cancel?.().catch(() => {});
+      return {
+        linkHealth: {
+          status: 'unreachable',
+          checkedAt: now.toISOString(),
+          error: 'Refusing redirect to a private or loopback network URL.',
+          consecutiveFailures: 0,
+        },
+      };
+    }
+    await response.body?.cancel?.().catch(() => {});
     const statusCode = response.status;
     const contentType = response.headers?.get?.('content-type') ?? undefined;
     const status = statusToHealthStatus(

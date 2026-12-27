@@ -102,23 +102,24 @@ describe('GitHub Gist Zero-Knowledge Backup & Restore', () => {
 
   it('pulls and decrypts backup from Gist using Master Key accurately', async () => {
     // 1. Create encrypted payload
+    const mockGistId = 'abcdef1234567890abcdef1234567890';
     let storedGistFile = '';
     const mockPushFetch: typeof fetch = async (url, options = {}) => {
       const parsed = JSON.parse(options.body as string);
       storedGistFile = parsed.files[GIST_BACKUP_FILENAME].content;
       return new Response(
-        JSON.stringify({ id: 'mock-gist-999', html_url: 'https://gist.github.com/user/999' }),
+        JSON.stringify({ id: mockGistId, html_url: `https://gist.github.com/user/${mockGistId}` }),
         { status: 200 },
       );
     };
 
-    await pushEncryptedGistBackup('ghp_test', 'mock-gist-999', samplePayload, masterKey, mockPushFetch);
+    await pushEncryptedGistBackup('ghp_test', mockGistId, samplePayload, masterKey, mockPushFetch);
 
     // 2. Pull and decrypt
     const mockPullFetch: typeof fetch = async () => {
       return new Response(
         JSON.stringify({
-          html_url: 'https://gist.github.com/user/999',
+          html_url: `https://gist.github.com/user/${mockGistId}`,
           files: {
             [GIST_BACKUP_FILENAME]: {
               content: storedGistFile,
@@ -129,7 +130,7 @@ describe('GitHub Gist Zero-Knowledge Backup & Restore', () => {
       );
     };
 
-    const pullRes = await pullEncryptedGistBackup('ghp_test', 'mock-gist-999', masterKey, mockPullFetch);
+    const pullRes = await pullEncryptedGistBackup('ghp_test', mockGistId, masterKey, mockPullFetch);
     expect(pullRes.success).toBe(true);
     expect(pullRes.payload?.bookmarks.length).toBe(1);
     expect(pullRes.payload?.bookmarks[0]!.title).toBe('Frontend Developer Roadmap');
