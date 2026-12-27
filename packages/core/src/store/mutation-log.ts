@@ -20,6 +20,29 @@ import {
 } from '../sync/index.js';
 import { getCollectionColor } from './engine.js';
 
+function collectBookmarkBlobKeys(bookmark: {
+  readerBlob?: { blobKey: string } | undefined;
+  archiveBlob?: { blobKey: string } | undefined;
+}): string[] {
+  const keys: string[] = [];
+  if (bookmark.readerBlob?.blobKey) keys.push(bookmark.readerBlob.blobKey);
+  if (bookmark.archiveBlob?.blobKey) keys.push(bookmark.archiveBlob.blobKey);
+  return keys;
+}
+
+function stripOffloadedFieldsForSync(bookmark: Bookmark): Bookmark {
+  let out: Bookmark = bookmark;
+  if (bookmark.readerBlob && bookmark.readerContent) {
+    const { readerContent: _omitted, ...rest } = out;
+    out = rest;
+  }
+  if (bookmark.archiveBlob && out.archiveSnapshot) {
+    const { archiveSnapshot: _omitted, ...rest } = out;
+    out = rest;
+  }
+  return out;
+}
+
 export interface BookmarkPatchPayload {
   kind: 'patch';
   id: string;
@@ -246,7 +269,9 @@ export class MutationLog {
 
     const entityType = isDeleted ? 'tombstone' : 'bookmark';
     const recordKey = deriveRecordKey(key, bookmark.id);
-    const sealed = sealRecord(recordKey, updatedBookmark, buildDeltaAad(entityType, bookmark.id));
+    const wireBookmark = stripOffloadedFieldsForSync(updatedBookmark);
+    const sealed = sealRecord(recordKey, wireBookmark, buildDeltaAad(entityType, bookmark.id));
+    const blobKeys = collectBookmarkBlobKeys(updatedBookmark);
 
     const delta: SyncDelta = {
       id: crypto.randomUUID(),
@@ -257,6 +282,7 @@ export class MutationLog {
       vectorClock: clock,
       ciphertext: sealed.ciphertext,
       nonce: sealed.nonce,
+      ...(blobKeys.length > 0 ? { blobKeys } : {}),
       createdAt: now,
     };
 
@@ -339,10 +365,14 @@ export class MutationLog {
       tagClocks: nextTagClocks,
     };
 
+    const patchFields: Partial<Bookmark> = { ...changedFields };
+    if (bookmark.readerBlob) delete patchFields.readerContent;
+    if (bookmark.archiveBlob) delete patchFields.archiveSnapshot;
+
     const patchPayload: BookmarkPatchPayload = {
       kind: 'patch',
       id: bookmark.id,
-      fields: changedFields,
+      fields: patchFields,
       fieldClocks: changedFieldClocks,
       ...(Object.keys(changedTagClocks).length > 0 ? { tagClocks: changedTagClocks, tagDisplayNames } : {}),
       updatedAt: now,
@@ -355,6 +385,10 @@ export class MutationLog {
       patchPayload,
       buildDeltaAad('bookmark_patch', bookmark.id),
     );
+    const blobKeys = collectBookmarkBlobKeys({
+      readerBlob: changedFields.readerBlob,
+      archiveBlob: changedFields.archiveBlob,
+    });
 
     const delta: SyncDelta = {
       id: crypto.randomUUID(),
@@ -365,6 +399,7 @@ export class MutationLog {
       vectorClock: clock,
       ciphertext: sealed.ciphertext,
       nonce: sealed.nonce,
+      ...(blobKeys.length > 0 ? { blobKeys } : {}),
       createdAt: now,
     };
 

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import {
   deriveRecordKey,
   generateMasterKey,
+  buildDeltaAad,
   sealRecord,
   uint8ArrayToBase64,
 } from '@tessera/core';
@@ -777,7 +778,11 @@ describe('background MV3 service worker', () => {
       deletedAt: null,
       versionClock: { 'other-device': 1 },
     };
-    const sealedDelta = sealRecord(deriveRecordKey(masterKey, pulledBookmark.id), pulledBookmark);
+    const sealedDelta = sealRecord(
+      deriveRecordKey(masterKey, pulledBookmark.id),
+      pulledBookmark,
+      buildDeltaAad('bookmark', pulledBookmark.id),
+    );
     const remoteDelta: SyncDelta = {
       id: 'd-periodic-1',
       entityType: 'bookmark',
@@ -936,7 +941,11 @@ describe('background MV3 service worker', () => {
       deletedAt: null,
       versionClock: { 'web-device': 1 },
     };
-    const sealedWeb = sealRecord(deriveRecordKey(masterKey, webBookmark.id), webBookmark);
+    const sealedWeb = sealRecord(
+      deriveRecordKey(masterKey, webBookmark.id),
+      webBookmark,
+      buildDeltaAad('bookmark', webBookmark.id),
+    );
     const webDelta: SyncDelta = {
       id: 'd-web-1',
       entityType: 'bookmark',

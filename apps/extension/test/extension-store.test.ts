@@ -4,6 +4,7 @@ import {
   deriveAuthAndEncryptionKeysAsync,
   deriveRecordKey,
   generateMasterKey,
+  buildDeltaAad,
   sealRecord,
   uint8ArrayToBase64,
   wrapMasterKey,
@@ -484,8 +485,16 @@ describe('useExtensionStore', () => {
       versionClock: { 'device-web': 1 },
     };
 
-    const colSealed = sealRecord(deriveRecordKey(remoteMasterKey, remoteCollection.id), remoteCollection);
-    const bmSealed = sealRecord(deriveRecordKey(remoteMasterKey, remoteBookmark.id), remoteBookmark);
+    const colSealed = sealRecord(
+      deriveRecordKey(remoteMasterKey, remoteCollection.id),
+      remoteCollection,
+      buildDeltaAad('collection', remoteCollection.id),
+    );
+    const bmSealed = sealRecord(
+      deriveRecordKey(remoteMasterKey, remoteBookmark.id),
+      remoteBookmark,
+      buildDeltaAad('bookmark', remoteBookmark.id),
+    );
 
     const deltas: SyncDelta[] = [
       {

@@ -1,10 +1,13 @@
 import { PasskeyUnlockConfigSchema } from '@tessera/schemas';
 import type {
+  ArchiveSnapshot,
   Bookmark,
   Collection,
   CreateBookmarkInput,
+  EncryptedBlobRef,
   LinkHealth,
   PasskeyUnlockConfig,
+  ReaderContent,
   SyncDelta,
   Tag,
   UpdateBookmarkInput,
@@ -3071,6 +3074,126 @@ export class LocalStoreEngine {
       : { success: false, error: 'Bookmark not found.' };
   }
 
+  private async uploadEncryptedBookmarkBlob(
+    bookmarkId: string,
+    kind: 'reader' | 'archive',
+    payload: unknown,
+    isVault: boolean,
+  ): Promise<EncryptedBlobRef | null> {
+    if (!this.authToken || !this.getSyncServerUrl()) return null;
+    if (isVault && !this.vaultSession.isUnlocked()) return null;
+    const key = isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
+    const recordKey = deriveRecordKey(key, `${bookmarkId}:${kind}`);
+    const sealed = sealRecord(recordKey, payload, buildDeltaAad(`${kind}_blob`, bookmarkId));
+    const body = JSON.stringify(sealed);
+    const bodyBytes = new TextEncoder().encode(body);
+    const sha256Hex = uint8ArrayToHex(sha256(bodyBytes));
+    const presigned = await this.relayTransport.presignUpload({
+      kind: 'blob',
+      sha256: sha256Hex,
+      byteLength: bodyBytes.byteLength,
+    });
+    if (!presigned.success || !presigned.blobKey || !presigned.uploadUrl) {
+      return null;
+    }
+    const fetchFn =
+      ((this.relayTransport as unknown as { fetchFn?: typeof fetch }).fetchFn) || globalThis.fetch;
+    try {
+      const putRes = await fetchFn(presigned.uploadUrl, {
+        method: 'PUT',
+        headers: presigned.requiredHeaders,
+        body,
+        ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? { signal: AbortSignal.timeout(25_000) }
+          : {}),
+      });
+      if (!putRes.ok) return null;
+    } catch {
+      return null;
+    }
+    return {
+      blobKey: presigned.blobKey,
+      sha256: sha256Hex,
+      byteLength: bodyBytes.byteLength,
+      nonce: sealed.nonce,
+    };
+  }
+
+  private async downloadEncryptedBookmarkBlob<T>(
+    bookmarkId: string,
+    kind: 'reader' | 'archive',
+    ref: EncryptedBlobRef,
+    isVault: boolean,
+  ): Promise<T | null> {
+    if (!this.authToken || !this.getSyncServerUrl()) return null;
+    if (isVault && !this.vaultSession.isUnlocked()) return null;
+    const presigned = await this.relayTransport.presignDownload([ref.blobKey]);
+    const url = presigned.urls?.[ref.blobKey];
+    if (!presigned.success || !url) return null;
+    const downloaded = await this.relayTransport.downloadFromUrl(url);
+    if (!downloaded.success || !downloaded.body) return null;
+    let envelope: { ciphertext?: unknown; nonce?: unknown };
+    try {
+      envelope = JSON.parse(downloaded.body) as { ciphertext?: unknown; nonce?: unknown };
+    } catch {
+      return null;
+    }
+    if (typeof envelope.ciphertext !== 'string' || typeof envelope.nonce !== 'string') {
+      return null;
+    }
+    const key = isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
+    const recordKey = deriveRecordKey(key, `${bookmarkId}:${kind}`);
+    const unsealed = unsealRecord<T>(
+      recordKey,
+      envelope.ciphertext,
+      envelope.nonce,
+      buildDeltaAad(`${kind}_blob`, bookmarkId),
+    );
+    return unsealed.data;
+  }
+
+  public async ensureBookmarkReaderLoaded(bookmarkId: string): Promise<Bookmark | null> {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing) return null;
+    if (existing.readerContent || !existing.readerBlob) return existing;
+    if (existing.isVault && !this.vaultSession.isUnlocked()) return null;
+    const loaded = await this.downloadEncryptedBookmarkBlob<ReaderContent>(
+      existing.id,
+      'reader',
+      existing.readerBlob,
+      existing.isVault,
+    );
+    if (!loaded) return existing;
+    const latest = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!latest || (latest.isVault && !this.vaultSession.isUnlocked())) return null;
+    const hydrated: Bookmark = { ...latest, readerContent: loaded };
+    this.bookmarks = this.bookmarks.map((b) => (b.id === bookmarkId ? hydrated : b));
+    this.persistBookmarks([bookmarkId]);
+    this.notify();
+    return hydrated;
+  }
+
+  public async ensureBookmarkArchiveLoaded(bookmarkId: string): Promise<Bookmark | null> {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing) return null;
+    if (existing.archiveSnapshot || !existing.archiveBlob) return existing;
+    if (existing.isVault && !this.vaultSession.isUnlocked()) return null;
+    const loaded = await this.downloadEncryptedBookmarkBlob<ArchiveSnapshot>(
+      existing.id,
+      'archive',
+      existing.archiveBlob,
+      existing.isVault,
+    );
+    if (!loaded) return existing;
+    const latest = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!latest || (latest.isVault && !this.vaultSession.isUnlocked())) return null;
+    const hydrated: Bookmark = { ...latest, archiveSnapshot: loaded };
+    this.bookmarks = this.bookmarks.map((b) => (b.id === bookmarkId ? hydrated : b));
+    this.persistBookmarks([bookmarkId]);
+    this.notify();
+    return hydrated;
+  }
+
   /**
    * Fetches the bookmark page directly from its origin and stores extracted
    * reader-mode content locally with the bookmark.
@@ -3095,9 +3218,21 @@ export class LocalStoreEngine {
     if (!latest) return { success: false, error: 'Bookmark not found.' };
     const latestGuard = this.getMutableBookmarkGuard(latest);
     if (latestGuard) return { success: false, error: latestGuard };
-    const updated = this.updateBookmark(bookmarkId, {
+
+    const updateInput: UpdateBookmarkInput = {
       readerContent: result.readerContent,
-    });
+    };
+    if (JSON.stringify(result.readerContent).length > 128_000) {
+      const ref = await this.uploadEncryptedBookmarkBlob(
+        latest.id,
+        'reader',
+        result.readerContent,
+        latest.isVault,
+      );
+      if (ref) updateInput.readerBlob = ref;
+    }
+
+    const updated = this.updateBookmark(bookmarkId, updateInput);
     return updated
       ? { success: true, bookmark: updated }
       : { success: false, error: 'Bookmark not found.' };
@@ -3169,8 +3304,26 @@ export class LocalStoreEngine {
       archiveSnapshot: result.archiveSnapshot,
       linkHealth,
     };
+    if (JSON.stringify(result.archiveSnapshot).length > 128_000) {
+      const ref = await this.uploadEncryptedBookmarkBlob(
+        latest.id,
+        'archive',
+        result.archiveSnapshot,
+        latest.isVault,
+      );
+      if (ref) updateInput.archiveBlob = ref;
+    }
     if (!latest.readerContent && result.readerContent) {
       updateInput.readerContent = result.readerContent;
+      if (JSON.stringify(result.readerContent).length > 128_000) {
+        const ref = await this.uploadEncryptedBookmarkBlob(
+          latest.id,
+          'reader',
+          result.readerContent,
+          latest.isVault,
+        );
+        if (ref) updateInput.readerBlob = ref;
+      }
     }
     const updated = this.updateBookmark(bookmarkId, updateInput);
     return updated
