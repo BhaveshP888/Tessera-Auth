@@ -1034,12 +1034,37 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
     );
   }
 
-  // Row-major Masonry Grid Mode: distributes items left-to-right across columns
-  // (1 | 2, 3 | 4, 5 | 6) so newest/top filter results always sit at the top
-  // while avoiding forced equal-height row gaps.
+  // Balanced Row-Major Masonry Grid Mode: places the first row strictly
+  // left-to-right (1 | 2 | 3), then assigns each subsequent card to the
+  // shortest estimated column so tall preview cards never pile into one lane.
+  const estimateCardHeight = (b: Bookmark): number => {
+    let h = 112;
+    if (b.previewImageUrl && /^https?:\/\//i.test(b.previewImageUrl.trim())) h += 188;
+    if (b.title && b.title.length > 44) h += Math.min(44, Math.ceil((b.title.length - 44) / 40) * 22);
+    if (b.description) h += Math.min(66, Math.ceil(b.description.length / 56) * 20);
+    if (b.tags && b.tags.length > 0) h += 28;
+    if (b.notes) h += 20;
+    return h + 14;
+  };
+
   const columns: Bookmark[][] = Array.from({ length: masonryColumns }, () => []);
+  const columnHeights: number[] = Array.from({ length: masonryColumns }, () => 0);
   for (let i = 0; i < visibleItems.length; i++) {
-    columns[i % masonryColumns]!.push(visibleItems[i]!);
+    const bookmark = visibleItems[i]!;
+    let targetCol = 0;
+    if (i < masonryColumns) {
+      targetCol = i;
+    } else {
+      let minHeight = columnHeights[0]!;
+      for (let c = 1; c < masonryColumns; c++) {
+        if (columnHeights[c]! < minHeight) {
+          minHeight = columnHeights[c]!;
+          targetCol = c;
+        }
+      }
+    }
+    columns[targetCol]!.push(bookmark);
+    columnHeights[targetCol] = columnHeights[targetCol]! + estimateCardHeight(bookmark);
   }
 
   return (
