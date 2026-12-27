@@ -52,6 +52,7 @@ export interface AuthState {
     secret: string,
     code: string,
     backupCodes: string[],
+    currentPassword: string,
   ) => Promise<{ success: boolean; error?: string }>;
   disable2FA: (code: string) => Promise<{ success: boolean; error?: string }>;
   setUsername: (
@@ -73,12 +74,16 @@ export interface AuthState {
   ) => Promise<{ success: boolean; error?: string }>;
   sendRecoveryEmailOtp: (
     recoveryEmail: string,
+    currentPassword: string,
   ) => Promise<{ success: boolean; message?: string; devOtp?: string; error?: string }>;
   verifyRecoveryEmail: (
     recoveryEmail: string,
     otpCode: string,
+    currentPassword: string,
   ) => Promise<{ success: boolean; error?: string }>;
-  removeRecoveryEmail: () => Promise<{ success: boolean; error?: string }>;
+  removeRecoveryEmail: (
+    currentPassword: string,
+  ) => Promise<{ success: boolean; error?: string }>;
   generateAndSaveRecoveryKey: (
     currentPassword: string,
   ) => Promise<{
@@ -346,10 +351,15 @@ export const useAuthStore = create<AuthState>()((set, get) => {
       }
     },
 
-    enable2FA: async (secret: string, code: string, backupCodes: string[]) => {
+    enable2FA: async (
+      secret: string,
+      code: string,
+      backupCodes: string[],
+      currentPassword: string,
+    ) => {
       set({ isLoading: true, error: null });
       try {
-        const result = await engine.enable2FA(secret, code, backupCodes);
+        const result = await engine.enable2FA(secret, code, backupCodes, currentPassword);
         if (!result.success) {
           set({ isLoading: false, error: result.error || 'Failed to enable 2FA' });
           return { success: false, error: result.error || 'Failed to enable 2FA' };
@@ -431,20 +441,20 @@ export const useAuthStore = create<AuthState>()((set, get) => {
       return res;
     },
 
-    sendRecoveryEmailOtp: async (recoveryEmail) => {
-      return engine.sendRecoveryEmailOtp(recoveryEmail);
+    sendRecoveryEmailOtp: async (recoveryEmail, currentPassword) => {
+      return engine.sendRecoveryEmailOtp(recoveryEmail, currentPassword);
     },
 
-    verifyRecoveryEmail: async (recoveryEmail, otpCode) => {
-      const res = await engine.verifyRecoveryEmail(recoveryEmail, otpCode);
+    verifyRecoveryEmail: async (recoveryEmail, otpCode, currentPassword) => {
+      const res = await engine.verifyRecoveryEmail(recoveryEmail, otpCode, currentPassword);
       if (res.success && res.user) {
         set({ user: res.user });
       }
       return { success: res.success, error: res.error };
     },
 
-    removeRecoveryEmail: async () => {
-      const res = await engine.removeRecoveryEmail();
+    removeRecoveryEmail: async (currentPassword) => {
+      const res = await engine.removeRecoveryEmail(currentPassword);
       if (res.success && res.user) {
         set({ user: res.user });
       }

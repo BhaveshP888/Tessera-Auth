@@ -136,6 +136,7 @@ describe('Server Authentication & User-Scoped Sync', () => {
       url: '/api/auth/2fa/enable',
       headers: { authorization: `Bearer ${userAAccessToken}` },
       payload: {
+        authKeyHash: userAKeys.authKeyHash,
         secret: totpSecret,
         code: currentTotp,
         backupCodes: setup2FAData.backupCodes,

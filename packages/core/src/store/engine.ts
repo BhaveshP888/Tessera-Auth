@@ -2177,10 +2177,16 @@ export class LocalStoreEngine {
 
   public async sendRecoveryEmailOtp(
     recoveryEmail: string,
+    currentPassword: string,
+    pbkdf2Rounds?: number,
   ): Promise<{ success: boolean; message?: string; devOtp?: string; error?: string }> {
     const serverUrl = this.getSyncServerUrl();
     if (!serverUrl || !this.authToken) return { success: false, error: 'Not authenticated' };
     try {
+      const { currentKeys } = await this.deriveCurrentAndOptionalV2Upgrade(
+        currentPassword,
+        pbkdf2Rounds,
+      );
       const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
       const res = await fetchFn(`${serverUrl}/api/auth/recovery/email/send-otp`, {
         method: 'POST',
@@ -2188,7 +2194,10 @@ export class LocalStoreEngine {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${this.authToken}`,
         },
-        body: JSON.stringify({ recoveryEmail: recoveryEmail.trim().toLowerCase() }),
+        body: JSON.stringify({
+          authKeyHash: currentKeys.authKeyHash,
+          recoveryEmail: recoveryEmail.trim().toLowerCase(),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) return { success: false, error: data.error || 'Failed to send verification code' };
@@ -2201,10 +2210,16 @@ export class LocalStoreEngine {
   public async verifyRecoveryEmail(
     recoveryEmail: string,
     otpCode: string,
+    currentPassword: string,
+    pbkdf2Rounds?: number,
   ): Promise<{ success: boolean; user?: User; error?: string }> {
     const serverUrl = this.getSyncServerUrl();
     if (!serverUrl || !this.authToken) return { success: false, error: 'Not authenticated' };
     try {
+      const { currentKeys } = await this.deriveCurrentAndOptionalV2Upgrade(
+        currentPassword,
+        pbkdf2Rounds,
+      );
       const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
       const res = await fetchFn(`${serverUrl}/api/auth/recovery/email/verify`, {
         method: 'POST',
@@ -2213,6 +2228,7 @@ export class LocalStoreEngine {
           Authorization: `Bearer ${this.authToken}`,
         },
         body: JSON.stringify({
+          authKeyHash: currentKeys.authKeyHash,
           recoveryEmail: recoveryEmail.trim().toLowerCase(),
           otpCode: otpCode.trim(),
         }),
@@ -2229,14 +2245,25 @@ export class LocalStoreEngine {
     }
   }
 
-  public async removeRecoveryEmail(): Promise<{ success: boolean; user?: User; error?: string }> {
+  public async removeRecoveryEmail(
+    currentPassword: string,
+    pbkdf2Rounds?: number,
+  ): Promise<{ success: boolean; user?: User; error?: string }> {
     const serverUrl = this.getSyncServerUrl();
     if (!serverUrl || !this.authToken) return { success: false, error: 'Not authenticated' };
     try {
+      const { currentKeys } = await this.deriveCurrentAndOptionalV2Upgrade(
+        currentPassword,
+        pbkdf2Rounds,
+      );
       const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
       const res = await fetchFn(`${serverUrl}/api/auth/recovery/email`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${this.authToken}` },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.authToken}`,
+        },
+        body: JSON.stringify({ authKeyHash: currentKeys.authKeyHash }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) return { success: false, error: data.error || 'Failed to remove backup email' };
@@ -2593,6 +2620,8 @@ export class LocalStoreEngine {
     secret: string,
     code: string,
     backupCodes: string[],
+    currentPassword: string,
+    pbkdf2Rounds?: number,
   ): Promise<{ success: boolean; error?: string }> {
     const serverUrl = this.getSyncServerUrl();
     if (!serverUrl || !this.authToken) {
@@ -2600,6 +2629,10 @@ export class LocalStoreEngine {
     }
 
     try {
+      const { currentKeys } = await this.deriveCurrentAndOptionalV2Upgrade(
+        currentPassword,
+        pbkdf2Rounds,
+      );
       const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
       const res = await fetchFn(`${serverUrl}/api/auth/2fa/enable`, {
         method: 'POST',
@@ -2607,7 +2640,12 @@ export class LocalStoreEngine {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${this.authToken}`,
         },
-        body: JSON.stringify({ secret, code, backupCodes }),
+        body: JSON.stringify({
+          authKeyHash: currentKeys.authKeyHash,
+          secret,
+          code,
+          backupCodes,
+        }),
       });
 
       if (!res.ok) {

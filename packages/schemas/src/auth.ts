@@ -159,6 +159,7 @@ export type Setup2FAResponse = z.infer<typeof Setup2FAResponseSchema>;
  * Enable 2FA request with verification of the first code.
  */
 export const Enable2FARequestSchema = z.object({
+  authKeyHash: AuthKeyHashSchema,
   secret: z.string().min(16).max(128),
   code: z.string().length(6),
   backupCodes: z.array(z.string().min(6).max(32)).min(1).max(20),
@@ -228,15 +229,22 @@ export type ChangeEmailRequest = z.infer<typeof ChangeEmailRequestSchema>;
  * Backup recovery email verification.
  */
 export const SendRecoveryEmailOtpRequestSchema = z.object({
+  authKeyHash: AuthKeyHashSchema,
   recoveryEmail: z.string().trim().toLowerCase().email(),
 });
 export type SendRecoveryEmailOtpRequest = z.infer<typeof SendRecoveryEmailOtpRequestSchema>;
 
 export const VerifyRecoveryEmailRequestSchema = z.object({
+  authKeyHash: AuthKeyHashSchema,
   recoveryEmail: z.string().trim().toLowerCase().email(),
   otpCode: OtpCodeSchema,
 });
 export type VerifyRecoveryEmailRequest = z.infer<typeof VerifyRecoveryEmailRequestSchema>;
+
+export const RemoveRecoveryEmailRequestSchema = z.object({
+  authKeyHash: AuthKeyHashSchema,
+});
+export type RemoveRecoveryEmailRequest = z.infer<typeof RemoveRecoveryEmailRequestSchema>;
 
 /**
  * Store or rotate the Account Recovery Key envelope.

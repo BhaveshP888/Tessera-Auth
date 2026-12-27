@@ -163,9 +163,10 @@ export const ManageAccountModal: React.FC = () => {
 
   // Recovery email state
   const [showRecoveryEmailForm, setShowRecoveryEmailForm] = useState(false);
-  const [recoveryEmailStep, setRecoveryEmailStep] = useState<'form' | 'otp'>('form');
+  const [recoveryEmailStep, setRecoveryEmailStep] = useState<'form' | 'otp' | 'remove'>('form');
   const [recoveryEmailInput, setRecoveryEmailInput] = useState('');
   const [recoveryEmailOtp, setRecoveryEmailOtp] = useState('');
+  const [recoveryEmailPassword, setRecoveryEmailPassword] = useState('');
 
   // Recovery key state
   const [showRecoveryKeyForm, setShowRecoveryKeyForm] = useState(false);
@@ -315,9 +316,13 @@ export const ManageAccountModal: React.FC = () => {
   const handleSendRecoveryEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     clearFeedback();
+    if (!recoveryEmailPassword) {
+      setErrorMessage('Enter your current password to update your backup recovery email.');
+      return;
+    }
     setIsBusy(true);
     try {
-      const res = await sendRecoveryEmailOtp(recoveryEmailInput);
+      const res = await sendRecoveryEmailOtp(recoveryEmailInput, recoveryEmailPassword);
       if (!res.success) {
         setErrorMessage(res.error || 'Failed to send code.');
       } else {
@@ -332,9 +337,17 @@ export const ManageAccountModal: React.FC = () => {
   const handleVerifyRecoveryEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     clearFeedback();
+    if (!recoveryEmailPassword) {
+      setErrorMessage('Enter your current password to verify your backup recovery email.');
+      return;
+    }
     setIsBusy(true);
     try {
-      const res = await verifyRecoveryEmail(recoveryEmailInput, recoveryEmailOtp);
+      const res = await verifyRecoveryEmail(
+        recoveryEmailInput,
+        recoveryEmailOtp,
+        recoveryEmailPassword,
+      );
       if (!res.success) {
         setErrorMessage(res.error || 'Invalid code.');
       } else {
@@ -343,6 +356,31 @@ export const ManageAccountModal: React.FC = () => {
         setRecoveryEmailStep('form');
         setRecoveryEmailInput('');
         setRecoveryEmailOtp('');
+        setRecoveryEmailPassword('');
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleRemoveRecoveryEmail = async () => {
+    clearFeedback();
+    if (!recoveryEmailPassword) {
+      setShowRecoveryEmailForm(true);
+      setRecoveryEmailStep('remove');
+      setErrorMessage('Enter your current password to remove your backup recovery email.');
+      return;
+    }
+    setIsBusy(true);
+    try {
+      const res = await removeRecoveryEmail(recoveryEmailPassword);
+      if (!res.success) {
+        setErrorMessage(res.error || 'Failed to remove backup email.');
+      } else {
+        setStatusMessage('Backup recovery email removed.');
+        setShowRecoveryEmailForm(false);
+        setRecoveryEmailStep('form');
+        setRecoveryEmailPassword('');
       }
     } finally {
       setIsBusy(false);
@@ -882,7 +920,7 @@ export const ManageAccountModal: React.FC = () => {
                       <button
                         type="button"
                         style={secondaryBtnStyle}
-                        onClick={() => void removeRecoveryEmail()}
+                        onClick={() => void handleRemoveRecoveryEmail()}
                       >
                         Remove
                       </button>
@@ -903,8 +941,24 @@ export const ManageAccountModal: React.FC = () => {
                 </div>
 
                 {showRecoveryEmailForm &&
-                  (recoveryEmailStep === 'form' ? (
-                    <form onSubmit={(e) => void handleSendRecoveryEmail(e)} style={{ display: 'flex', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
+                  (recoveryEmailStep === 'remove' ? (
+                    <div style={{ display: 'flex', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
+                      <PasswordInput
+                        value={recoveryEmailPassword}
+                        onChange={setRecoveryEmailPassword}
+                        placeholder="Current password to confirm removal"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy || !recoveryEmailPassword}
+                        onClick={() => void handleRemoveRecoveryEmail()}
+                        style={{ ...primaryBtnStyle, whiteSpace: 'nowrap' }}
+                      >
+                        {isBusy ? 'Removing...' : 'Confirm'}
+                      </button>
+                    </div>
+                  ) : recoveryEmailStep === 'form' ? (
+                    <form onSubmit={(e) => void handleSendRecoveryEmail(e)} style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--border)' }}>
                       <input
                         type="email"
                         required
@@ -913,9 +967,16 @@ export const ManageAccountModal: React.FC = () => {
                         placeholder="backup@example.org"
                         style={inputStyle}
                       />
-                      <button type="submit" disabled={isBusy} style={{ ...primaryBtnStyle, whiteSpace: 'nowrap' }}>
-                        {isBusy ? 'Sending...' : 'Send Code'}
-                      </button>
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <PasswordInput
+                          value={recoveryEmailPassword}
+                          onChange={setRecoveryEmailPassword}
+                          placeholder="Current password"
+                        />
+                        <button type="submit" disabled={isBusy || !recoveryEmailPassword} style={{ ...primaryBtnStyle, whiteSpace: 'nowrap' }}>
+                          {isBusy ? 'Sending...' : 'Send Code'}
+                        </button>
+                      </div>
                     </form>
                   ) : (
                     <form onSubmit={(e) => void handleVerifyRecoveryEmail(e)} style={{ display: 'flex', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--border)' }}>

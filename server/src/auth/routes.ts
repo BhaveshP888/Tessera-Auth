@@ -15,6 +15,7 @@ import {
   ChangeEmailRequestSchema,
   SendRecoveryEmailOtpRequestSchema,
   VerifyRecoveryEmailRequestSchema,
+  RemoveRecoveryEmailRequestSchema,
   SetRecoveryKeyRequestSchema,
   RecoverStartRequestSchema,
   RecoverFetchEnvelopeRequestSchema,
@@ -105,6 +106,7 @@ interface CachedOtpRecord {
   otpCodeHash: string;
   attempts: number;
   expiresAt: string;
+  expiresAtMs: number;
   lastSentAt: string;
 }
 
@@ -193,7 +195,8 @@ export const registerAuthRoutes = (
     }
 
     const code = String(crypto.randomInt(100_000, 1_000_000));
-    const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000).toISOString();
+    const expiresAtMs = Date.now() + OTP_TTL_SECONDS * 1000;
+    const expiresAt = new Date(expiresAtMs).toISOString();
     const otpCodeHash = hashOtpCode(code);
 
     if (cache.isRemote) {
@@ -203,6 +206,7 @@ export const registerAuthRoutes = (
           otpCodeHash,
           attempts: 0,
           expiresAt,
+          expiresAtMs,
           lastSentAt: new Date().toISOString(),
         } satisfies CachedOtpRecord,
         OTP_TTL_SECONDS,
@@ -229,31 +233,25 @@ export const registerAuthRoutes = (
     burnOnSuccess: boolean,
   ): Promise<{ ok: true } | { ok: false; status: number; error: string }> => {
     if (cache.isRemote) {
-      const cachedOtp = await cache.getJson<CachedOtpRecord>(`otp:${otpKey}`);
-      if (!cachedOtp) {
+      const atomic = await cache.verifyOtpAtomic(
+        `otp:${otpKey}`,
+        hashOtpCode(otpCode),
+        MAX_OTP_ATTEMPTS,
+        burnOnSuccess,
+        Date.now(),
+      );
+      if (atomic.status === 'ok') return { ok: true };
+      if (atomic.status === 'missing') {
         return { ok: false, status: 400, error: 'No verification code found. Please request a new code.' };
       }
-      if (new Date(cachedOtp.expiresAt) < new Date()) {
-        await cache.del(`otp:${otpKey}`);
+      if (atomic.status === 'expired') {
         return { ok: false, status: 400, error: 'Verification code has expired. Please request a new code.' };
       }
-      if (cachedOtp.attempts >= MAX_OTP_ATTEMPTS) {
-        await cache.del(`otp:${otpKey}`);
+      if (atomic.status === 'locked') {
         return { ok: false, status: 429, error: 'Too many incorrect attempts. Please request a new code.' };
       }
-      const isMatch = timingSafeHexEqual(hashOtpCode(otpCode), cachedOtp.otpCodeHash);
-      if (!isMatch) {
-        const nextAttempts = cachedOtp.attempts + 1;
-        const remainingTtl = Math.max(
-          1,
-          Math.floor((new Date(cachedOtp.expiresAt).getTime() - Date.now()) / 1000),
-        );
-        await cache.setJson(
-          `otp:${otpKey}`,
-          { ...cachedOtp, attempts: nextAttempts } satisfies CachedOtpRecord,
-          remainingTtl,
-        );
-        const remaining = MAX_OTP_ATTEMPTS - nextAttempts;
+      if (atomic.status === 'invalid') {
+        const remaining = MAX_OTP_ATTEMPTS - atomic.attempts;
         return {
           ok: false,
           status: remaining > 0 ? 400 : 429,
@@ -263,8 +261,7 @@ export const registerAuthRoutes = (
               : 'Too many incorrect attempts. Please request a new code.',
         };
       }
-      if (burnOnSuccess) await cache.del(`otp:${otpKey}`);
-      return { ok: true };
+      return { ok: false, status: 503, error: 'Verification service temporarily unavailable.' };
     }
 
     const otpRecord = await db.getEmailOtp(otpKey);
@@ -379,7 +376,13 @@ export const registerAuthRoutes = (
       if (cache.isRemote) {
         await cache.setJson(
           `otp:${emailKey}`,
-          { otpCodeHash, attempts: 0, expiresAt, lastSentAt: nowIso } satisfies CachedOtpRecord,
+          {
+            otpCodeHash,
+            attempts: 0,
+            expiresAt,
+            expiresAtMs: new Date(expiresAt).getTime(),
+            lastSentAt: nowIso,
+          } satisfies CachedOtpRecord,
           OTP_TTL_SECONDS,
         );
       } else {
@@ -448,51 +451,41 @@ export const registerAuthRoutes = (
 
     // Verify Email OTP
     const emailKey = sha256Hex(email.toLowerCase().trim());
-    const cachedOtp = cache.isRemote
-      ? await cache.getJson<CachedOtpRecord>(`otp:${emailKey}`)
-      : null;
-
     if (cache.isRemote) {
-      if (!cachedOtp) {
-        return reply.status(400).send({
-          error: 'No verification code found. Please request a verification code first.',
-        });
+      const atomic = await cache.verifyOtpAtomic(
+        `otp:${emailKey}`,
+        hashOtpCode(otpCode),
+        MAX_OTP_ATTEMPTS,
+        true,
+        Date.now(),
+      );
+      if (atomic.status !== 'ok') {
+        if (atomic.status === 'missing') {
+          return reply.status(400).send({
+            error: 'No verification code found. Please request a verification code first.',
+          });
+        }
+        if (atomic.status === 'expired') {
+          return reply.status(400).send({
+            error: 'Verification code has expired. Please request a new code.',
+          });
+        }
+        if (atomic.status === 'locked') {
+          return reply.status(429).send({
+            error: 'Too many incorrect attempts. This code has been invalidated. Please request a new code.',
+          });
+        }
+        if (atomic.status === 'invalid') {
+          const remaining = MAX_OTP_ATTEMPTS - atomic.attempts;
+          return reply.status(remaining > 0 ? 400 : 429).send({
+            error:
+              remaining > 0
+                ? `Invalid verification code. ${remaining} attempts remaining.`
+                : 'Too many incorrect attempts. Please request a new code.',
+          });
+        }
+        return reply.status(503).send({ error: 'Verification service temporarily unavailable.' });
       }
-      if (new Date(cachedOtp.expiresAt) < new Date()) {
-        await cache.del(`otp:${emailKey}`);
-        return reply.status(400).send({
-          error: 'Verification code has expired. Please request a new code.',
-        });
-      }
-      if (cachedOtp.attempts >= MAX_OTP_ATTEMPTS) {
-        await cache.del(`otp:${emailKey}`);
-        return reply.status(429).send({
-          error: 'Too many incorrect attempts. This code has been invalidated. Please request a new code.',
-        });
-      }
-
-      const inputHash = hashOtpCode(otpCode);
-      const isMatch = timingSafeHexEqual(inputHash, cachedOtp.otpCodeHash);
-      if (!isMatch) {
-        const nextAttempts = cachedOtp.attempts + 1;
-        const remainingTtl = Math.max(
-          1,
-          Math.floor((new Date(cachedOtp.expiresAt).getTime() - Date.now()) / 1000),
-        );
-        await cache.setJson(
-          `otp:${emailKey}`,
-          { ...cachedOtp, attempts: nextAttempts } satisfies CachedOtpRecord,
-          remainingTtl,
-        );
-        const remaining = MAX_OTP_ATTEMPTS - nextAttempts;
-        return reply.status(400).send({
-          error:
-            remaining > 0
-              ? `Invalid verification code. ${remaining} attempts remaining.`
-              : 'Too many incorrect attempts. Please request a new code.',
-        });
-      }
-      await cache.del(`otp:${emailKey}`);
     } else {
       const otpRecord = await db.getEmailOtp(email);
       if (!otpRecord) {
@@ -841,12 +834,15 @@ export const registerAuthRoutes = (
         return reply.status(400).send({ error: parsed.error.message });
       }
 
-      const { secret, code, backupCodes } = parsed.data;
+      const { authKeyHash, secret, code, backupCodes } = parsed.data;
       const { userId } = request.authContext!;
 
       const existingUser = await db.getUserById(userId);
       if (!existingUser) {
         return reply.status(404).send({ error: 'User not found.' });
+      }
+      if (!verifyAuthKey(authKeyHash, existingUser.auth_key_hash, existingUser.auth_key_salt)) {
+        return reply.status(401).send({ error: 'Current password is incorrect.' });
       }
       if (Boolean(existingUser.totp_enabled)) {
         return reply.status(409).send({
@@ -1319,7 +1315,7 @@ export const registerAuthRoutes = (
       if (!parsed.success) {
         return reply.status(400).send({ error: parsed.error.message });
       }
-      const { recoveryEmail } = parsed.data;
+      const { authKeyHash, recoveryEmail } = parsed.data;
       const { userId } = request.authContext!;
       const ipAttempts = await cache.incrementRateLimit(`rl:rec-email-otp:ip:${request.ip}`, 3600);
       if (ipAttempts > 20) {
@@ -1333,6 +1329,9 @@ export const registerAuthRoutes = (
       }
       const user = await db.getUserById(userId);
       if (!user) return reply.status(404).send({ error: 'User not found.' });
+      if (!verifyAuthKey(authKeyHash, user.auth_key_hash, user.auth_key_salt)) {
+        return reply.status(401).send({ error: 'Current password is incorrect.' });
+      }
 
       if (recoveryEmail === user.email.toLowerCase()) {
         return reply.status(400).send({
@@ -1363,7 +1362,7 @@ export const registerAuthRoutes = (
       if (!parsed.success) {
         return reply.status(400).send({ error: parsed.error.message });
       }
-      const { recoveryEmail, otpCode } = parsed.data;
+      const { authKeyHash, recoveryEmail, otpCode } = parsed.data;
       const { userId } = request.authContext!;
       const verifyAttempts = await cache.incrementRateLimit(`rl:rec-email-verify:user:${userId}`, RECOVERY_WINDOW_SECONDS);
       if (verifyAttempts > 10) {
@@ -1372,6 +1371,9 @@ export const registerAuthRoutes = (
       }
       const user = await db.getUserById(userId);
       if (!user) return reply.status(404).send({ error: 'User not found.' });
+      if (!verifyAuthKey(authKeyHash, user.auth_key_hash, user.auth_key_salt)) {
+        return reply.status(401).send({ error: 'Current password is incorrect.' });
+      }
       if (recoveryEmail === user.email.toLowerCase()) {
         return reply.status(400).send({
           error: 'Backup recovery email must be different from your primary email.',
@@ -1397,7 +1399,16 @@ export const registerAuthRoutes = (
     '/api/auth/recovery/email',
     { preHandler: [requireAuth] },
     async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = RemoveRecoveryEmailRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: parsed.error.message });
+      }
       const { userId } = request.authContext!;
+      const user = await db.getUserById(userId);
+      if (!user) return reply.status(404).send({ error: 'User not found.' });
+      if (!verifyAuthKey(parsed.data.authKeyHash, user.auth_key_hash, user.auth_key_salt)) {
+        return reply.status(401).send({ error: 'Current password is incorrect.' });
+      }
       await db.updateUser(userId, {
         recovery_email: null,
         recovery_email_verified: 0,

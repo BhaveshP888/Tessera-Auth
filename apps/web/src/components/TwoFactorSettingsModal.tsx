@@ -30,6 +30,7 @@ export const TwoFactorSettingsModal: React.FC = () => {
   } = useAuthStore();
 
   const [verificationCode, setVerificationCode] = useState('');
+  const [enablePassword, setEnablePassword] = useState('');
   const [disableCode, setDisableCode] = useState('');
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [copiedBackupCodes, setCopiedBackupCodes] = useState(false);
@@ -40,6 +41,7 @@ export const TwoFactorSettingsModal: React.FC = () => {
       clearError();
       setLocalValidation(null);
       setVerificationCode('');
+      setEnablePassword('');
       setDisableCode('');
     }
   }, [isOpen, clearError]);
@@ -82,14 +84,21 @@ export const TwoFactorSettingsModal: React.FC = () => {
       return;
     }
 
+    if (!enablePassword) {
+      setLocalValidation('Please enter your current password to enable 2FA.');
+      return;
+    }
+
     const res = await enable2FA(
       twoFactorSetupData.secret,
       verificationCode.trim(),
       twoFactorSetupData.backupCodes,
+      enablePassword,
     );
 
     if (res.success) {
       setVerificationCode('');
+      setEnablePassword('');
     }
   };
 
@@ -463,7 +472,7 @@ export const TwoFactorSettingsModal: React.FC = () => {
               {/* Step 3: Verification */}
               <div>
                 <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '6px', textTransform: 'uppercase' }}>
-                  Step 3: Confirm with 6-Digit Code
+                  Step 3: Confirm with 6-Digit Code &amp; Password
                 </div>
                 <input
                   type="text"
@@ -482,6 +491,24 @@ export const TwoFactorSettingsModal: React.FC = () => {
                     letterSpacing: '4px',
                     textAlign: 'center',
                     fontFamily: 'var(--font-mono)',
+                    color: 'var(--text-primary)',
+                    outline: 'none',
+                  }}
+                />
+                <input
+                  type="password"
+                  value={enablePassword}
+                  onChange={(e) => setEnablePassword(e.target.value)}
+                  placeholder="Current account password"
+                  autoComplete="current-password"
+                  style={{
+                    width: '100%',
+                    marginTop: '8px',
+                    padding: '10px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border)',
+                    fontSize: '13px',
                     color: 'var(--text-primary)',
                     outline: 'none',
                   }}

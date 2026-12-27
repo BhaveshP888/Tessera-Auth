@@ -100,12 +100,27 @@ describe('Batch 3 server security & production hardening', () => {
     const token = signAccessToken(userId, 'sec@example.com', 'dev-1');
     const newSecret = generateTotpSecret();
 
+    // Wrong authKeyHash must be rejected with 401.
+    const badAuthRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/2fa/enable',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        authKeyHash: 'f'.repeat(64),
+        secret: newSecret,
+        code: generateTotpCode(newSecret),
+        backupCodes: ['ABCDEF12'],
+      },
+    });
+    expect(badAuthRes.statusCode).toBe(401);
+
     // Empty backupCodes must be rejected with 400.
     const emptyRes = await app.inject({
       method: 'POST',
       url: '/api/auth/2fa/enable',
       headers: { authorization: `Bearer ${token}` },
       payload: {
+        authKeyHash: 'a'.repeat(64),
         secret: newSecret,
         code: generateTotpCode(newSecret),
         backupCodes: [],
@@ -119,12 +134,31 @@ describe('Batch 3 server security & production hardening', () => {
       url: '/api/auth/2fa/enable',
       headers: { authorization: `Bearer ${token}` },
       payload: {
+        authKeyHash: 'a'.repeat(64),
         secret: newSecret,
         code: generateTotpCode(newSecret),
         backupCodes: ['ABCDEF12'],
       },
     });
     expect(overwriteRes.statusCode).toBe(409);
+
+    // Atomic OTP check verifies once and burns immediately.
+    const otpCache = new MemoryCacheStore();
+    await otpCache.setJson(
+      'otp:test',
+      { otpCodeHash: 'hash123', attempts: 0, expiresAtMs: Date.now() + 60_000 },
+      60,
+    );
+    expect(await otpCache.verifyOtpAtomic('otp:test', 'wrong', 2, true, Date.now())).toEqual({
+      status: 'invalid',
+      attempts: 1,
+    });
+    expect(await otpCache.verifyOtpAtomic('otp:test', 'hash123', 2, true, Date.now())).toEqual({
+      status: 'ok',
+    });
+    expect(await otpCache.verifyOtpAtomic('otp:test', 'hash123', 2, true, Date.now())).toEqual({
+      status: 'missing',
+    });
   });
 
   it('H6: rate-limits repeated 2FA failures on DELETE /api/auth/account', async () => {

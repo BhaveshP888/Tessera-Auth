@@ -175,7 +175,7 @@ describe('Account Profile (Username, Email Change) & Zero-Knowledge Recovery', (
       method: 'POST',
       url: '/api/auth/recovery/email/send-otp',
       headers: { Authorization: `Bearer ${accessToken}` },
-      payload: { recoveryEmail: backupEmail },
+      payload: { authKeyHash: v2Keys.authKeyHash, recoveryEmail: backupEmail },
     });
     expect(recEmailOtpRes.statusCode).toBe(200);
     const recEmailOtp = JSON.parse(recEmailOtpRes.body).devOtp as string;
@@ -184,7 +184,7 @@ describe('Account Profile (Username, Email Change) & Zero-Knowledge Recovery', (
       method: 'POST',
       url: '/api/auth/recovery/email/verify',
       headers: { Authorization: `Bearer ${accessToken}` },
-      payload: { recoveryEmail: backupEmail, otpCode: recEmailOtp },
+      payload: { authKeyHash: v2Keys.authKeyHash, recoveryEmail: backupEmail, otpCode: recEmailOtp },
     });
     expect(verifyRecEmailRes.statusCode).toBe(200);
     expect(JSON.parse(verifyRecEmailRes.body).user.recoveryEmail).toBe(backupEmail);
