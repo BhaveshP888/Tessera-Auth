@@ -13,6 +13,7 @@ export interface CreatePasskeyEnvelopeParams {
   vaultMasterKey: Uint8Array;
   prfOutput: Uint8Array;
   credentialId: string;
+  prfSalt?: string;
   rpId?: string;
   label?: string;
   now?: Date;
@@ -65,11 +66,13 @@ export function createPasskeyVaultEnvelope(
     const wrapped = wrapVaultKey(vaultMasterKey, wrappingKey);
     const now = params.now ?? new Date();
     const rpId = params.rpId?.trim();
+    const prfSalt = params.prfSalt?.trim();
     const label = params.label?.trim().slice(0, 64);
     const config: PasskeyUnlockConfig = {
       credentialId: cleanCredentialId,
       ...(rpId ? { rpId } : {}),
       salt: uint8ArrayToBase64(salt),
+      ...(prfSalt ? { prfSalt } : {}),
       wrappedVaultKey: wrapped.ciphertext,
       wrappedVaultKeyNonce: wrapped.nonce,
       createdAt: now.toISOString(),

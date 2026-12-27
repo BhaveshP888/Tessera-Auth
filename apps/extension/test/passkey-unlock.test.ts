@@ -65,17 +65,20 @@ describe('Passkey unlock WebAuthn helpers', () => {
     expect(result.credentialId).toBe(bytesToBase64Url(idBytes));
     expect(result.rpId).toBe('vault.example');
     expect(result.prfOutput).toEqual(PRF_BYTES);
+    expect(result.prfSalt).toBeDefined();
 
     const publicKey = (observedOptions as { publicKey: PublicKeyCredentialCreationOptions })
       .publicKey;
     expect(publicKey.rp.id).toBe('vault.example');
     expect(publicKey.attestation).toBe('none');
     expect(publicKey.authenticatorSelection?.residentKey).toBe('preferred');
+    expect(publicKey.authenticatorSelection?.userVerification).toBe('required');
     const prf = (publicKey.extensions as unknown as {
       prf: { eval: { first: Uint8Array } };
     }).prf;
     expect(prf.eval.first).toBeInstanceOf(Uint8Array);
     expect(prf.eval.first.byteLength).toBe(32);
+    expect(result.prfSalt).toBe(bytesToBase64Url(prf.eval.first));
   });
 
   it('falls back to a WebAuthn assertion when PRF output is only returned during get()', async () => {
@@ -136,11 +139,13 @@ describe('Passkey unlock WebAuthn helpers', () => {
 
   it('authenticates with the enrolled credential and returns a defensive PRF output copy', async () => {
     const salt = new Uint8Array(16).fill(3);
+    const prfSalt = new Uint8Array(32).fill(9);
     const credentialIdBytes = new Uint8Array([9, 8, 7, 6]);
     const config = {
       credentialId: bytesToBase64Url(credentialIdBytes),
       rpId: 'vault.example',
       salt: Buffer.from(salt).toString('base64'),
+      prfSalt: bytesToBase64Url(prfSalt),
       wrappedVaultKey: 'ciphertext',
       wrappedVaultKeyNonce: 'nonce',
       createdAt: '2026-12-15T00:00:00.000Z',
@@ -162,11 +167,12 @@ describe('Passkey unlock WebAuthn helpers', () => {
     const publicKey = (observedOptions as { publicKey: PublicKeyCredentialRequestOptions })
       .publicKey;
     expect(publicKey.rpId).toBe('vault.example');
+    expect(publicKey.userVerification).toBe('required');
     expect(publicKey.allowCredentials?.[0]?.id).toEqual(credentialIdBytes);
     expect(
       (publicKey.extensions as unknown as { prf: { eval: { first: Uint8Array } } }).prf.eval
         .first,
-    ).toEqual(salt);
+    ).toEqual(prfSalt);
 
     result.prfOutput?.fill(0);
     expect(PRF_BYTES[0]).toBe(7);

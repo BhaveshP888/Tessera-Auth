@@ -891,13 +891,23 @@ describe('useExtensionStore', () => {
     const sessionArea = createMockSessionStorage();
 
     const otherUser = { ...testUser, id: 'user-other', email: 'other@example.com' };
+    const { encKey: otherEncKey } = await deriveAuthAndEncryptionKeysAsync(
+      'other@example.com',
+      'Password123!',
+    );
+    const otherWrapped = wrapMasterKey(generateMasterKey(), otherEncKey);
     const mockFetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.endsWith('/api/auth/login/params')) {
+        return jsonResponse({ kdfSalt: 'other@example.com', kdfVersion: 1 });
+      }
       if (url.endsWith('/api/auth/login')) {
         return jsonResponse({
           user: otherUser,
           accessToken: 'other-token',
           requires2FA: false,
+          wrappedMasterKey: otherWrapped.wrappedMasterKey,
+          wrappedMasterKeyNonce: otherWrapped.wrappedMasterKeyNonce,
         });
       }
       if (url.endsWith('/api/sync/pull')) {

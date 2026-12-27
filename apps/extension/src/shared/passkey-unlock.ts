@@ -15,6 +15,7 @@ export interface PasskeyRegistrationResult {
   success: boolean;
   credentialId?: string;
   prfOutput?: Uint8Array;
+  prfSalt?: string;
   rpId?: string;
   error?: string;
 }
@@ -182,7 +183,7 @@ export async function registerVaultPasskey(
         ],
         authenticatorSelection: {
           residentKey: 'preferred',
-          userVerification: 'preferred',
+          userVerification: 'required',
         },
         timeout: 60_000,
         attestation: 'none',
@@ -213,7 +214,7 @@ export async function registerVaultPasskey(
               id: rawIdBytes ?? base64UrlToBytes(credentialId),
             },
           ],
-          userVerification: 'preferred',
+          userVerification: 'required',
           timeout: 60_000,
           extensions: buildPrfInputs(salt),
         },
@@ -234,6 +235,7 @@ export async function registerVaultPasskey(
       success: true,
       credentialId,
       prfOutput,
+      prfSalt: bytesToBase64Url(salt),
       ...(rpId ? { rpId } : {}),
     };
   } catch (err) {
@@ -258,7 +260,9 @@ export async function authenticateVaultPasskey(
     let salt: Uint8Array;
     let credentialIdBytes: Uint8Array;
     try {
-      salt = base64ToUint8Array(config.salt);
+      salt = config.prfSalt
+        ? base64UrlToBytes(config.prfSalt)
+        : base64ToUint8Array(config.salt);
       credentialIdBytes = base64UrlToBytes(config.credentialId);
     } catch {
       return { success: false, error: 'Passkey configuration is invalid.' };
@@ -278,7 +282,7 @@ export async function authenticateVaultPasskey(
             id: credentialIdBytes,
           },
         ],
-        userVerification: 'preferred',
+        userVerification: 'required',
         timeout: 60_000,
         extensions: buildPrfInputs(salt),
       },

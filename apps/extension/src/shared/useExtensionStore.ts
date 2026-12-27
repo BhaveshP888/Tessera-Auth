@@ -212,6 +212,7 @@ export interface ExtensionStoreState {
   enablePasskeyUnlock: (params: {
     credentialId: string;
     prfOutput: Uint8Array;
+    prfSalt?: string;
     rpId?: string;
     label?: string;
   }) => Promise<{ success: boolean; error?: string }>;
@@ -1288,6 +1289,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
       vaultMasterKey: vaultKey,
       prfOutput: params.prfOutput,
       credentialId: params.credentialId,
+      prfSalt: params.prfSalt,
       rpId: params.rpId,
       label: params.label,
     });

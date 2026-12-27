@@ -1566,11 +1566,14 @@ export class LocalStoreEngine {
 
   private async fetchLoginParams(
     identifier: string,
-  ): Promise<{ kdfSalt: string; kdfVersion: 1 | 2 }> {
+  ): Promise<
+    | { success: true; kdfSalt: string; kdfVersion: 1 | 2 }
+    | { success: false; error: string }
+  > {
     const serverUrl = this.getSyncServerUrl();
     const trimmed = identifier.trim().toLowerCase();
     if (!serverUrl) {
-      return { kdfSalt: trimmed, kdfVersion: 1 };
+      return { success: true, kdfSalt: trimmed, kdfVersion: 1 };
     }
     try {
       const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
@@ -1580,15 +1583,44 @@ export class LocalStoreEngine {
         body: JSON.stringify({ identifier: trimmed }),
       });
       if (res.ok) {
-        const data = (await res.json()) as { kdfSalt?: string; kdfVersion?: number };
-        if (typeof data.kdfSalt === 'string' && (data.kdfVersion === 1 || data.kdfVersion === 2)) {
-          return { kdfSalt: data.kdfSalt, kdfVersion: data.kdfVersion };
+        const data = (await res.json().catch(() => ({}))) as {
+          kdfSalt?: unknown;
+          kdfVersion?: unknown;
+        };
+        if (
+          typeof data.kdfSalt === 'string' &&
+          data.kdfSalt.trim().length > 0 &&
+          (data.kdfVersion === 1 || data.kdfVersion === 2)
+        ) {
+          return {
+            success: true,
+            kdfSalt: data.kdfSalt.trim(),
+            kdfVersion: data.kdfVersion,
+          };
         }
+        return {
+          success: false,
+          error: 'Server returned invalid login parameters.',
+        };
       }
-    } catch {
-      // Fall back to v1 email salt when talking to legacy servers.
+      // Fall back to v1 email salt only for legacy servers lacking /login/params.
+      if (res.status === 404) {
+        return { success: true, kdfSalt: trimmed, kdfVersion: 1 };
+      }
+      const errData = (await res.json().catch(() => ({}))) as { error?: string };
+      return {
+        success: false,
+        error: errData.error || `Failed to load login parameters (${res.status}).`,
+      };
+    } catch (err) {
+      return {
+        success: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Network error loading login parameters.',
+      };
     }
-    return { kdfSalt: trimmed, kdfVersion: 1 };
   }
 
   public async registerAccount(
@@ -1673,6 +1705,9 @@ export class LocalStoreEngine {
     try {
       const normalized = identifier.trim().toLowerCase();
       const params = await this.fetchLoginParams(normalized);
+      if (!params.success) {
+        return { success: false, error: params.error };
+      }
       const { authKeyHash, encKey } = await deriveAuthAndEncryptionKeysWithSaltAsync(
         buildAuthKdfSaltString(params.kdfSalt, params.kdfVersion),
         password,
@@ -1709,14 +1744,24 @@ export class LocalStoreEngine {
         };
       }
 
-      // Unwrap and install remote Master Key
-      if (data.wrappedMasterKey && data.wrappedMasterKeyNonce) {
+      // Unwrap and install remote Master Key (fail closed if missing)
+      if (!data.wrappedMasterKey || !data.wrappedMasterKeyNonce) {
+        encKey.fill(0);
+        return {
+          success: false,
+          error: 'Login response is missing encrypted master key.',
+        };
+      }
+      try {
         const unwrapRes = unwrapMasterKey(data.wrappedMasterKey, data.wrappedMasterKeyNonce, encKey);
         if (unwrapRes.masterKey) {
           this.setMasterKey(uint8ArrayToBase64(unwrapRes.masterKey));
+          unwrapRes.masterKey.fill(0);
         } else {
           return { success: false, error: `Failed to decrypt master key: ${unwrapRes.error}` };
         }
+      } finally {
+        encKey.fill(0);
       }
 
       this.setAuthToken(data.accessToken);
@@ -1766,20 +1811,35 @@ export class LocalStoreEngine {
       }
 
       const data = await res.json();
-      const params = kdfOverride ?? (await this.fetchLoginParams(identifier));
+      const params = kdfOverride
+        ? { success: true as const, ...kdfOverride }
+        : await this.fetchLoginParams(identifier);
+      if (!params.success) {
+        return { success: false, error: params.error };
+      }
       const { encKey } = await deriveAuthAndEncryptionKeysWithSaltAsync(
         buildAuthKdfSaltString(params.kdfSalt, params.kdfVersion),
         password,
         pbkdf2Rounds,
       );
 
-      if (data.wrappedMasterKey && data.wrappedMasterKeyNonce) {
+      if (!data.wrappedMasterKey || !data.wrappedMasterKeyNonce) {
+        encKey.fill(0);
+        return {
+          success: false,
+          error: '2FA verification response is missing encrypted master key.',
+        };
+      }
+      try {
         const unwrapRes = unwrapMasterKey(data.wrappedMasterKey, data.wrappedMasterKeyNonce, encKey);
         if (unwrapRes.masterKey) {
           this.setMasterKey(uint8ArrayToBase64(unwrapRes.masterKey));
+          unwrapRes.masterKey.fill(0);
         } else {
           return { success: false, error: `Failed to decrypt master key: ${unwrapRes.error}` };
         }
+      } finally {
+        encKey.fill(0);
       }
 
       this.setAuthToken(data.accessToken);
@@ -1847,6 +1907,9 @@ export class LocalStoreEngine {
   private async deriveCurrentAndOptionalV2Upgrade(currentPassword: string, pbkdf2Rounds?: number) {
     const identifier = this.authUser?.username || this.authUser?.email || '';
     const params = await this.fetchLoginParams(identifier);
+    if (!params.success) {
+      throw new Error(params.error);
+    }
     const currentKeys = await deriveAuthAndEncryptionKeysWithSaltAsync(
       buildAuthKdfSaltString(params.kdfSalt, params.kdfVersion),
       currentPassword,
@@ -2009,6 +2072,9 @@ export class LocalStoreEngine {
     try {
       const identifier = this.authUser.username || this.authUser.email;
       const params = await this.fetchLoginParams(identifier);
+      if (!params.success) {
+        return { success: false, error: params.error };
+      }
       const saltString = buildAuthKdfSaltString(params.kdfSalt, params.kdfVersion);
       const oldKeys = await deriveAuthAndEncryptionKeysWithSaltAsync(
         saltString,
@@ -2020,25 +2086,36 @@ export class LocalStoreEngine {
         newPassword,
         pbkdf2Rounds,
       );
-      const newWrap = wrapMasterKey(this.masterKey, newKeys.encKey);
+      try {
+        const newWrap = wrapMasterKey(this.masterKey, newKeys.encKey);
 
-      const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
-      const res = await fetchFn(`${serverUrl}/api/auth/password/change`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.authToken}`,
-        },
-        body: JSON.stringify({
-          oldAuthKeyHash: oldKeys.authKeyHash,
-          newAuthKeyHash: newKeys.authKeyHash,
-          newWrappedMasterKey: newWrap.wrappedMasterKey,
-          newWrappedMasterKeyNonce: newWrap.wrappedMasterKeyNonce,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) return { success: false, error: data.error || 'Failed to change password' };
-      return { success: true };
+        const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
+        const res = await fetchFn(`${serverUrl}/api/auth/password/change`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.authToken}`,
+          },
+          body: JSON.stringify({
+            oldAuthKeyHash: oldKeys.authKeyHash,
+            newAuthKeyHash: newKeys.authKeyHash,
+            newWrappedMasterKey: newWrap.wrappedMasterKey,
+            newWrappedMasterKeyNonce: newWrap.wrappedMasterKeyNonce,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) return { success: false, error: data.error || 'Failed to change password' };
+        // Server invalidates all sessions after password change; clear local tokens immediately.
+        this.setAuthToken(null);
+        this.setAuthUser(null);
+        this.storage.removeItem(`${this.prefix}refreshToken`);
+        this.clearSyncTrackingState();
+        this.notify();
+        return { success: true };
+      } finally {
+        oldKeys.encKey.fill(0);
+        newKeys.encKey.fill(0);
+      }
     } catch (err) {
       return { success: false, error: (err as Error).message || 'Password change failed' };
     }
@@ -2228,7 +2305,13 @@ export class LocalStoreEngine {
         newPassword,
         pbkdf2Rounds,
       );
-      const newWrap = wrapMasterKey(unwrapped.masterKey, newKeys.encKey);
+      let newWrap: { wrappedMasterKey: string; wrappedMasterKeyNonce: string };
+      try {
+        newWrap = wrapMasterKey(unwrapped.masterKey, newKeys.encKey);
+      } finally {
+        unwrapped.masterKey.fill(0);
+        newKeys.encKey.fill(0);
+      }
 
       const completeRes = await fetchFn(`${serverUrl}/api/auth/recovery/complete`, {
         method: 'POST',
@@ -2270,7 +2353,13 @@ export class LocalStoreEngine {
         newPassword,
         pbkdf2Rounds,
       );
-      const newWrap = wrapMasterKey(freshMasterKey, newKeys.encKey);
+      let newWrap: { wrappedMasterKey: string; wrappedMasterKeyNonce: string };
+      try {
+        newWrap = wrapMasterKey(freshMasterKey, newKeys.encKey);
+      } finally {
+        freshMasterKey.fill(0);
+        newKeys.encKey.fill(0);
+      }
 
       const fetchFn = (this.relayTransport as any).fetchFn || globalThis.fetch;
       const res = await fetchFn(`${serverUrl}/api/auth/recovery/reset-vault`, {
@@ -2293,6 +2382,61 @@ export class LocalStoreEngine {
     } catch (err) {
       return { success: false, error: (err as Error).message || 'Vault reset failed' };
     }
+  }
+
+  private clearAccountState(): void {
+    this.vaultConfigGeneration += 1;
+    this.clearAutoLockTimer();
+    if (this.gistDebounceTimer) {
+      clearTimeout(this.gistDebounceTimer);
+      this.gistDebounceTimer = null;
+    }
+
+    // Remove per-record bookmark keys and legacy monolithic bookmarks before clearing in-memory IDs.
+    for (const b of this.bookmarks) {
+      this.storage.removeItem(`${this.prefix}bm_${b.id}`);
+    }
+    for (const id of this.persistedBookmarkIds) {
+      this.storage.removeItem(`${this.prefix}bm_${id}`);
+    }
+    this.storage.removeItem(`${this.prefix}bm_index`);
+    this.storage.removeItem(`${this.prefix}bookmarks`);
+
+    this.persistedBookmarkIds.clear();
+    this.sealedVaultEnvelopes.clear();
+    this.lastPersistedJson.clear();
+    this.vaultSession.wipe();
+
+    this.bookmarks = [];
+    this.collections = [];
+    this.tags = [];
+    this.pendingDeltas = [];
+    this.deferredVaultDeltas = [];
+    this.mutationLog.setTombstones({});
+    this.mutationLog.setTombstoneClocks({});
+
+    this.vaultConfig = { ...DEFAULT_VAULT_CONFIG };
+    this.gistConfig = {
+      token: '',
+      gistId: null,
+      autoSync: false,
+      lastSyncAt: null,
+      lastError: null,
+    };
+
+    // Zero old master key and install a fresh random key so a subsequent user never shares keys.
+    this.masterKey.fill(0);
+    this.masterKey = generateMasterKey();
+    this.masterKeyBase64 = uint8ArrayToBase64(this.masterKey);
+    this.storage.setItem(`${this.prefix}masterKey`, this.masterKeyBase64);
+
+    this.persist('collections', this.collections);
+    this.persist('tags', this.tags);
+    this.persist('pendingDeltas', this.pendingDeltas);
+    this.persist('vaultConfig', this.vaultConfig);
+    this.persist('gistConfig', this.gistConfig);
+    this.persistTombstones();
+    this.clearSyncTrackingState();
   }
 
   public async deleteAccount(
@@ -2326,7 +2470,7 @@ export class LocalStoreEngine {
       this.setAuthToken(null);
       this.setAuthUser(null);
       this.storage.removeItem(`${this.prefix}refreshToken`);
-      this.clearSyncTrackingState();
+      this.clearAccountState();
       this.notify();
       return { success: true };
     } catch (err) {
@@ -2355,7 +2499,7 @@ export class LocalStoreEngine {
     this.setAuthToken(null);
     this.setAuthUser(null);
     this.storage.removeItem(`${this.prefix}refreshToken`);
-    this.clearSyncTrackingState();
+    this.clearAccountState();
     this.notify();
   }
 
@@ -2480,7 +2624,12 @@ export class LocalStoreEngine {
 
       const refreshToken = this.storage.getItem(`${this.prefix}refreshToken`);
       if (res.status === 401 && refreshToken) {
-        const runRefresh = async (): Promise<{ success: boolean; user?: User; error?: string } | null> => {
+        type RefreshOutcome =
+          | { status: 'ok'; user: User }
+          | { status: 'revoked' }
+          | { status: 'transient'; error: string };
+
+        const runRefresh = async (): Promise<RefreshOutcome> => {
           // If another same-origin context already rotated the token while we waited for the lock,
           // adopt the newly stored access token instead of replaying the old refresh token.
           const latestAccessToken = this.storage.getItem(`${this.prefix}authToken`);
@@ -2493,7 +2642,13 @@ export class LocalStoreEngine {
             if (profileRes.ok) {
               const profileData = await profileRes.json();
               this.setAuthUser(profileData.user);
-              return { success: true, user: profileData.user };
+              return { status: 'ok', user: profileData.user };
+            }
+            if (profileRes.status !== 401) {
+              return {
+                status: 'transient',
+                error: `Session verification temporarily unavailable (${profileRes.status}).`,
+              };
             }
           }
 
@@ -2517,10 +2672,23 @@ export class LocalStoreEngine {
             if (profileRes.ok) {
               const profileData = await profileRes.json();
               this.setAuthUser(profileData.user);
-              return { success: true, user: profileData.user };
+              return { status: 'ok', user: profileData.user };
             }
+            if (profileRes.status === 401 || profileRes.status === 403) {
+              return { status: 'revoked' };
+            }
+            return {
+              status: 'transient',
+              error: `Session verification temporarily unavailable (${profileRes.status}).`,
+            };
           }
-          return null;
+          if (refreshRes.status === 401 || refreshRes.status === 403) {
+            return { status: 'revoked' };
+          }
+          return {
+            status: 'transient',
+            error: `Token refresh temporarily unavailable (${refreshRes.status}).`,
+          };
         };
 
         const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
@@ -2528,13 +2696,26 @@ export class LocalStoreEngine {
           locks && typeof locks.request === 'function'
             ? await locks.request('tessera-refresh-lock', runRefresh)
             : await runRefresh();
-        if (refreshOutcome) {
-          return refreshOutcome;
+        if (refreshOutcome.status === 'ok') {
+          return { success: true, user: refreshOutcome.user };
         }
+        if (refreshOutcome.status === 'transient') {
+          return { success: false, error: refreshOutcome.error };
+        }
+        await this.logoutAccount();
+        return { success: false, error: 'Session expired' };
       }
 
-      await this.logoutAccount();
-      return { success: false, error: 'Session expired' };
+      // Only log out on explicit auth rejection; keep local session alive on 429 / 5xx outages.
+      if (res.status === 401 || res.status === 403) {
+        await this.logoutAccount();
+        return { success: false, error: 'Session expired' };
+      }
+
+      return {
+        success: false,
+        error: `Session verification temporarily unavailable (${res.status}).`,
+      };
     } catch (err) {
       return { success: false, error: (err as Error).message || 'Session verification failed' };
     }

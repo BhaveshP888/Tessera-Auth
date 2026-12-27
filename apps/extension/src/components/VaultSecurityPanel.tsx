@@ -55,6 +55,7 @@ export const VaultSecurityPanel: React.FC<VaultSecurityPanelProps> = ({ onClose 
         const res = await enablePasskeyUnlock({
           credentialId: registration.credentialId,
           prfOutput: registration.prfOutput,
+          prfSalt: registration.prfSalt,
           rpId: registration.rpId,
           label: 'Tessera Vault passkey',
         });

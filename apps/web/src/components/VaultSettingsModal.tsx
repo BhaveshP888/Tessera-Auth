@@ -589,24 +589,54 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
                     }}
                   />
 
-                  <div style={{ display: 'flex', gap: '12px', fontSize: '10.5px' }}>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={7}
+                    value={syncPin}
+                    onChange={(e) => setSyncPin(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                    placeholder="Confirm current 7-digit Vault PIN"
+                    aria-label="Current 7-digit Vault PIN"
+                    style={{
+                      width: '100%',
+                      padding: '7px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      fontSize: '12px',
+                      outline: 'none',
+                      fontFamily: 'var(--font-mono)',
+                      letterSpacing: '0.14em',
+                    }}
+                  />
+
+                  <div style={{ display: 'flex', gap: '12px', fontSize: '10.5px', flexWrap: 'wrap' }}>
                     <span style={{ color: isPassLengthValid ? 'var(--green)' : 'var(--text-muted)' }}>
                       {isPassLengthValid ? '✓' : '○'} Min 12 chars
                     </span>
                     <span style={{ color: isPassNonNumericValid ? 'var(--green)' : 'var(--text-muted)' }}>
                       {isPassNonNumericValid ? '✓' : '○'} Non-numeric
                     </span>
+                    <span style={{ color: isValidPin(syncPin) ? 'var(--green)' : 'var(--text-muted)' }}>
+                      {isValidPin(syncPin) ? '✓' : '○'} 7-digit PIN
+                    </span>
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                     <button
                       type="submit"
-                      disabled={!isPassLengthValid || !isPassNonNumericValid}
+                      disabled={!isPassLengthValid || !isPassNonNumericValid || !isValidPin(syncPin)}
                       style={{
                         padding: '6px 12px',
                         borderRadius: 'var(--radius-sm)',
-                        background: isPassLengthValid && isPassNonNumericValid ? 'var(--accent)' : 'var(--surface)',
-                        color: isPassLengthValid && isPassNonNumericValid ? '#030712' : 'var(--text-muted)',
+                        background:
+                          isPassLengthValid && isPassNonNumericValid && isValidPin(syncPin)
+                            ? 'var(--accent)'
+                            : 'var(--surface)',
+                        color:
+                          isPassLengthValid && isPassNonNumericValid && isValidPin(syncPin)
+                            ? '#030712'
+                            : 'var(--text-muted)',
                         fontSize: '11.5px',
                         fontWeight: 600,
                       }}

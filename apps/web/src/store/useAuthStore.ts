@@ -1,6 +1,12 @@
 import { create } from 'zustand';
-import type { User } from '@tessera/core';
-import { getEngine, useLibraryStore } from './useLibraryStore.js';
+import { defaultMetadataCache, type User } from '@tessera/core';
+import { STORAGE_PREFIX } from './engine-runtime.js';
+import {
+  DEFAULT_BOOKMARK_FILTERS,
+  getEngine,
+  useLibraryStore,
+} from './useLibraryStore.js';
+import { useUIStore } from './useUIStore.js';
 
 export interface TwoFactorSetupData {
   secret: string;
@@ -120,6 +126,38 @@ const syncLibraryStateWithEngine = () => {
     pendingDeltasCount: engine.getPendingDeltasCount(),
     masterKeyBase64: engine.getMasterKeyBase64(),
     isSyncing: engine.getIsSyncing(),
+    hasCompletedInitialPull: engine.getHasCompletedInitialPull(),
+    isVaultUnlocked: engine.isVaultUnlocked(),
+    vaultConfig: engine.getVaultConfig(),
+    gistConfig: engine.getGistConfig(),
+  });
+};
+
+const clearWebAccountCaches = () => {
+  try {
+    localStorage.removeItem(`${STORAGE_PREFIX}auditLogs`);
+  } catch {
+    // Ignore restricted storage errors.
+  }
+  defaultMetadataCache.clear();
+  if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
+    void caches.delete('tessera-media-v1').catch(() => {});
+  }
+  useLibraryStore.setState({
+    searchQuery: '',
+    selectedTag: null,
+    selectedCollectionId: null,
+    viewFilter: 'all',
+    activeFilters: { ...DEFAULT_BOOKMARK_FILTERS },
+    activeSection: 'library',
+    trashToast: null,
+    syncError: null,
+    auditLogs: [],
+  });
+  useUIStore.setState({
+    editingBookmark: null,
+    shareDraft: null,
+    activeModal: null,
   });
 };
 
@@ -268,6 +306,8 @@ export const useAuthStore = create<AuthState>()((set, get) => {
           challengeToken: null,
           tempEmail: null,
           tempPassword: null,
+          tempKdfSalt: null,
+          tempKdfVersion: null,
         });
 
         syncLibraryStateWithEngine();
@@ -451,7 +491,9 @@ export const useAuthStore = create<AuthState>()((set, get) => {
         tempPassword: null,
         tempKdfSalt: null,
         tempKdfVersion: null,
+        twoFactorSetupData: null,
       });
+      clearWebAccountCaches();
       syncLibraryStateWithEngine();
     },
 
@@ -467,7 +509,9 @@ export const useAuthStore = create<AuthState>()((set, get) => {
           tempPassword: null,
           tempKdfSalt: null,
           tempKdfVersion: null,
+          twoFactorSetupData: null,
         });
+        clearWebAccountCaches();
         syncLibraryStateWithEngine();
       }
       return res;
@@ -487,10 +531,12 @@ export const useAuthStore = create<AuthState>()((set, get) => {
           challengeToken: null,
           tempEmail: null,
           tempPassword: null,
+          tempKdfSalt: null,
+          tempKdfVersion: null,
           twoFactorSetupData: null,
         });
+        clearWebAccountCaches();
         syncLibraryStateWithEngine();
-        useLibraryStore.getState().logAudit('auth_logout', 'success', {});
       }
     },
 
@@ -503,7 +549,8 @@ export const useAuthStore = create<AuthState>()((set, get) => {
       const result = await engine.checkAuthSession();
       if (result.success && result.user) {
         set({ user: result.user, isAuthenticated: true });
-      } else {
+      } else if (!engine.getAuthToken()) {
+        // Only clear UI session if the core engine confirmed revocation/expiry.
         set({ user: null, isAuthenticated: false });
       }
     },
@@ -516,6 +563,8 @@ export const useAuthStore = create<AuthState>()((set, get) => {
         challengeToken: null,
         tempEmail: null,
         tempPassword: null,
+        tempKdfSalt: null,
+        tempKdfVersion: null,
         error: null,
       }),
   };

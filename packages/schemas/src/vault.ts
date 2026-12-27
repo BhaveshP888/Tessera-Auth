@@ -31,6 +31,7 @@ export const PasskeyUnlockConfigSchema = z.object({
   credentialId: z.string().min(1),
   rpId: z.string().min(1).optional(),
   salt: z.string().min(1),
+  prfSalt: z.string().min(1).optional(),
   wrappedVaultKey: z.string().min(1),
   wrappedVaultKeyNonce: z.string().min(1),
   createdAt: z.string().datetime(),

@@ -33,6 +33,8 @@ export const VaultPinModal: React.FC<VaultPinModalProps> = (props) => {
   const [pinDigits, setPinDigits] = useState<string[]>(Array(7).fill(''));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isWiped, setIsWiped] = useState(false);
+  const [isUnlocking, setIsUnlocking] = useState(false);
+  const isUnlockingRef = useRef(false);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   useEffect(() => {
@@ -40,6 +42,8 @@ export const VaultPinModal: React.FC<VaultPinModalProps> = (props) => {
       setPinDigits(Array(7).fill(''));
       setErrorMessage(null);
       setIsWiped(false);
+      setIsUnlocking(false);
+      isUnlockingRef.current = false;
       setTimeout(() => inputRefs.current[0]?.focus(), 50);
     }
   }, [isOpen]);
@@ -47,6 +51,7 @@ export const VaultPinModal: React.FC<VaultPinModalProps> = (props) => {
   if (!isOpen) return null;
 
   const handleDigitChange = (index: number, val: string) => {
+    if (isUnlockingRef.current) return;
     const numeric = val.replace(/\D/g, '');
     if (!numeric) {
       const copy = [...pinDigits];
@@ -84,25 +89,34 @@ export const VaultPinModal: React.FC<VaultPinModalProps> = (props) => {
   };
 
   const handleAttemptUnlock = async (pin: string) => {
+    if (isUnlockingRef.current) return;
     if (!isValidPin(pin)) {
       setErrorMessage('PIN must be exactly 7 numeric digits.');
       return;
     }
 
-    const res = await onUnlock(pin);
-    if (res.success) {
-      onClose();
-    } else {
-      if (res.wiped) {
-        setIsWiped(true);
+    isUnlockingRef.current = true;
+    setIsUnlocking(true);
+    try {
+      const res = await onUnlock(pin);
+      if (res.success) {
+        onClose();
+      } else {
+        if (res.wiped) {
+          setIsWiped(true);
+        }
+        setErrorMessage(res.error || 'Incorrect PIN');
+        setPinDigits(Array(7).fill(''));
+        setTimeout(() => inputRefs.current[0]?.focus(), 100);
       }
-      setErrorMessage(res.error || 'Incorrect PIN');
-      setPinDigits(Array(7).fill(''));
-      setTimeout(() => inputRefs.current[0]?.focus(), 100);
+    } finally {
+      isUnlockingRef.current = false;
+      setIsUnlocking(false);
     }
   };
 
   const handleNumpadClick = (num: number) => {
+    if (isUnlockingRef.current) return;
     const emptyIndex = pinDigits.findIndex((d) => d === '');
     if (emptyIndex !== -1) {
       handleDigitChange(emptyIndex, num.toString());
@@ -259,6 +273,7 @@ export const VaultPinModal: React.FC<VaultPinModalProps> = (props) => {
                     type="password"
                     inputMode="numeric"
                     maxLength={1}
+                    disabled={isUnlocking}
                     value={digit}
                     onChange={(e) => handleDigitChange(idx, e.target.value)}
                     onKeyDown={(e) => handleKeyDown(idx, e)}
@@ -298,6 +313,7 @@ export const VaultPinModal: React.FC<VaultPinModalProps> = (props) => {
                   <button
                     key={num}
                     type="button"
+                    disabled={isUnlocking}
                     onClick={() => handleNumpadClick(num)}
                     style={{
                       padding: '10px 0',
@@ -314,6 +330,7 @@ export const VaultPinModal: React.FC<VaultPinModalProps> = (props) => {
                 ))}
                 <button
                   type="button"
+                  disabled={isUnlocking}
                   onClick={() => setPinDigits(Array(7).fill(''))}
                   style={{
                     padding: '10px 0',
@@ -329,6 +346,7 @@ export const VaultPinModal: React.FC<VaultPinModalProps> = (props) => {
                 </button>
                 <button
                   type="button"
+                  disabled={isUnlocking}
                   onClick={() => handleNumpadClick(0)}
                   style={{
                     padding: '10px 0',
@@ -344,6 +362,7 @@ export const VaultPinModal: React.FC<VaultPinModalProps> = (props) => {
                 </button>
                 <button
                   type="button"
+                  disabled={isUnlocking}
                   onClick={() => {
                     const lastIdx = pinDigits.findLastIndex((d) => d !== '');
                     if (lastIdx !== -1) {
