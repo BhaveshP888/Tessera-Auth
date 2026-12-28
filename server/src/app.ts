@@ -339,8 +339,8 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   };
 
   // Sync Relay: Push encrypted deltas (authentication required)
-  // Body limit accommodates the schema maximum (100 deltas * 512 KiB ciphertext).
-  // Verify auth & rate limits in `onRequest` BEFORE Fastify buffers/parses up to 56 MiB.
+  // Body limit accommodates bulk sync chunks (up to 500 deltas, client-capped at 2 MiB; server max 56 MiB).
+  // Verify auth & rate limits in `onRequest` BEFORE Fastify buffers/parses.
   app.post(
     '/api/sync/push',
     {

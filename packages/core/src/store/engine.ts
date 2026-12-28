@@ -389,10 +389,11 @@ export class BrowserLocalStorageAdapter implements IStorageAdapter {
   }
 }
 
-const SYNC_PUSH_MAX_COUNT = 100;
-const SYNC_PUSH_MAX_BYTES = 1024 * 1024;
+const SYNC_PUSH_MAX_COUNT = 500;
+const SYNC_PUSH_MAX_BYTES = 2 * 1024 * 1024;
 const SYNC_PULL_MAX_PAGES = 500;
-const RECENT_PUSHED_IDS_LIMIT = 500;
+const RECENT_PUSHED_IDS_LIMIT = 1500;
+const PENDING_PERSIST_INTERVAL_MS = 2000;
 const SYNC_LOCK_NAME = 'tessera-sync-lock';
 
 export interface LocalStoreEngineOptions {
@@ -4207,102 +4208,128 @@ export class LocalStoreEngine {
         }
       }
 
-      // 1. Chunked Push with ID-based trimming and safe cursor fast-forward
+      // 1. Chunked Push with ID-based trimming, throttled persistence (crash-safe via finally + idempotent server dedup),
+      // and safe cursor fast-forward.
       if (deltasToPush.length > 0) {
         const chunks = this.chunkDeltasForPush(deltasToPush);
-        for (const chunk of chunks) {
-          const pushRes = await transport.push({
-            deviceId: this.deviceId,
-            clientCursor: this.syncCursor,
-            deltas: chunk,
-          });
-          if (epoch !== this.accountEpoch) {
-            return {
-              success: false,
-              pulledCount,
-              pushedCount,
-              skipped: true,
-              reason: 'already_syncing',
-            };
-          }
-
-          if (!pushRes.success) {
-            if (pushRes.statusCode === 400) {
-              // Isolate schema-rejected / oversized deltas so they never head-of-line block the queue.
-              const badIds = new Set<string>();
-              let transientFailure = false;
-              const candidates = chunk.length > 1 ? chunk.map((d) => [d]) : [chunk];
-              for (const single of candidates) {
-                const retryRes =
-                  chunk.length > 1
-                    ? await transport.push({
-                        deviceId: this.deviceId,
-                        clientCursor: this.syncCursor,
-                        deltas: single,
-                      })
-                    : pushRes;
-                if (retryRes.success) {
-                  pushedCount += single.length;
-                  const pushedIds = new Set(single.map((d) => d.id));
-                  this.pendingDeltas = this.pendingDeltas.filter((d) => !pushedIds.has(d.id));
-                  this.persist('pendingDeltas', this.pendingDeltas);
-                  this.recordRecentPushedIds(pushedIds);
-                  if (
-                    typeof retryRes.startSeq === 'number' &&
-                    typeof retryRes.endSeq === 'number' &&
-                    retryRes.startSeq === this.syncCursor + 1
-                  ) {
-                    this.persistSyncCursor(retryRes.endSeq);
-                  }
-                } else if (retryRes.statusCode === 400) {
-                  for (const bad of single) {
-                    badIds.add(bad.id);
-                    console.warn('[LocalStoreEngine] Dead-lettered rejected sync delta:', bad.id, retryRes.error);
-                  }
-                } else {
-                  syncError = retryRes.error ?? 'Failed to push changes';
-                  statusCode = retryRes.statusCode;
-                  retryAfterMs = retryRes.retryAfterMs;
-                  if (statusCode === 426) upgradeRequired = true;
-                  transientFailure = true;
-                  break;
-                }
-              }
-              if (badIds.size > 0) {
-                const existingDead = this.safeJsonParse<SyncDelta[]>('deadLetterDeltas', []);
-                const rejected = chunk.filter((d) => badIds.has(d.id));
-                const nextDead = [...existingDead, ...rejected].slice(-50);
-                this.persist('deadLetterDeltas', nextDead);
-                this.pendingDeltas = this.pendingDeltas.filter((d) => !badIds.has(d.id));
-                this.persist('pendingDeltas', this.pendingDeltas);
-                syncError = syncError ?? `Skipped ${badIds.size} invalid or oversized sync delta(s)`;
-                statusCode = statusCode ?? 400;
-              }
-              if (transientFailure) break;
-              continue;
+        let pendingDirty = false;
+        let lastPendingPersistAt = Date.now();
+        try {
+          for (const chunk of chunks) {
+            const pushRes = await transport.push({
+              deviceId: this.deviceId,
+              clientCursor: this.syncCursor,
+              deltas: chunk,
+            });
+            if (epoch !== this.accountEpoch) {
+              pendingDirty = false;
+              return {
+                success: false,
+                pulledCount,
+                pushedCount,
+                skipped: true,
+                reason: 'already_syncing',
+              };
             }
-            syncError = pushRes.error ?? 'Failed to push changes';
-            statusCode = pushRes.statusCode;
-            retryAfterMs = pushRes.retryAfterMs;
-            if (statusCode === 426) upgradeRequired = true;
-            break;
-          }
 
-          pushedCount += chunk.length;
-          const pushedIds = new Set(chunk.map((d) => d.id));
-          this.pendingDeltas = this.pendingDeltas.filter((d) => !pushedIds.has(d.id));
-          this.persist('pendingDeltas', this.pendingDeltas);
-          this.recordRecentPushedIds(pushedIds);
+            if (!pushRes.success) {
+              if (pushRes.statusCode === 400) {
+                // Isolate schema-rejected / oversized deltas so they never head-of-line block the queue.
+                const badIds = new Set<string>();
+                let transientFailure = false;
+                const candidates = chunk.length > 1 ? chunk.map((d) => [d]) : [chunk];
+                for (const single of candidates) {
+                  const retryRes =
+                    chunk.length > 1
+                      ? await transport.push({
+                          deviceId: this.deviceId,
+                          clientCursor: this.syncCursor,
+                          deltas: single,
+                        })
+                      : pushRes;
+                  if (retryRes.success) {
+                    pushedCount += single.length;
+                    const pushedIds = new Set(single.map((d) => d.id));
+                    this.pendingDeltas = this.pendingDeltas.filter((d) => !pushedIds.has(d.id));
+                    pendingDirty = true;
+                    this.recordRecentPushedIds(pushedIds);
+                    if (
+                      typeof retryRes.startSeq === 'number' &&
+                      typeof retryRes.endSeq === 'number' &&
+                      retryRes.startSeq === this.syncCursor + 1
+                    ) {
+                      this.persistSyncCursor(retryRes.endSeq);
+                    }
+                  } else if (retryRes.statusCode === 400) {
+                    for (const bad of single) {
+                      badIds.add(bad.id);
+                      console.warn('[LocalStoreEngine] Dead-lettered rejected sync delta:', bad.id, retryRes.error);
+                    }
+                  } else {
+                    syncError = retryRes.error ?? 'Failed to push changes';
+                    statusCode = retryRes.statusCode;
+                    retryAfterMs = retryRes.retryAfterMs;
+                    if (statusCode === 426) upgradeRequired = true;
+                    transientFailure = true;
+                    break;
+                  }
+                }
+                if (badIds.size > 0) {
+                  const existingDead = this.safeJsonParse<SyncDelta[]>('deadLetterDeltas', []);
+                  const rejected = chunk.filter((d) => badIds.has(d.id));
+                  const nextDead = [...existingDead, ...rejected].slice(-50);
+                  this.persist('deadLetterDeltas', nextDead);
+                  this.pendingDeltas = this.pendingDeltas.filter((d) => !badIds.has(d.id));
+                  pendingDirty = true;
+                  syncError = syncError ?? `Skipped ${badIds.size} invalid or oversized sync delta(s)`;
+                  statusCode = statusCode ?? 400;
+                }
+                if (pendingDirty) {
+                  this.persist('pendingDeltas', this.pendingDeltas);
+                  pendingDirty = false;
+                  lastPendingPersistAt = Date.now();
+                }
+                this.notify();
+                if (transientFailure) break;
+                continue;
+              }
+              syncError = pushRes.error ?? 'Failed to push changes';
+              statusCode = pushRes.statusCode;
+              retryAfterMs = pushRes.retryAfterMs;
+              if (statusCode === 426) upgradeRequired = true;
+              break;
+            }
 
-          if (
-            typeof pushRes.startSeq === 'number' &&
-            typeof pushRes.endSeq === 'number' &&
-            pushRes.startSeq === this.syncCursor + 1
-          ) {
-            this.persistSyncCursor(pushRes.endSeq);
+            pushedCount += chunk.length;
+            const pushedIds = new Set(chunk.map((d) => d.id));
+            this.pendingDeltas = this.pendingDeltas.filter((d) => !pushedIds.has(d.id));
+            pendingDirty = true;
+            this.recordRecentPushedIds(pushedIds);
+
+            if (
+              typeof pushRes.startSeq === 'number' &&
+              typeof pushRes.endSeq === 'number' &&
+              pushRes.startSeq === this.syncCursor + 1
+            ) {
+              this.persistSyncCursor(pushRes.endSeq);
+            }
+
+            const now = Date.now();
+            if (
+              this.pendingDeltas.length === 0 ||
+              now - lastPendingPersistAt >= PENDING_PERSIST_INTERVAL_MS
+            ) {
+              this.persist('pendingDeltas', this.pendingDeltas);
+              pendingDirty = false;
+              lastPendingPersistAt = now;
+            }
+            // Notify subscribers so the pending count badge ticks down live during large pushes.
+            this.notify();
           }
-          // Notify subscribers so the pending count badge ticks down live during large pushes.
-          this.notify();
+        } finally {
+          if (pendingDirty && epoch === this.accountEpoch) {
+            this.persist('pendingDeltas', this.pendingDeltas);
+          }
         }
       }
 
@@ -4322,7 +4349,7 @@ export class LocalStoreEngine {
           const pullRes = await transport.pull({
             deviceId: this.deviceId,
             sinceCursor: this.syncCursor,
-            limit: 200,
+            limit: 500,
           });
 
           if (!pullRes.success) {
@@ -4395,6 +4422,7 @@ export class LocalStoreEngine {
               deviceId: this.deviceId,
             });
 
+            const prevBookmarkCount = this.bookmarks.length;
             this.bookmarks = result.updatedBookmarks;
             this.collections = result.updatedCollections;
             this.tags = result.updatedTags;
@@ -4416,11 +4444,21 @@ export class LocalStoreEngine {
             }
             pulledCount += result.pulledCount;
 
-            this.persistBookmarks();
+            if (result.changedBookmarkIds && result.changedBookmarkIds.length > 0) {
+              this.persistBookmarks(result.changedBookmarkIds);
+            } else if (
+              !result.changedBookmarkIds ||
+              this.bookmarks.length !== prevBookmarkCount
+            ) {
+              this.persistBookmarks();
+            }
             this.persist('collections', this.collections);
             this.persist('tags', this.tags);
             this.persistTombstones();
             this.persist('lastHlc', this.mutationLog.getHlc());
+            if (pullRes.hasMore) {
+              this.notify();
+            }
           }
 
           const previousCursor = this.syncCursor;

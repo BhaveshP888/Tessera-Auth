@@ -38,7 +38,7 @@ export type SyncDelta = z.infer<typeof SyncDeltaSchema>;
  */
 export const SyncPushRequestSchema = z.object({
   deviceId: z.string().min(1).max(128),
-  deltas: z.array(SyncDeltaSchema).min(1).max(100),
+  deltas: z.array(SyncDeltaSchema).min(1).max(500),
   clientCursor: z.number().int().nonnegative(),
 });
 export type SyncPushRequest = z.infer<typeof SyncPushRequestSchema>;
@@ -63,7 +63,7 @@ export type SyncPushResponse = z.infer<typeof SyncPushResponseSchema>;
 export const SyncPullRequestSchema = z.object({
   deviceId: z.string().min(1).max(128),
   sinceCursor: z.number().int().nonnegative().default(0),
-  limit: z.number().int().min(1).max(500).default(100),
+  limit: z.number().int().min(1).max(1000).default(100),
 });
 export type SyncPullRequest = z.infer<typeof SyncPullRequestSchema>;
 

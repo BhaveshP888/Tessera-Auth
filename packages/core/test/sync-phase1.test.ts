@@ -103,16 +103,16 @@ describe('Phase 1 Client Sync Resilience', () => {
       },
     });
 
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 520; i++) {
       engine.addBookmark({ url: `https://example.com/${i}`, title: `Bookmark ${i}` });
     }
-    expect(engine.getPendingDeltasCount()).toBe(120);
+    expect(engine.getPendingDeltasCount()).toBe(520);
 
     const res1 = await engine.sync();
     expect(res1.success).toBe(false);
-    expect(res1.pushedCount).toBe(100);
-    expect(pushedBatchSizes).toEqual([100, 20]);
-    // 120 - 100 (chunk 1) + 1 (in-flight item created during chunk 1) = 21 remaining!
+    expect(res1.pushedCount).toBe(500);
+    expect(pushedBatchSizes).toEqual([500, 20]);
+    // 520 - 500 (chunk 1) + 1 (in-flight item created during chunk 1) = 21 remaining!
     expect(engine.getPendingDeltasCount()).toBe(21);
 
     // Retry when server recovers: remaining 21 should push in a single chunk

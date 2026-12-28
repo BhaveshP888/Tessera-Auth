@@ -80,6 +80,7 @@ export interface ReconcileResult {
   vaultConfigHlc?: HlcTimestamp;
   deferredVaultDeltas: SyncDelta[];
   pulledCount: number;
+  changedBookmarkIds?: string[];
 }
 
 /**
@@ -639,9 +640,52 @@ export class MutationLog {
       deviceId,
     } = params;
 
-    let bookmarks = [...localBookmarks];
+    const bookmarks = [...localBookmarks];
+    const bookmarkIndexById = new Map<string, number>();
+    for (let i = 0; i < bookmarks.length; i++) {
+      bookmarkIndexById.set(bookmarks[i]!.id, i);
+    }
+    const changedBookmarkIdSet = new Set<string>();
+    const removeBookmarkById = (id: string): boolean => {
+      const idx = bookmarkIndexById.get(id);
+      if (idx === undefined) return false;
+      const lastIdx = bookmarks.length - 1;
+      if (idx !== lastIdx) {
+        const moved = bookmarks[lastIdx]!;
+        bookmarks[idx] = moved;
+        bookmarkIndexById.set(moved.id, idx);
+      }
+      bookmarks.pop();
+      bookmarkIndexById.delete(id);
+      return true;
+    };
+
     let collections = [...localCollections];
+    const colById = new Map<string, Collection>();
+    const colByLowerName = new Map<string, Collection>();
+    const rebuildCollectionMaps = () => {
+      colById.clear();
+      colByLowerName.clear();
+      for (const c of collections) {
+        colById.set(c.id, c);
+        const lower = c.name.toLowerCase();
+        if (!colByLowerName.has(lower)) colByLowerName.set(lower, c);
+      }
+    };
+    rebuildCollectionMaps();
+
     let tags = [...localTags];
+    const tagNamesLower = new Set<string>();
+    for (const t of tags) {
+      tagNamesLower.add(t.name.toLowerCase());
+    }
+    const rebuildTagSet = () => {
+      tagNamesLower.clear();
+      for (const t of tags) {
+        tagNamesLower.add(t.name.toLowerCase());
+      }
+    };
+
     let updatedVaultConfig: VaultConfig | undefined;
     let vaultConfigUpdatedAt = localVaultConfigUpdatedAt;
     let vaultConfigHlc = localVaultConfigHlc;
@@ -649,9 +693,8 @@ export class MutationLog {
     let pulledCount = 0;
 
     const findOrAddCollection = (nameOrId: string): Collection | null => {
-      const match = collections.find(
-        (c) => c.id === nameOrId || c.name.toLowerCase() === nameOrId.toLowerCase(),
-      );
+      const match =
+        colById.get(nameOrId) ?? colByLowerName.get(nameOrId.toLowerCase());
       if (match) return match;
       // Never mint phantom folders literally named after collection IDs (e.g. "c-12345678")
       // or tombstoned collection IDs when a bookmark references an unarrived/deleted collection.
@@ -668,13 +711,16 @@ export class MutationLog {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      collections = [...collections, newCol];
+      collections.push(newCol);
+      colById.set(newCol.id, newCol);
+      const lower = newCol.name.toLowerCase();
+      if (!colByLowerName.has(lower)) colByLowerName.set(lower, newCol);
       return newCol;
     };
 
     const ensureTagRegistered = (tagName: string) => {
       const clean = tagName.trim().toLowerCase();
-      if (clean && !tags.some((t) => t.name.toLowerCase() === clean)) {
+      if (clean && !tagNamesLower.has(clean)) {
         tags.push({
           id: `t-${crypto.randomUUID().slice(0, 8)}`,
           name: clean,
@@ -682,6 +728,7 @@ export class MutationLog {
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });
+        tagNamesLower.add(clean);
       }
     };
 
@@ -693,7 +740,7 @@ export class MutationLog {
       while (current) {
         if (visited.has(current)) return true;
         visited.add(current);
-        const parent = collections.find((c) => c.id === current);
+        const parent = colById.get(current);
         current = parent?.parentId ?? null;
       }
       return false;
@@ -794,13 +841,15 @@ export class MutationLog {
               this.recordTombstone(delta.entityId, delTime, delHlc);
               const lowerName = incomingTag.name?.toLowerCase();
               tags = tags.filter((t) => t.id !== delta.entityId);
+              rebuildTagSet();
               if (lowerName) {
-                bookmarks = bookmarks.map((b) => {
+                for (let i = 0; i < bookmarks.length; i++) {
+                  const b = bookmarks[i]!;
                   const hasTag = b.tags.some((name) => name.toLowerCase() === lowerName);
                   const existingTagClock = b.tagClocks?.[lowerName];
-                  if (!hasTag && !existingTagClock?.active) return b;
-                  if (existingTagClock && compareHlc(delHlc, existingTagClock.clock) < 0) return b;
-                  return {
+                  if (!hasTag && !existingTagClock?.active) continue;
+                  if (existingTagClock && compareHlc(delHlc, existingTagClock.clock) < 0) continue;
+                  bookmarks[i] = {
                     ...b,
                     tags: b.tags.filter((name) => name.toLowerCase() !== lowerName),
                     tagClocks: {
@@ -808,7 +857,8 @@ export class MutationLog {
                       [lowerName]: { active: false, clock: delHlc },
                     },
                   };
-                });
+                  changedBookmarkIdSet.add(b.id);
+                }
               }
               pulledCount++;
             } else {
@@ -831,9 +881,11 @@ export class MutationLog {
                   existing.hlc ?? hlcFromLegacyTimestamp(existing.updatedAt, deviceId, 0);
                 if (compareHlc(incomingHlc, existingHlc) > 0) {
                   tags[existingIdx] = { ...incomingTag, hlc: incomingHlc };
+                  rebuildTagSet();
                 }
               } else {
-                tags = [...tags, { ...incomingTag, hlc: incomingHlc }];
+                tags.push({ ...incomingTag, hlc: incomingHlc });
+                tagNamesLower.add(incomingTag.name.toLowerCase());
               }
             }
           }
@@ -894,9 +946,14 @@ export class MutationLog {
 
               this.recordTombstone(delta.entityId, delTime, delHlc);
               collections = collections.filter((c) => c.id !== delta.entityId);
-              bookmarks = bookmarks.map((b) =>
-                b.collectionId === delta.entityId ? { ...b, collectionId: null } : b,
-              );
+              rebuildCollectionMaps();
+              for (let i = 0; i < bookmarks.length; i++) {
+                const b = bookmarks[i]!;
+                if (b.collectionId === delta.entityId) {
+                  bookmarks[i] = { ...b, collectionId: null };
+                  changedBookmarkIdSet.add(b.id);
+                }
+              }
               pulledCount++;
             } else {
               const incomingHlc =
@@ -934,19 +991,25 @@ export class MutationLog {
                     hlc: incomingHlc,
                   };
                   if (oldId !== newId) {
-                    bookmarks = bookmarks.map((b) =>
-                      b.collectionId === oldId ? { ...b, collectionId: newId } : b,
-                    );
+                    for (let i = 0; i < bookmarks.length; i++) {
+                      const b = bookmarks[i]!;
+                      if (b.collectionId === oldId) {
+                        bookmarks[i] = { ...b, collectionId: newId };
+                        changedBookmarkIdSet.add(b.id);
+                      }
+                    }
                     collections = collections.map((c) =>
                       c.parentId === oldId ? { ...c, parentId: newId } : c,
                     );
                   }
+                  rebuildCollectionMaps();
                 }
               } else {
-                collections = [
-                  ...collections,
-                  { ...incomingCol, parentId: incomingParentId, hlc: incomingHlc },
-                ];
+                const added = { ...incomingCol, parentId: incomingParentId, hlc: incomingHlc };
+                collections.push(added);
+                colById.set(added.id, added);
+                const lower = added.name.toLowerCase();
+                if (!colByLowerName.has(lower)) colByLowerName.set(lower, added);
               }
             }
           }
@@ -977,7 +1040,7 @@ export class MutationLog {
         if (this.isPurged(patch.id)) {
           continue;
         }
-        const existingIndex = bookmarks.findIndex((b) => b.id === patch.id);
+        const existingIndex = bookmarkIndexById.get(patch.id) ?? -1;
         if (existingIndex < 0) {
           // Base bookmark hasn't arrived or vault was wiped; keep patch if deleted tombstone absent.
           if (!this.tombstones[patch.id] && !this.isPurged(patch.id)) {
@@ -1113,6 +1176,7 @@ export class MutationLog {
         } else {
           bookmarks[existingIndex] = updatedBookmark;
         }
+        changedBookmarkIdSet.add(patch.id);
         pulledCount++;
         continue;
       }
@@ -1148,9 +1212,9 @@ export class MutationLog {
             incoming.fieldClocks?.['deletedAt'] ??
             hlcFromLegacyTimestamp(delTime, delta.deviceId, delta.lamportTs);
           this.hlc = receiveHlc(this.hlc, delHlc);
-          const existingIndex = bookmarks.findIndex((b) => b.id === delta.entityId);
+          const existingIndex = bookmarkIndexById.get(delta.entityId) ?? -1;
           if (existingIndex >= 0 && !bookmarks[existingIndex]!.isVault) {
-            bookmarks = bookmarks.filter((b) => b.id !== delta.entityId);
+            removeBookmarkById(delta.entityId);
             pulledCount++;
           }
           continue;
@@ -1173,7 +1237,7 @@ export class MutationLog {
               );
 
           const hasBookmarkPayload = Boolean(incoming.id && incoming.url);
-          const existingIndex = bookmarks.findIndex((b) => b.id === delta.entityId);
+          const existingIndex = bookmarkIndexById.get(delta.entityId) ?? -1;
 
           if (isPurged) {
             const localDelClock =
@@ -1184,7 +1248,7 @@ export class MutationLog {
               this.recordTombstone(delta.entityId, delTime, delHlc);
               this.recordPurge(delta.entityId, delHlc);
               if (existingIndex >= 0) {
-                bookmarks = bookmarks.filter((b) => b.id !== delta.entityId);
+                removeBookmarkById(delta.entityId);
               }
               pulledCount++;
             }
@@ -1226,22 +1290,23 @@ export class MutationLog {
                   },
                 };
               }
+              changedBookmarkIdSet.add(delta.entityId);
               pulledCount++;
             }
           } else if (!isStaleDelete) {
             this.recordTombstone(delta.entityId, delTime, delHlc);
             if (hasBookmarkPayload) {
-              bookmarks = [
-                {
-                  ...incoming,
-                  deletedAt: delTime,
-                  fieldClocks: {
-                    ...(incoming.fieldClocks ?? {}),
-                    deletedAt: delHlc,
-                  },
+              const inserted: Bookmark = {
+                ...incoming,
+                deletedAt: delTime,
+                fieldClocks: {
+                  ...(incoming.fieldClocks ?? {}),
+                  deletedAt: delHlc,
                 },
-                ...bookmarks,
-              ];
+              };
+              bookmarks.push(inserted);
+              bookmarkIndexById.set(inserted.id, bookmarks.length - 1);
+              changedBookmarkIdSet.add(inserted.id);
             }
             pulledCount++;
           }
@@ -1284,7 +1349,7 @@ export class MutationLog {
             incoming.fieldClocks?.['updatedAt'] ??
             hlcFromLegacyTimestamp(incoming.updatedAt || delta.createdAt, delta.deviceId, delta.lamportTs);
           this.hlc = receiveHlc(this.hlc, remoteHlc);
-          const existingIndex = bookmarks.findIndex((b) => b.id === incoming.id);
+          const existingIndex = bookmarkIndexById.get(incoming.id) ?? -1;
           if (existingIndex >= 0) {
             const local = bookmarks[existingIndex]!;
             // Replace locked placeholder directly when unvaulting (isVault: true -> false)
@@ -1306,8 +1371,11 @@ export class MutationLog {
               );
               bookmarks[existingIndex] = reconciled;
             }
+            changedBookmarkIdSet.add(incoming.id);
           } else {
-            bookmarks = [incoming, ...bookmarks];
+            bookmarks.push(incoming);
+            bookmarkIndexById.set(incoming.id, bookmarks.length - 1);
+            changedBookmarkIdSet.add(incoming.id);
           }
         }
       } else if (!evictUndecryptable) {
@@ -1324,6 +1392,7 @@ export class MutationLog {
       ...(updatedVaultConfig ? { updatedVaultConfig, vaultConfigUpdatedAt, vaultConfigHlc } : {}),
       deferredVaultDeltas,
       pulledCount,
+      changedBookmarkIds: Array.from(changedBookmarkIdSet),
     };
   }
 }
