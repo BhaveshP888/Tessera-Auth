@@ -141,6 +141,7 @@ function recordSyncOutcome(res: {
     if (useLibraryStore.getState().syncError !== null) {
       useLibraryStore.setState({ syncError: null });
     }
+    void engine.compactSnapshotIfNeeded().catch(() => {});
     return;
   }
   const message =

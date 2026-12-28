@@ -442,6 +442,9 @@ export class LocalStoreEngine {
   private pendingDeltas: SyncDelta[] = [];
   private deferredVaultDeltas: SyncDelta[] = [];
   private syncCursor = 0;
+  private lastCompactedSeq = 0;
+  private isCompacting = false;
+  private compactionCooldownUntil = 0;
   private hasCompletedInitialPull = false;
   private recentPushedIds: string[] = [];
   private recentPushedSet = new Set<string>();
@@ -649,6 +652,11 @@ export class LocalStoreEngine {
     this.syncCursor =
       typeof rawCursor === 'number' && Number.isFinite(rawCursor) && rawCursor >= 0
         ? Math.floor(rawCursor)
+        : 0;
+    const rawCompacted = this.safeJsonParse<number>('lastCompactedSeq', 0);
+    this.lastCompactedSeq =
+      typeof rawCompacted === 'number' && Number.isFinite(rawCompacted) && rawCompacted >= 0
+        ? Math.floor(rawCompacted)
         : 0;
     const rawInitialPull = this.safeJsonParse<boolean>('hasCompletedInitialPull', false);
     this.hasCompletedInitialPull =
@@ -1572,6 +1580,10 @@ export class LocalStoreEngine {
 
   public getSyncCursor(): number {
     return this.syncCursor;
+  }
+
+  public getLastCompactedSeq(): number {
+    return this.lastCompactedSeq;
   }
 
   public getHasCompletedInitialPull(): boolean {
@@ -3986,11 +3998,14 @@ export class LocalStoreEngine {
 
   private clearSyncTrackingState(): void {
     this.syncCursor = 0;
+    this.lastCompactedSeq = 0;
+    this.compactionCooldownUntil = 0;
     this.hasCompletedInitialPull = false;
     this.recentPushedIds = [];
     this.recentPushedSet.clear();
     this.deferredVaultDeltas = [];
     this.persist('syncCursor', 0);
+    this.persist('lastCompactedSeq', 0);
     this.persist('hasCompletedInitialPull', false);
     this.persist('recentPushedIds', []);
     this.persist('deferredVaultDeltas', []);
@@ -4546,6 +4561,134 @@ export class LocalStoreEngine {
   }
 
   /**
+   * Builds a gzip-compressed (when CompressionStream is available) E2EE snapshot
+   * envelope at the current syncCursor for R2 compaction.
+   */
+  public async exportEncryptedSnapshotCompressed(): Promise<{
+    ciphertext: string;
+    nonce: string;
+    sha256: string;
+    byteLength: number;
+    seq: number;
+    compressed: boolean;
+  }> {
+    const isVaultUnlocked = this.vaultSession.isUnlocked();
+    const safeBookmarks = this.bookmarks.map((b) =>
+      this.serializeBookmarkForStorage(b, isVaultUnlocked),
+    );
+    const payload = {
+      version: 1,
+      seq: this.syncCursor,
+      bookmarks: safeBookmarks,
+      collections: this.collections,
+      tags: this.tags,
+      tombstones: this.mutationLog.getTombstones(),
+      tombstoneClocks: this.mutationLog.getTombstoneClocks(),
+      purgedClocks: this.mutationLog.getPurgedClocks(),
+      vaultConfig: this.vaultConfig,
+    };
+
+    let sealed: { ciphertext: string; nonce: string };
+    let compressed = false;
+    if (typeof CompressionStream !== 'undefined' && typeof Response !== 'undefined') {
+      try {
+        const jsonBytes = new TextEncoder().encode(JSON.stringify(payload));
+        const cs = new CompressionStream('gzip');
+        const writer = cs.writable.getWriter();
+        void writer.write(jsonBytes);
+        void writer.close();
+        const gzBuf = await new Response(cs.readable).arrayBuffer();
+        const gzBytes = new Uint8Array(gzBuf);
+        if (gzBytes.byteLength > 0 && gzBytes.byteLength < jsonBytes.byteLength) {
+          sealed = sealRecord(this.masterKey, {
+            v: 2,
+            enc: 'gzip',
+            data: uint8ArrayToBase64(gzBytes),
+          });
+          compressed = true;
+        } else {
+          sealed = sealRecord(this.masterKey, payload);
+        }
+      } catch {
+        sealed = sealRecord(this.masterKey, payload);
+      }
+    } else {
+      sealed = sealRecord(this.masterKey, payload);
+    }
+
+    const envelopeBytes = new TextEncoder().encode(JSON.stringify(sealed));
+    return {
+      ciphertext: sealed.ciphertext,
+      nonce: sealed.nonce,
+      sha256: uint8ArrayToHex(sha256(envelopeBytes)),
+      byteLength: envelopeBytes.byteLength,
+      seq: this.syncCursor,
+      compressed,
+    };
+  }
+
+  /**
+   * Restores base state from either a legacy v1 snapshot or a v2 gzip-compressed
+   * encrypted snapshot, then re-applies any unpushed local pendingDeltas on top.
+   */
+  public async importEncryptedSnapshotAsync(
+    ciphertext: string,
+    nonce: string,
+    snapshotSeq: number,
+  ): Promise<{ success: boolean; error?: string }> {
+    const unsealed = unsealRecord<Record<string, unknown>>(this.masterKey, ciphertext, nonce);
+    if (!unsealed.data) {
+      return { success: false, error: unsealed.error || 'Failed to decrypt snapshot' };
+    }
+    if (unsealed.data['v'] === 2 && unsealed.data['enc'] === 'gzip') {
+      const b64 = unsealed.data['data'];
+      if (typeof b64 !== 'string') {
+        return { success: false, error: 'Invalid compressed snapshot payload' };
+      }
+      if (typeof DecompressionStream === 'undefined' || typeof Response === 'undefined') {
+        return { success: false, error: 'Browser does not support DecompressionStream gzip' };
+      }
+      try {
+        const gzBytes = base64ToUint8Array(b64);
+        const ds = new DecompressionStream('gzip');
+        const writer = ds.writable.getWriter();
+        void writer.write(new Uint8Array(gzBytes));
+        void writer.close();
+        const plainText = await new Response(ds.readable).text();
+        const parsed = JSON.parse(plainText) as {
+          version?: number;
+          bookmarks?: Bookmark[];
+          collections?: Collection[];
+          tags?: Tag[];
+          tombstones?: Record<string, string>;
+          tombstoneClocks?: Record<string, import('@tessera/schemas').HlcTimestamp>;
+          purgedClocks?: Record<string, import('@tessera/schemas').HlcTimestamp>;
+          vaultConfig?: VaultConfig;
+        };
+        return this.applySnapshotPayload(parsed, snapshotSeq);
+      } catch (err) {
+        return {
+          success: false,
+          error: `Failed to decompress snapshot: ${(err as Error).message || String(err)}`,
+        };
+      }
+    }
+    return this.applySnapshotPayload(
+      unsealed.data as {
+        version?: number;
+        bookmarks?: Bookmark[];
+        collections?: Collection[];
+        tags?: Tag[];
+        tombstones?: Record<string, string>;
+        tombstoneClocks?: Record<string, import('@tessera/schemas').HlcTimestamp>;
+        purgedClocks?: Record<string, import('@tessera/schemas').HlcTimestamp>;
+        vaultConfig?: VaultConfig;
+      },
+      snapshotSeq,
+    );
+  }
+
+  /**
    * Restores base state from an encrypted snapshot after changelog compaction
    * and re-applies any unpushed local pendingDeltas on top.
    */
@@ -4568,30 +4711,39 @@ export class LocalStoreEngine {
     if (!unsealed.data) {
       return { success: false, error: unsealed.error || 'Failed to decrypt snapshot' };
     }
+    return this.applySnapshotPayload(unsealed.data, snapshotSeq);
+  }
 
-    let nextBookmarks = Array.isArray(unsealed.data.bookmarks) ? unsealed.data.bookmarks : [];
-    let nextCollections = Array.isArray(unsealed.data.collections)
-      ? unsealed.data.collections
-      : [];
-    let nextTags = Array.isArray(unsealed.data.tags) ? unsealed.data.tags : [];
+  private applySnapshotPayload(
+    data: {
+      version?: number;
+      bookmarks?: Bookmark[];
+      collections?: Collection[];
+      tags?: Tag[];
+      tombstones?: Record<string, string>;
+      tombstoneClocks?: Record<string, import('@tessera/schemas').HlcTimestamp>;
+      purgedClocks?: Record<string, import('@tessera/schemas').HlcTimestamp>;
+      vaultConfig?: VaultConfig;
+    },
+    snapshotSeq: number,
+  ): { success: boolean; error?: string } {
+    let nextBookmarks = Array.isArray(data.bookmarks) ? data.bookmarks : [];
+    let nextCollections = Array.isArray(data.collections) ? data.collections : [];
+    let nextTags = Array.isArray(data.tags) ? data.tags : [];
     this.mutationLog.setTombstones(
-      unsealed.data.tombstones && typeof unsealed.data.tombstones === 'object'
-        ? unsealed.data.tombstones
-        : {},
+      data.tombstones && typeof data.tombstones === 'object' ? data.tombstones : {},
     );
     this.mutationLog.setTombstoneClocks(
-      unsealed.data.tombstoneClocks && typeof unsealed.data.tombstoneClocks === 'object'
-        ? unsealed.data.tombstoneClocks
+      data.tombstoneClocks && typeof data.tombstoneClocks === 'object'
+        ? data.tombstoneClocks
         : {},
     );
     this.mutationLog.setPurgedClocks(
-      unsealed.data.purgedClocks && typeof unsealed.data.purgedClocks === 'object'
-        ? unsealed.data.purgedClocks
-        : {},
+      data.purgedClocks && typeof data.purgedClocks === 'object' ? data.purgedClocks : {},
     );
 
-    if (unsealed.data.vaultConfig && typeof unsealed.data.vaultConfig === 'object') {
-      this.applyRemoteVaultConfig(unsealed.data.vaultConfig);
+    if (data.vaultConfig && typeof data.vaultConfig === 'object') {
+      this.applyRemoteVaultConfig(data.vaultConfig);
     }
 
     // Re-apply unpushed local pendingDeltas using a synthetic remote deviceId so
@@ -4637,8 +4789,96 @@ export class LocalStoreEngine {
     this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
     this.persistTombstones();
     this.persistSyncCursor(snapshotSeq);
+    this.lastCompactedSeq = Math.max(this.lastCompactedSeq, snapshotSeq);
+    this.persist('lastCompactedSeq', this.lastCompactedSeq);
     this.notify();
     return { success: true };
+  }
+
+  /**
+   * Uploads a compacted encrypted snapshot to R2 and checkpoints the server changelog
+   * in the background once enough deltas have accumulated. Safe no-op if R2 is not configured.
+   */
+  public async compactSnapshotIfNeeded(options?: {
+    minDeltaGap?: number;
+    force?: boolean;
+  }): Promise<{ compacted: boolean; seq?: number; byteLength?: number; skippedReason?: string; error?: string }> {
+    const minDeltaGap = Math.max(1, options?.minDeltaGap ?? 2000);
+    if (this.isCompacting) return { compacted: false, skippedReason: 'busy' };
+    if (!options?.force && Date.now() < this.compactionCooldownUntil) {
+      return { compacted: false, skippedReason: 'cooldown' };
+    }
+    if (!this.authToken) return { compacted: false, skippedReason: 'signed_out' };
+    if (!this.hasCompletedInitialPull) return { compacted: false, skippedReason: 'initial_pull_pending' };
+    if (this.pendingDeltas.length > 0) return { compacted: false, skippedReason: 'pending_deltas' };
+    if (this.syncCursor <= 0) return { compacted: false, skippedReason: 'empty_cursor' };
+    if (!options?.force && this.syncCursor - this.lastCompactedSeq < minDeltaGap) {
+      return { compacted: false, skippedReason: 'below_threshold' };
+    }
+
+    const epoch = this.accountEpoch;
+    this.isCompacting = true;
+    try {
+      const snap = await this.exportEncryptedSnapshotCompressed();
+      if (epoch !== this.accountEpoch) {
+        return { compacted: false, skippedReason: 'account_changed' };
+      }
+
+      const presign = await this.relayTransport.presignUpload({
+        kind: 'snapshot',
+        sha256: snap.sha256,
+        byteLength: snap.byteLength,
+        seq: snap.seq,
+      });
+      if (!presign.success || !presign.blobKey || !presign.uploadUrl) {
+        this.compactionCooldownUntil =
+          presign.statusCode === 503
+            ? Date.now() + 60 * 60_000
+            : Date.now() + 5 * 60_000;
+        return {
+          compacted: false,
+          skippedReason: presign.statusCode === 503 ? 'storage_unavailable' : 'presign_failed',
+          error: presign.error,
+        };
+      }
+
+      const uploadBody = JSON.stringify({ ciphertext: snap.ciphertext, nonce: snap.nonce });
+      const putRes = await globalThis.fetch(presign.uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(presign.requiredHeaders ?? {}),
+        },
+        body: uploadBody,
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!putRes.ok) {
+        this.compactionCooldownUntil = Date.now() + 5 * 60_000;
+        return { compacted: false, error: `Snapshot upload failed (${putRes.status})` };
+      }
+
+      if (epoch !== this.accountEpoch) {
+        return { compacted: false, skippedReason: 'account_changed' };
+      }
+
+      const checkpointRes = await this.relayTransport.checkpoint({
+        snapshotKey: presign.blobKey,
+        snapshotSeq: snap.seq,
+      });
+      if (!checkpointRes.success) {
+        this.compactionCooldownUntil = Date.now() + 5 * 60_000;
+        return { compacted: false, error: checkpointRes.error || 'Checkpoint failed' };
+      }
+
+      this.lastCompactedSeq = snap.seq;
+      this.persist('lastCompactedSeq', snap.seq);
+      return { compacted: true, seq: snap.seq, byteLength: snap.byteLength };
+    } catch (err) {
+      this.compactionCooldownUntil = Date.now() + 5 * 60_000;
+      return { compacted: false, error: (err as Error).message || 'Compaction failed' };
+    } finally {
+      this.isCompacting = false;
+    }
   }
 
   /**
@@ -4669,7 +4909,7 @@ export class LocalStoreEngine {
     if (typeof envelope.ciphertext !== 'string' || typeof envelope.nonce !== 'string') {
       return { success: false, error: 'Snapshot payload is missing ciphertext or nonce' };
     }
-    return this.importEncryptedSnapshot(envelope.ciphertext, envelope.nonce, snapshotSeq);
+    return this.importEncryptedSnapshotAsync(envelope.ciphertext, envelope.nonce, snapshotSeq);
   }
 
   // --- GitHub Gist Backup & Restore ---

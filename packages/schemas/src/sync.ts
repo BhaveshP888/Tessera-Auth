@@ -94,13 +94,27 @@ export const RegisteredDeviceSchema = z.object({
 export type RegisteredDevice = z.infer<typeof RegisteredDeviceSchema>;
 
 export const MAX_BLOB_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB per encrypted blob
+export const MAX_SNAPSHOT_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB per encrypted compacted snapshot
 
-export const PresignUploadRequestSchema = z.object({
-  kind: z.enum(['blob', 'snapshot']).default('blob'),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/i, 'sha256 must be a 64-char hex digest'),
-  byteLength: z.number().int().positive().max(MAX_BLOB_UPLOAD_BYTES),
-  seq: z.number().int().nonnegative().optional(),
-});
+export const PresignUploadRequestSchema = z
+  .object({
+    kind: z.enum(['blob', 'snapshot']).default('blob'),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/i, 'sha256 must be a 64-char hex digest'),
+    byteLength: z.number().int().positive().max(MAX_SNAPSHOT_UPLOAD_BYTES),
+    seq: z.number().int().nonnegative().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.kind !== 'snapshot' && data.byteLength > MAX_BLOB_UPLOAD_BYTES) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.too_big,
+        maximum: MAX_BLOB_UPLOAD_BYTES,
+        type: 'number',
+        inclusive: true,
+        path: ['byteLength'],
+        message: `Blob upload must be <= ${MAX_BLOB_UPLOAD_BYTES} bytes`,
+      });
+    }
+  });
 export type PresignUploadRequest = z.infer<typeof PresignUploadRequestSchema>;
 
 export const PresignDownloadRequestSchema = z.object({
