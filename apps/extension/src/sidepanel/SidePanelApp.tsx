@@ -123,6 +123,7 @@ export const SidePanelApp: React.FC = () => {
   const [showDuplicates, setShowDuplicates] = useState(false);
   const [showBackfill, setShowBackfill] = useState(false);
   const [showVaultSecurity, setShowVaultSecurity] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(60);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const serverUrl = useExtensionStore((s) => s.serverUrl);
@@ -408,9 +409,13 @@ export const SidePanelApp: React.FC = () => {
     selectedTag,
   ]);
 
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [activeSection, selectedCollectionId, selectedTag, searchQuery]);
+
   const duplicateGroups = useMemo(
-    () => findDuplicateGroups(bookmarks, { isVaultUnlocked }),
-    [bookmarks, isVaultUnlocked],
+    () => (showDuplicates ? findDuplicateGroups(bookmarks, { isVaultUnlocked }) : []),
+    [bookmarks, isVaultUnlocked, showDuplicates],
   );
 
   const backfillCandidates = useMemo(
@@ -1175,7 +1180,7 @@ export const SidePanelApp: React.FC = () => {
           </div>
         ) : (
           <div className="tessera-sidepanel-list">
-            {visibleMatches.map(({ bookmark, snippet, matchedIn }) => (
+            {visibleMatches.slice(0, visibleLimit).map(({ bookmark, snippet, matchedIn }) => (
               <BookmarkCard
                 key={bookmark.id}
                 bookmark={bookmark}
@@ -1201,6 +1206,16 @@ export const SidePanelApp: React.FC = () => {
                 searchMatchedIn={matchedIn}
               />
             ))}
+            {visibleMatches.length > visibleLimit && (
+              <button
+                type="button"
+                className="tessera-ext-btn tessera-ext-btn-secondary"
+                style={{ width: '100%', justifyContent: 'center', marginTop: '4px' }}
+                onClick={() => setVisibleLimit((prev) => prev + 60)}
+              >
+                Load more ({visibleMatches.length - visibleLimit} remaining)
+              </button>
+            )}
           </div>
         )}
       </section>
