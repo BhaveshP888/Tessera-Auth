@@ -106,9 +106,9 @@ export const PresignUploadRequestSchema = z
   .superRefine((data, ctx) => {
     if (data.kind !== 'snapshot' && data.byteLength > MAX_BLOB_UPLOAD_BYTES) {
       ctx.addIssue({
-        code: z.ZodIssueCode.too_big,
+        code: 'too_big',
         maximum: MAX_BLOB_UPLOAD_BYTES,
-        type: 'number',
+        origin: 'number',
         inclusive: true,
         path: ['byteLength'],
         message: `Blob upload must be <= ${MAX_BLOB_UPLOAD_BYTES} bytes`,

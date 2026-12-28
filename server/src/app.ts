@@ -174,13 +174,26 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
         root: staticRoot,
         prefix: '/',
         wildcard: true,
-        setHeaders: (res: { setHeader: (name: string, value: string) => void }, filePath: string) => {
+        setHeaders: (
+          res: {
+            setHeader?: (name: string, value: string) => void;
+            header?: (name: string, value: string) => void;
+          },
+          filePath: string,
+        ) => {
+          const setHdr = (name: string, value: string) => {
+            if (typeof res.header === 'function') {
+              res.header(name, value);
+            } else if (typeof res.setHeader === 'function') {
+              res.setHeader(name, value);
+            }
+          };
           if (filePath.endsWith('index.html') || filePath.endsWith('.html')) {
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-            res.setHeader('Pragma', 'no-cache');
-            res.setHeader('Expires', '0');
+            setHdr('Cache-Control', 'no-cache, no-store, must-revalidate');
+            setHdr('Pragma', 'no-cache');
+            setHdr('Expires', '0');
           } else if (filePath.includes('/assets/') || filePath.includes('\\assets\\')) {
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            setHdr('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       });
