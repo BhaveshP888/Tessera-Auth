@@ -110,18 +110,18 @@ describe('Phase 1 Client Sync Resilience', () => {
 
     const res1 = await engine.sync();
     expect(res1.success).toBe(false);
-    expect(res1.pushedCount).toBe(50);
-    expect(pushedBatchSizes).toEqual([50, 50]);
-    // 120 - 50 (chunk 1) + 1 (in-flight item created during chunk 1) = 71 remaining!
-    expect(engine.getPendingDeltasCount()).toBe(71);
+    expect(res1.pushedCount).toBe(100);
+    expect(pushedBatchSizes).toEqual([100, 20]);
+    // 120 - 100 (chunk 1) + 1 (in-flight item created during chunk 1) = 21 remaining!
+    expect(engine.getPendingDeltasCount()).toBe(21);
 
-    // Retry when server recovers: remaining 71 should push as 50 + 21
+    // Retry when server recovers: remaining 21 should push in a single chunk
     failChunkIndex = -1;
     pushedBatchSizes.length = 0;
     const res2 = await engine.sync();
     expect(res2.success).toBe(true);
-    expect(res2.pushedCount).toBe(71);
-    expect(pushedBatchSizes).toEqual([50, 21]);
+    expect(res2.pushedCount).toBe(21);
+    expect(pushedBatchSizes).toEqual([21]);
     expect(engine.getPendingDeltasCount()).toBe(0);
     engine.destroy();
   });

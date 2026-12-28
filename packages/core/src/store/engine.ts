@@ -389,8 +389,8 @@ export class BrowserLocalStorageAdapter implements IStorageAdapter {
   }
 }
 
-const SYNC_PUSH_MAX_COUNT = 50;
-const SYNC_PUSH_MAX_BYTES = 256 * 1024;
+const SYNC_PUSH_MAX_COUNT = 100;
+const SYNC_PUSH_MAX_BYTES = 1024 * 1024;
 const SYNC_PULL_MAX_PAGES = 500;
 const RECENT_PUSHED_IDS_LIMIT = 500;
 const SYNC_LOCK_NAME = 'tessera-sync-lock';
@@ -4301,6 +4301,8 @@ export class LocalStoreEngine {
           ) {
             this.persistSyncCursor(pushRes.endSeq);
           }
+          // Notify subscribers so the pending count badge ticks down live during large pushes.
+          this.notify();
         }
       }
 
