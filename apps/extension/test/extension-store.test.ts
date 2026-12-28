@@ -708,30 +708,28 @@ describe('useExtensionStore', () => {
 
     // External session clear + storage mutation is picked up by reloadFromExternalStorage
     await sessionArea.remove(VAULT_SESSION_STORAGE_KEY);
-    const currentRaw = JSON.parse(String(localArea.snapshot()['tessera_v1_bookmarks'])) as Bookmark[];
+    const currentIndex = JSON.parse(String(localArea.snapshot()['tessera_v1_bm_index'] ?? '[]')) as string[];
     await localArea.set({
-      tessera_v1_bookmarks: JSON.stringify([
-        ...currentRaw,
-        {
-          id: 'ext-bg-1',
-          url: 'https://bg.example',
-          title: 'Saved by SW',
-          description: '',
-          notes: '',
-          faviconUrl: '',
-          previewImageUrl: '',
-          tags: [],
-          collectionId: null,
-          isVault: false,
-          isArchived: false,
-          isFavorite: false,
-          isPinned: false,
-          createdAt: '2026-06-01T00:00:00.000Z',
-          updatedAt: '2026-06-01T00:00:00.000Z',
-          deletedAt: null,
-          versionClock: {},
-        },
-      ]),
+      tessera_v1_bm_index: JSON.stringify([...currentIndex, 'ext-bg-1']),
+      'tessera_v1_bm_ext-bg-1': JSON.stringify({
+        id: 'ext-bg-1',
+        url: 'https://bg.example',
+        title: 'Saved by SW',
+        description: '',
+        notes: '',
+        faviconUrl: '',
+        previewImageUrl: '',
+        tags: [],
+        collectionId: null,
+        isVault: false,
+        isArchived: false,
+        isFavorite: false,
+        isPinned: false,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+        deletedAt: null,
+        versionClock: {},
+      }),
     });
 
     await useExtensionStore.getState().reloadFromExternalStorage();

@@ -377,6 +377,7 @@ function buildEngine(storageAdapter: ExtensionStorageAdapter, serverUrl: string)
     storage: storageAdapter,
     prefix: STORAGE_PREFIX,
     syncServerUrl: serverUrl,
+    perRecordBookmarks: true,
     fetchFn: activeFetchFn,
     onSnapshotReset: async ({ snapshotKey, snapshotSeq }) => {
       if (!snapshotKey || snapshotSeq === undefined) {
