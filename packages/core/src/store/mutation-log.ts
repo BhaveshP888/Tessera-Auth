@@ -195,8 +195,16 @@ export class MutationLog {
     key: Uint8Array;
     deviceId: string;
     isDeleted?: boolean;
+    isPurged?: boolean;
   }): { delta: SyncDelta; updatedBookmark: Bookmark } {
-    const { bookmark, previousBookmark, key, deviceId, isDeleted = false } = params;
+    const {
+      bookmark,
+      previousBookmark,
+      key,
+      deviceId,
+      isDeleted = false,
+      isPurged = false,
+    } = params;
     const hlc = this.nextHlc(deviceId);
     const now = new Date(hlc.physical).toISOString();
     const clock = incrementVectorClock(bookmark.versionClock || {}, deviceId);
@@ -205,7 +213,7 @@ export class MutationLog {
       ...(bookmark.fieldClocks ?? {}),
     };
 
-    const effectiveDeletedAt = isDeleted
+    const effectiveDeletedAt = isDeleted || isPurged
       ? now
       : previousBookmark && previousBookmark.deletedAt && !bookmark.deletedAt
         ? null
@@ -219,7 +227,7 @@ export class MutationLog {
           nextFieldClocks[field] = hlc;
         }
       }
-      if (isDeleted) {
+      if (isDeleted || isPurged) {
         nextFieldClocks['deletedAt'] = hlc;
       }
     } else {
@@ -263,15 +271,16 @@ export class MutationLog {
       tagClocks: nextTagClocks,
     };
 
-    if (isDeleted) {
+    if (isDeleted || isPurged) {
       this.recordTombstone(bookmark.id, now, hlc);
     }
 
-    const entityType = isDeleted ? 'tombstone' : 'bookmark';
+    const entityType = isDeleted || isPurged ? 'tombstone' : 'bookmark';
     const recordKey = deriveRecordKey(key, bookmark.id);
     const wireBookmark = stripOffloadedFieldsForSync(updatedBookmark);
-    const sealed = sealRecord(recordKey, wireBookmark, buildDeltaAad(entityType, bookmark.id));
-    const blobKeys = collectBookmarkBlobKeys(updatedBookmark);
+    const wirePayload = isPurged ? { ...wireBookmark, purged: true } : wireBookmark;
+    const sealed = sealRecord(recordKey, wirePayload, buildDeltaAad(entityType, bookmark.id));
+    const blobKeys = isPurged ? [] : collectBookmarkBlobKeys(updatedBookmark);
 
     const delta: SyncDelta = {
       id: crypto.randomUUID(),
@@ -936,6 +945,9 @@ export class MutationLog {
 
       if (unsealed.data) {
         const incoming = unsealed.data;
+        const isPurged =
+          delta.entityType === 'tombstone' &&
+          Boolean((incoming as { purged?: boolean }).purged);
         const isDeleted = delta.entityType === 'tombstone' || Boolean(incoming.deletedAt);
 
         if (isDeleted) {
@@ -956,6 +968,21 @@ export class MutationLog {
 
           const hasBookmarkPayload = Boolean(incoming.id && incoming.url);
           const existingIndex = bookmarks.findIndex((b) => b.id === delta.entityId);
+
+          if (isPurged) {
+            const localDelClock =
+              existingIndex >= 0 ? bookmarks[existingIndex]!.fieldClocks?.['deletedAt'] : undefined;
+            const shouldApplyPurge =
+              !localDelClock || compareHlc(delHlc, localDelClock) >= 0;
+            if (shouldApplyPurge && !isStaleDelete) {
+              this.recordTombstone(delta.entityId, delTime, delHlc);
+              if (existingIndex >= 0) {
+                bookmarks = bookmarks.filter((b) => b.id !== delta.entityId);
+              }
+              pulledCount++;
+            }
+            continue;
+          }
 
           if (existingIndex >= 0) {
             const local = bookmarks[existingIndex]!;

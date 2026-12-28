@@ -104,7 +104,7 @@ describe('Batch 5 fixes — C6, H13, H16, H17, M7', () => {
     expect(closedCalled).toBe(true);
   });
 
-  it('H16: purgeBookmark and emptyTrash guard locked vault items and emit tombstone sync deltas', () => {
+  it('H16: purgeBookmark and emptyTrash guard locked vault items and emit tombstone sync deltas', async () => {
     const storage = new MemoryStorage();
     const engine = new LocalStoreEngine({ storage });
     engine.setupVault('1234567');
@@ -124,6 +124,49 @@ describe('Batch 5 fixes — C6, H13, H16, H17, M7', () => {
     expect(afterPending.length).toBeGreaterThan(beforePending);
     expect(afterPending[afterPending.length - 1]?.entityType).toBe('tombstone');
     expect(afterPending[afterPending.length - 1]?.entityId).toBe(normal.id);
+
+    // Multi-device purge/emptyTrash convergence: peer removes purged items from Trash completely.
+    const serverDeltas: SyncDelta[] = [];
+    let serverSeq = 0;
+    const makeHub = () => ({
+      name: 'Hub',
+      async push({ deltas }: { deltas: SyncDelta[] }) {
+        serverDeltas.push(...deltas);
+        const startSeq = serverSeq + 1;
+        serverSeq += deltas.length;
+        return { success: true, pushedCount: deltas.length, startSeq, endSeq: serverSeq };
+      },
+      async pull({ sinceCursor }: { sinceCursor: number }) {
+        return {
+          success: true,
+          deltas: serverDeltas.slice(sinceCursor),
+          nextCursor: serverSeq,
+          hasMore: false,
+        };
+      },
+    });
+
+    const devA = new LocalStoreEngine({ storage: new MemoryStorage(), deviceId: 'dev-a', syncTransport: makeHub() });
+    const devB = new LocalStoreEngine({ storage: new MemoryStorage(), deviceId: 'dev-b', syncTransport: makeHub() });
+    devB.setMasterKey(devA.getMasterKeyBase64());
+
+    const b1 = devA.addBookmark({ url: 'https://trash-1.example', title: 'Trash 1' });
+    const b2 = devA.addBookmark({ url: 'https://trash-2.example', title: 'Trash 2' });
+    devA.deleteBookmark(b1.id);
+    devA.deleteBookmark(b2.id);
+    await devA.sync();
+    await devB.sync();
+    // Both devices see both items in Trash.
+    expect(devB.getTrashedBookmarks()).toHaveLength(2);
+
+    // Dev A empties Trash -> Dev B must also have 0 items in Trash (not keep them soft-deleted).
+    expect(devA.emptyTrash()).toBe(2);
+    await devA.sync();
+    await devB.sync();
+    expect(devA.getBookmarks()).toHaveLength(0);
+    expect(devA.getTrashedBookmarks()).toHaveLength(0);
+    expect(devB.getBookmarks()).toHaveLength(0);
+    expect(devB.getTrashedBookmarks()).toHaveLength(0);
   });
 
   it('H17: replays deferred non-vault bookmark_patch after base bookmark arrives on a later page', async () => {

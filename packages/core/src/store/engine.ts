@@ -3519,21 +3519,17 @@ export class LocalStoreEngine {
     const b = this.bookmarks[existingIndex]!;
     if (this.getMutableBookmarkGuard(b)) return false;
 
-    if (!b.deletedAt) {
-      // Permanent delete of an active bookmark first tombstones it.
-      if (!this.deleteBookmark(id)) return false;
-    } else {
-      const key = b.isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
-      const { delta } = this.mutationLog.recordBookmarkMutation({
-        bookmark: b,
-        previousBookmark: b,
-        key,
-        deviceId: this.deviceId,
-        isDeleted: true,
-      });
-      this.pendingDeltas = [...this.pendingDeltas, delta];
-      this.persist('pendingDeltas', this.pendingDeltas);
-    }
+    const key = b.isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
+    const { delta } = this.mutationLog.recordBookmarkMutation({
+      bookmark: b,
+      previousBookmark: b,
+      key,
+      deviceId: this.deviceId,
+      isDeleted: true,
+      isPurged: true,
+    });
+    this.pendingDeltas = [...this.pendingDeltas, delta];
+    this.persist('pendingDeltas', this.pendingDeltas);
 
     this.bookmarks = this.bookmarks.filter((item) => item.id !== id);
     this.sealedVaultEnvelopes.delete(id);
@@ -3562,6 +3558,7 @@ export class LocalStoreEngine {
         key,
         deviceId: this.deviceId,
         isDeleted: true,
+        isPurged: true,
       });
       newDeltas.push(delta);
       purgedIds.add(b.id);
