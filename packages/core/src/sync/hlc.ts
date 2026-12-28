@@ -51,15 +51,19 @@ export const receiveHlc = (
     maxAllowedPhysical,
     Math.max(0, Number.isFinite(remote.physical) ? Math.floor(remote.physical) : 0),
   );
+  const safeRemoteLogical =
+    Number.isFinite(remote.logical) && remote.logical >= 0 ? Math.floor(remote.logical) : 0;
+  const safeLocalLogical =
+    Number.isFinite(local.logical) && local.logical >= 0 ? Math.floor(local.logical) : 0;
   const nextPhysical = Math.max(local.physical, clampedRemote, safeNow);
 
   let nextLogical = 0;
   if (nextPhysical === local.physical && nextPhysical === clampedRemote) {
-    nextLogical = Math.max(local.logical, remote.logical) + 1;
+    nextLogical = Math.max(safeLocalLogical, safeRemoteLogical) + 1;
   } else if (nextPhysical === local.physical) {
-    nextLogical = local.logical + 1;
+    nextLogical = safeLocalLogical + 1;
   } else if (nextPhysical === clampedRemote) {
-    nextLogical = remote.logical + 1;
+    nextLogical = safeRemoteLogical + 1;
   }
 
   return {

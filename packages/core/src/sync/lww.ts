@@ -96,14 +96,16 @@ function mergeTagElementSets(
     }
   }
 
+  const incomingNormalizedTagClocks = new Set<string>();
   if (incoming.tagClocks) {
     for (const [tag, entry] of Object.entries(incoming.tagClocks)) {
+      incomingNormalizedTagClocks.add(tag.trim().toLowerCase());
       applyEntry(tag, entry);
     }
   }
   for (const tag of incoming.tags) {
     const normalizedKey = tag.trim().toLowerCase();
-    if (!incoming.tagClocks?.[normalizedKey] && !incoming.tagClocks?.[tag]) {
+    if (!incomingNormalizedTagClocks.has(normalizedKey)) {
       applyEntry(tag, { active: true, clock: incomingFallback });
     }
   }

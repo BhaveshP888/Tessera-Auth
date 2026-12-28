@@ -514,6 +514,9 @@ export class LocalStoreEngine {
     const initialTombstoneClocks = this.safeJsonParse<
       Record<string, { physical: number; logical: number; deviceId: string }>
     >('deletedTombstoneClocks', {});
+    const initialPurgedClocks = this.safeJsonParse<
+      Record<string, { physical: number; logical: number; deviceId: string }>
+    >('deletedPurgedClocks', {});
     const initialHlc = this.safeJsonParse<{ physical: number; logical: number; deviceId: string } | undefined>(
       'lastHlc',
       undefined,
@@ -523,6 +526,7 @@ export class LocalStoreEngine {
       initialHlc,
       this.deviceId,
       initialTombstoneClocks,
+      initialPurgedClocks,
     );
     this.loadPersistedState();
 
@@ -889,13 +893,19 @@ export class LocalStoreEngine {
     for (let pass = 0; pass < MAX_REPLAY_PASSES; pass++) {
       if (this.deferredVaultDeltas.length === 0) break;
       const prevLen = this.deferredVaultDeltas.length;
+      // Replay full entity deltas before bookmark_patch deltas so patches see their base record.
+      const orderedDeltas = [
+        ...this.deferredVaultDeltas.filter((d) => d.entityType !== 'bookmark_patch'),
+        ...this.deferredVaultDeltas.filter((d) => d.entityType === 'bookmark_patch'),
+      ];
       const result = this.mutationLog.reconcileRemoteDeltas({
-        deltas: this.deferredVaultDeltas,
+        deltas: orderedDeltas,
         localBookmarks: this.bookmarks,
         localCollections: this.collections,
         localTags: this.tags,
         localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
         localVaultConfigHlc: this.vaultConfig.hlc,
+        evictUndecryptable: Boolean(vaultKey),
         masterKey: this.masterKey,
         vaultMasterKey: vaultKey,
         deviceId: this.deviceId,
@@ -904,6 +914,9 @@ export class LocalStoreEngine {
       this.bookmarks = result.updatedBookmarks;
       this.collections = result.updatedCollections;
       this.tags = result.updatedTags;
+      if (result.updatedVaultConfig) {
+        this.applyRemoteVaultConfig(result.updatedVaultConfig);
+      }
       this.deferredVaultDeltas = result.deferredVaultDeltas;
       if (result.pulledCount > 0) changed = true;
       if (this.deferredVaultDeltas.length >= prevLen) break;
@@ -1550,6 +1563,7 @@ export class LocalStoreEngine {
   private persistTombstones(): void {
     this.persist('deletedTombstones', this.mutationLog.getTombstones());
     this.persist('deletedTombstoneClocks', this.mutationLog.getTombstoneClocks());
+    this.persist('deletedPurgedClocks', this.mutationLog.getPurgedClocks());
   }
 
   public getSyncCursor(): number {
@@ -2509,6 +2523,7 @@ export class LocalStoreEngine {
     this.deferredVaultDeltas = [];
     this.mutationLog.setTombstones({});
     this.mutationLog.setTombstoneClocks({});
+    this.mutationLog.setPurgedClocks({});
 
     this.vaultConfig = { ...DEFAULT_VAULT_CONFIG };
     this.gistConfig = {
@@ -2990,6 +3005,18 @@ export class LocalStoreEngine {
     ];
 
     this.pendingDeltas.push(delta);
+    // When moving an item from plaintext into the Private Vault (false -> true),
+    // emit a masterKey-sealed redirect tombstone so locked peers drop the plaintext copy.
+    if (!existing.isVault && updated.isVault) {
+      const redirectDelta = this.mutationLog.recordVaultRedirectMutation({
+        entityId: updatedBookmark.id,
+        masterKey: this.masterKey,
+        deviceId: this.deviceId,
+        hlc: updatedBookmark.fieldClocks?.['isVault'] ?? this.mutationLog.getHlc(),
+        vectorClock: updatedBookmark.versionClock,
+      });
+      this.pendingDeltas.push(redirectDelta);
+    }
     this.persistBookmarks([updatedBookmark.id]);
     this.persist('pendingDeltas', this.pendingDeltas);
     if (updated.isVault && this.vaultSession.isUnlocked()) {
@@ -3230,6 +3257,9 @@ export class LocalStoreEngine {
         latest.isVault,
       );
       if (ref) updateInput.readerBlob = ref;
+      else updateInput.readerBlob = undefined;
+    } else if (latest.readerBlob) {
+      updateInput.readerBlob = undefined;
     }
 
     const updated = this.updateBookmark(bookmarkId, updateInput);
@@ -3312,6 +3342,9 @@ export class LocalStoreEngine {
         latest.isVault,
       );
       if (ref) updateInput.archiveBlob = ref;
+      else updateInput.archiveBlob = undefined;
+    } else if (latest.archiveBlob) {
+      updateInput.archiveBlob = undefined;
     }
     if (!latest.readerContent && result.readerContent) {
       updateInput.readerContent = result.readerContent;
@@ -3857,10 +3890,24 @@ export class LocalStoreEngine {
     }
 
     const affectedBookmarkIds: string[] = [];
+    const patchDeltas: SyncDelta[] = [];
     this.bookmarks = this.bookmarks.map((b) => {
       if (b.collectionId === id) {
         affectedBookmarkIds.push(b.id);
-        return { ...b, collectionId: null };
+        const cleared: Bookmark = { ...b, collectionId: null };
+        if (!b.isVault || this.vaultSession.isUnlocked()) {
+          const key = b.isVault ? this.vaultSession.getVaultMasterKey()! : this.masterKey;
+          const { delta: patchDelta, updatedBookmark } = this.mutationLog.recordBookmarkPatchMutation({
+            previousBookmark: b,
+            bookmark: cleared,
+            key,
+            deviceId: this.deviceId,
+          });
+          patchDeltas.push(patchDelta);
+          this.sealedVaultEnvelopes.delete(b.id);
+          return updatedBookmark;
+        }
+        return cleared;
       }
       return b;
     });
@@ -3872,7 +3919,7 @@ export class LocalStoreEngine {
       isDeleted: true,
     });
 
-    this.pendingDeltas.push(delta);
+    this.pendingDeltas = [...this.pendingDeltas, ...patchDeltas, delta];
     this.persist('collections', this.collections);
     if (affectedBookmarkIds.length > 0) {
       this.persistBookmarks(affectedBookmarkIds);
@@ -4388,6 +4435,7 @@ export class LocalStoreEngine {
       tags: this.tags,
       tombstones: this.mutationLog.getTombstones(),
       tombstoneClocks: this.mutationLog.getTombstoneClocks(),
+      purgedClocks: this.mutationLog.getPurgedClocks(),
       vaultConfig: this.vaultConfig,
     };
     const sealed = sealRecord(this.masterKey, payload);
@@ -4417,6 +4465,7 @@ export class LocalStoreEngine {
       tags?: Tag[];
       tombstones?: Record<string, string>;
       tombstoneClocks?: Record<string, import('@tessera/schemas').HlcTimestamp>;
+      purgedClocks?: Record<string, import('@tessera/schemas').HlcTimestamp>;
       vaultConfig?: VaultConfig;
     }>(this.masterKey, ciphertext, nonce);
 
@@ -4437,6 +4486,11 @@ export class LocalStoreEngine {
     this.mutationLog.setTombstoneClocks(
       unsealed.data.tombstoneClocks && typeof unsealed.data.tombstoneClocks === 'object'
         ? unsealed.data.tombstoneClocks
+        : {},
+    );
+    this.mutationLog.setPurgedClocks(
+      unsealed.data.purgedClocks && typeof unsealed.data.purgedClocks === 'object'
+        ? unsealed.data.purgedClocks
         : {},
     );
 

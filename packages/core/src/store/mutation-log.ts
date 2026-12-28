@@ -47,6 +47,7 @@ export interface BookmarkPatchPayload {
   kind: 'patch';
   id: string;
   fields: Partial<Bookmark>;
+  clearedFields?: string[];
   fieldClocks: Record<string, HlcTimestamp>;
   tagClocks?: Record<string, TagClockEntry>;
   tagDisplayNames?: Record<string, string>;
@@ -64,6 +65,7 @@ export interface ReconcileParams {
   localVaultConfigUpdatedAt?: string;
   localVaultConfigHlc?: HlcTimestamp;
   allowSelfVaultRestore?: boolean;
+  evictUndecryptable?: boolean;
   masterKey: Uint8Array;
   vaultMasterKey: Uint8Array | null;
   deviceId: string;
@@ -88,6 +90,7 @@ export interface ReconcileResult {
 export class MutationLog {
   private tombstones: Record<string, string> = {};
   private tombstoneClocks = new Map<string, HlcTimestamp>();
+  private purgedClocks = new Map<string, HlcTimestamp>();
   private hlc: HlcTimestamp;
 
   constructor(
@@ -95,6 +98,7 @@ export class MutationLog {
     initialHlc?: HlcTimestamp,
     deviceId = 'local',
     initialTombstoneClocks: Record<string, HlcTimestamp> = {},
+    initialPurgedClocks: Record<string, HlcTimestamp> = {},
   ) {
     this.tombstones = { ...initialTombstones };
     for (const [id, clock] of Object.entries(initialTombstoneClocks)) {
@@ -105,6 +109,16 @@ export class MutationLog {
         typeof clock.deviceId === 'string'
       ) {
         this.tombstoneClocks.set(id, { ...clock });
+      }
+    }
+    for (const [id, clock] of Object.entries(initialPurgedClocks)) {
+      if (
+        clock &&
+        typeof clock.physical === 'number' &&
+        typeof clock.logical === 'number' &&
+        typeof clock.deviceId === 'string'
+      ) {
+        this.purgedClocks.set(id, { ...clock });
       }
     }
     this.hlc = initialHlc ? { ...initialHlc } : createHlc(deviceId);
@@ -156,13 +170,15 @@ export class MutationLog {
     timestamp: string = new Date().toISOString(),
     hlc?: HlcTimestamp,
   ): void {
-    this.tombstones[entityId] = timestamp;
     if (hlc) {
       const existing = this.tombstoneClocks.get(entityId);
       if (!existing || compareHlc(hlc, existing) > 0) {
         this.tombstoneClocks.set(entityId, hlc);
+        this.tombstones[entityId] = timestamp;
       }
+      return;
     }
+    this.tombstones[entityId] = timestamp;
   }
 
   public clearTombstone(entityId: string): void {
@@ -170,11 +186,38 @@ export class MutationLog {
     this.tombstoneClocks.delete(entityId);
   }
 
+  public getPurgedClocks(): Record<string, HlcTimestamp> {
+    const record: Record<string, HlcTimestamp> = {};
+    for (const [id, clock] of this.purgedClocks.entries()) {
+      record[id] = { ...clock };
+    }
+    return record;
+  }
+
+  public setPurgedClocks(clocks: Record<string, HlcTimestamp>): void {
+    this.purgedClocks.clear();
+    for (const [id, clock] of Object.entries(clocks)) {
+      if (clock) this.purgedClocks.set(id, { ...clock });
+    }
+  }
+
+  public recordPurge(entityId: string, hlc: HlcTimestamp): void {
+    const existing = this.purgedClocks.get(entityId);
+    if (!existing || compareHlc(hlc, existing) > 0) {
+      this.purgedClocks.set(entityId, { ...hlc });
+    }
+  }
+
+  public isPurged(entityId: string): boolean {
+    return this.purgedClocks.has(entityId);
+  }
+
   public isDeleted(
     entityId: string,
     itemTimestamp?: string,
     itemHlc?: HlcTimestamp,
   ): boolean {
+    if (this.purgedClocks.has(entityId)) return true;
     const tombstoneTime = this.tombstones[entityId];
     if (!tombstoneTime) return false;
     const tombstoneClock = this.tombstoneClocks.get(entityId);
@@ -274,6 +317,9 @@ export class MutationLog {
     if (isDeleted || isPurged) {
       this.recordTombstone(bookmark.id, now, hlc);
     }
+    if (isPurged) {
+      this.recordPurge(bookmark.id, hlc);
+    }
 
     const entityType = isDeleted || isPurged ? 'tombstone' : 'bookmark';
     const recordKey = deriveRecordKey(key, bookmark.id);
@@ -315,6 +361,7 @@ export class MutationLog {
     const clock = incrementVectorClock(bookmark.versionClock || {}, deviceId);
 
     const changedFields: Partial<Bookmark> = {};
+    const clearedFields: string[] = [];
     const changedFieldClocks: Record<string, HlcTimestamp> = {};
     const nextFieldClocks: Record<string, HlcTimestamp> = {
       ...(bookmark.fieldClocks ?? {}),
@@ -324,7 +371,11 @@ export class MutationLog {
       const prevVal = previousBookmark[field];
       const nextVal = bookmark[field];
       if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
-        (changedFields as Record<string, unknown>)[field] = nextVal;
+        if (nextVal === undefined) {
+          clearedFields.push(field);
+        } else {
+          (changedFields as Record<string, unknown>)[field] = nextVal;
+        }
         changedFieldClocks[field] = hlc;
         nextFieldClocks[field] = hlc;
       }
@@ -382,6 +433,7 @@ export class MutationLog {
       kind: 'patch',
       id: bookmark.id,
       fields: patchFields,
+      ...(clearedFields.length > 0 ? { clearedFields } : {}),
       fieldClocks: changedFieldClocks,
       ...(Object.keys(changedTagClocks).length > 0 ? { tagClocks: changedTagClocks, tagDisplayNames } : {}),
       updatedAt: now,
@@ -413,6 +465,41 @@ export class MutationLog {
     };
 
     return { delta, updatedBookmark };
+  }
+
+  /**
+   * Produces a masterKey-sealed removal marker when a bookmark moves into the
+   * Private Vault (isVault: false -> true) so locked peers immediately drop
+   * the plaintext copy without blocking the vault-key-sealed bookmark itself.
+   */
+  public recordVaultRedirectMutation(params: {
+    entityId: string;
+    masterKey: Uint8Array;
+    deviceId: string;
+    hlc: HlcTimestamp;
+    vectorClock?: Record<string, number>;
+  }): SyncDelta {
+    const { entityId, masterKey, deviceId, hlc, vectorClock } = params;
+    const now = new Date(hlc.physical).toISOString();
+    const payload = {
+      id: entityId,
+      deletedAt: now,
+      vaulted: true,
+      fieldClocks: { deletedAt: hlc },
+    };
+    const recordKey = deriveRecordKey(masterKey, entityId);
+    const sealed = sealRecord(recordKey, payload, buildDeltaAad('tombstone', entityId));
+    return {
+      id: crypto.randomUUID(),
+      entityType: 'tombstone',
+      entityId,
+      deviceId,
+      lamportTs: (vectorClock && vectorClock[deviceId]) || hlc.logical || 1,
+      vectorClock: vectorClock ?? { [deviceId]: hlc.logical || 1 },
+      ciphertext: sealed.ciphertext,
+      nonce: sealed.nonce,
+      createdAt: now,
+    };
   }
 
   /**
@@ -546,6 +633,7 @@ export class MutationLog {
       localTags,
       localVaultConfigUpdatedAt,
       localVaultConfigHlc,
+      evictUndecryptable = false,
       masterKey,
       vaultMasterKey,
       deviceId,
@@ -560,11 +648,16 @@ export class MutationLog {
     const deferredVaultDeltas: SyncDelta[] = [];
     let pulledCount = 0;
 
-    const findOrAddCollection = (nameOrId: string): Collection => {
+    const findOrAddCollection = (nameOrId: string): Collection | null => {
       const match = collections.find(
         (c) => c.id === nameOrId || c.name.toLowerCase() === nameOrId.toLowerCase(),
       );
       if (match) return match;
+      // Never mint phantom folders literally named after collection IDs (e.g. "c-12345678")
+      // or tombstoned collection IDs when a bookmark references an unarrived/deleted collection.
+      if (/^c-[0-9a-f]{8}$/i.test(nameOrId) || Boolean(this.tombstones[nameOrId])) {
+        return null;
+      }
 
       const newCol: Collection = {
         id: `c-${crypto.randomUUID().slice(0, 8)}`,
@@ -590,6 +683,20 @@ export class MutationLog {
           updatedAt: new Date().toISOString(),
         });
       }
+    };
+
+    const wouldCreateCollectionCycle = (colId: string, candidateParentId: string | null): boolean => {
+      if (!candidateParentId) return false;
+      if (candidateParentId === colId) return true;
+      const visited = new Set<string>([colId]);
+      let current: string | null = candidateParentId;
+      while (current) {
+        if (visited.has(current)) return true;
+        visited.add(current);
+        const parent = collections.find((c) => c.id === current);
+        current = parent?.parentId ?? null;
+      }
+      return false;
     };
 
     const allowSelfVaultRestore =
@@ -626,7 +733,7 @@ export class MutationLog {
                 ? hlcFromLegacyTimestamp(vaultConfigUpdatedAt, deviceId, 0)
                 : undefined);
 
-            if (!currentHlc || compareHlc(incomingHlc, currentHlc) >= 0) {
+            if (!currentHlc || compareHlc(incomingHlc, currentHlc) > 0) {
               updatedVaultConfig = {
                 ...incomingConfig,
                 failedAttempts: 0,
@@ -663,23 +770,52 @@ export class MutationLog {
               delta.entityType === 'tombstone' || Boolean((incomingTag as { deletedAt?: string | null }).deletedAt);
 
             if (isDeleted) {
-              this.recordTombstone(delta.entityId, delta.createdAt);
+              const delTime =
+                (incomingTag as { deletedAt?: string }).deletedAt ||
+                incomingTag.updatedAt ||
+                delta.createdAt;
+              const delHlc =
+                incomingTag.hlc ??
+                hlcFromLegacyTimestamp(delTime, delta.deviceId, delta.lamportTs);
+              this.hlc = receiveHlc(this.hlc, delHlc);
+
+              const existingTag = tags.find((t) => t.id === delta.entityId);
+              const existingTagHlc = existingTag
+                ? existingTag.hlc ?? hlcFromLegacyTimestamp(existingTag.updatedAt, deviceId, 0)
+                : undefined;
+              if (existingTagHlc && compareHlc(delHlc, existingTagHlc) < 0) {
+                continue;
+              }
+              const existingTombstoneClock = this.tombstoneClocks.get(delta.entityId);
+              if (existingTombstoneClock && compareHlc(delHlc, existingTombstoneClock) < 0) {
+                continue;
+              }
+
+              this.recordTombstone(delta.entityId, delTime, delHlc);
               const lowerName = incomingTag.name?.toLowerCase();
-              tags = tags.filter(
-                (t) =>
-                  t.id !== delta.entityId &&
-                  (!lowerName || t.name.toLowerCase() !== lowerName),
-              );
+              tags = tags.filter((t) => t.id !== delta.entityId);
               if (lowerName) {
-                bookmarks = bookmarks.map((b) =>
-                  b.tags.some((name) => name.toLowerCase() === lowerName)
-                    ? { ...b, tags: b.tags.filter((name) => name.toLowerCase() !== lowerName) }
-                    : b,
-                );
+                bookmarks = bookmarks.map((b) => {
+                  const hasTag = b.tags.some((name) => name.toLowerCase() === lowerName);
+                  const existingTagClock = b.tagClocks?.[lowerName];
+                  if (!hasTag && !existingTagClock?.active) return b;
+                  if (existingTagClock && compareHlc(delHlc, existingTagClock.clock) < 0) return b;
+                  return {
+                    ...b,
+                    tags: b.tags.filter((name) => name.toLowerCase() !== lowerName),
+                    tagClocks: {
+                      ...(b.tagClocks ?? {}),
+                      [lowerName]: { active: false, clock: delHlc },
+                    },
+                  };
+                });
               }
               pulledCount++;
             } else {
-              if (this.isDeleted(delta.entityId, incomingTag.updatedAt || delta.createdAt)) {
+              const incomingHlc =
+                incomingTag.hlc ??
+                hlcFromLegacyTimestamp(incomingTag.updatedAt || delta.createdAt, delta.deviceId, delta.lamportTs);
+              if (this.isDeleted(delta.entityId, incomingTag.updatedAt || delta.createdAt, incomingHlc)) {
                 continue;
               }
               pulledCount++;
@@ -688,15 +824,12 @@ export class MutationLog {
                   t.id === incomingTag.id ||
                   t.name.toLowerCase() === incomingTag.name.toLowerCase(),
               );
-              const incomingHlc =
-                incomingTag.hlc ??
-                hlcFromLegacyTimestamp(incomingTag.updatedAt || delta.createdAt, delta.deviceId, delta.lamportTs);
               this.hlc = receiveHlc(this.hlc, incomingHlc);
               if (existingIdx >= 0) {
                 const existing = tags[existingIdx]!;
                 const existingHlc =
                   existing.hlc ?? hlcFromLegacyTimestamp(existing.updatedAt, deviceId, 0);
-                if (compareHlc(incomingHlc, existingHlc) >= 0) {
+                if (compareHlc(incomingHlc, existingHlc) > 0) {
                   tags[existingIdx] = { ...incomingTag, hlc: incomingHlc };
                 }
               } else {
@@ -761,6 +894,9 @@ export class MutationLog {
 
               this.recordTombstone(delta.entityId, delTime, delHlc);
               collections = collections.filter((c) => c.id !== delta.entityId);
+              bookmarks = bookmarks.map((b) =>
+                b.collectionId === delta.entityId ? { ...b, collectionId: null } : b,
+              );
               pulledCount++;
             } else {
               const incomingHlc =
@@ -774,7 +910,10 @@ export class MutationLog {
                 this.clearTombstone(delta.entityId);
               }
               pulledCount++;
-              const incomingParentId = incomingCol.parentId || null;
+              const rawParentId = incomingCol.parentId || null;
+              const incomingParentId = wouldCreateCollectionCycle(incomingCol.id, rawParentId)
+                ? null
+                : rawParentId;
               const existingIdx = collections.findIndex(
                 (c) =>
                   c.id === incomingCol.id ||
@@ -786,11 +925,28 @@ export class MutationLog {
                 const existing = collections[existingIdx]!;
                 const existingHlc =
                   existing.hlc ?? hlcFromLegacyTimestamp(existing.updatedAt, deviceId, 0);
-                if (compareHlc(incomingHlc, existingHlc) >= 0) {
-                  collections[existingIdx] = { ...incomingCol, hlc: incomingHlc };
+                if (compareHlc(incomingHlc, existingHlc) > 0) {
+                  const oldId = existing.id;
+                  const newId = incomingCol.id;
+                  collections[existingIdx] = {
+                    ...incomingCol,
+                    parentId: incomingParentId,
+                    hlc: incomingHlc,
+                  };
+                  if (oldId !== newId) {
+                    bookmarks = bookmarks.map((b) =>
+                      b.collectionId === oldId ? { ...b, collectionId: newId } : b,
+                    );
+                    collections = collections.map((c) =>
+                      c.parentId === oldId ? { ...c, parentId: newId } : c,
+                    );
+                  }
                 }
               } else {
-                collections = [...collections, { ...incomingCol, hlc: incomingHlc }];
+                collections = [
+                  ...collections,
+                  { ...incomingCol, parentId: incomingParentId, hlc: incomingHlc },
+                ];
               }
             }
           }
@@ -811,15 +967,20 @@ export class MutationLog {
         }
 
         if (!unsealedPatch.data || unsealedPatch.data.kind !== 'patch') {
-          deferredVaultDeltas.push(delta);
+          if (!evictUndecryptable) {
+            deferredVaultDeltas.push(delta);
+          }
           continue;
         }
 
         const patch = unsealedPatch.data;
+        if (this.isPurged(patch.id)) {
+          continue;
+        }
         const existingIndex = bookmarks.findIndex((b) => b.id === patch.id);
         if (existingIndex < 0) {
           // Base bookmark hasn't arrived or vault was wiped; keep patch if deleted tombstone absent.
-          if (!this.tombstones[patch.id]) {
+          if (!this.tombstones[patch.id] && !this.isPurged(patch.id)) {
             deferredVaultDeltas.push(delta);
           }
           continue;
@@ -836,6 +997,7 @@ export class MutationLog {
         };
         const mergedRecord: Record<string, unknown> = { ...local };
         let latestPhysical = new Date(local.updatedAt).getTime() || 0;
+        let deletedAtWonLww = false;
 
         for (const [field, incomingVal] of Object.entries(patch.fields)) {
           const incomingClock =
@@ -846,8 +1008,28 @@ export class MutationLog {
           if (compareHlc(incomingClock, localClock) > 0) {
             mergedRecord[field] = incomingVal;
             nextFieldClocks[field] = incomingClock;
+            if (field === 'deletedAt') {
+              deletedAtWonLww = true;
+            }
             if (incomingClock.physical > latestPhysical) {
               latestPhysical = incomingClock.physical;
+            }
+          }
+        }
+
+        if (patch.clearedFields?.length) {
+          for (const field of patch.clearedFields) {
+            const incomingClock =
+              patch.fieldClocks?.[field] ??
+              hlcFromLegacyTimestamp(patch.updatedAt || delta.createdAt, delta.deviceId, delta.lamportTs);
+            this.hlc = receiveHlc(this.hlc, incomingClock);
+            const localClock = local.fieldClocks?.[field] ?? localFallback;
+            if (compareHlc(incomingClock, localClock) > 0) {
+              delete mergedRecord[field];
+              nextFieldClocks[field] = incomingClock;
+              if (incomingClock.physical > latestPhysical) {
+                latestPhysical = incomingClock.physical;
+              }
             }
           }
         }
@@ -876,12 +1058,12 @@ export class MutationLog {
               if (entry.clock.physical > latestPhysical) {
                 latestPhysical = entry.clock.physical;
               }
-            }
-            const display = patch.tagDisplayNames?.[rawKey] ?? patch.tagDisplayNames?.[k];
-            if (display) {
-              displayNames.set(k, display);
-              if (entry.active) {
-                ensureTagRegistered(display);
+              const display = patch.tagDisplayNames?.[rawKey] ?? patch.tagDisplayNames?.[k];
+              if (display) {
+                displayNames.set(k, display);
+                if (entry.active) {
+                  ensureTagRegistered(display);
+                }
               }
             }
           }
@@ -897,7 +1079,11 @@ export class MutationLog {
         const candidateCol = (mergedRecord['collectionId'] as string | null | undefined);
         if (candidateCol) {
           const matched = findOrAddCollection(candidateCol);
-          mergedRecord['collectionId'] = matched.id;
+          if (matched) {
+            mergedRecord['collectionId'] = matched.id;
+          } else if (this.tombstones[candidateCol]) {
+            mergedRecord['collectionId'] = null;
+          }
         }
 
         const mergedVersionClock: Record<string, number> = { ...(local.versionClock ?? {}) };
@@ -914,9 +1100,8 @@ export class MutationLog {
           versionClock: mergedVersionClock,
         };
 
-        // Honor soft-delete/restore patches on the tombstone map while keeping
-        // the record in Trash (deletedAt != null) for cross-device consistency.
-        if (patch.fields.deletedAt !== undefined) {
+        // Honor soft-delete/restore patches on the tombstone map only when deletedAt actually won LWW.
+        if (deletedAtWonLww) {
           const delClock = patch.fieldClocks?.['deletedAt'];
           if (updatedBookmark.deletedAt) {
             this.recordTombstone(patch.id, updatedBookmark.deletedAt, delClock);
@@ -938,9 +1123,13 @@ export class MutationLog {
       let unsealed = unsealRecord<Bookmark>(recordKey, delta.ciphertext, delta.nonce, aad);
 
       // Try Vault Master Key if Master Key failed
+      let unsealedWithVaultKey = false;
       if (!unsealed.data && vaultMasterKey) {
         const vRecordKey = deriveRecordKey(vaultMasterKey, delta.entityId);
         unsealed = unsealRecord<Bookmark>(vRecordKey, delta.ciphertext, delta.nonce, aad);
+        if (unsealed.data) {
+          unsealedWithVaultKey = true;
+        }
       }
 
       if (unsealed.data) {
@@ -948,7 +1137,24 @@ export class MutationLog {
         const isPurged =
           delta.entityType === 'tombstone' &&
           Boolean((incoming as { purged?: boolean }).purged);
+        const isVaultRedirect =
+          delta.entityType === 'tombstone' &&
+          Boolean((incoming as { vaulted?: boolean }).vaulted);
         const isDeleted = delta.entityType === 'tombstone' || Boolean(incoming.deletedAt);
+
+        if (isVaultRedirect) {
+          const delTime = incoming.deletedAt || delta.createdAt || new Date().toISOString();
+          const delHlc =
+            incoming.fieldClocks?.['deletedAt'] ??
+            hlcFromLegacyTimestamp(delTime, delta.deviceId, delta.lamportTs);
+          this.hlc = receiveHlc(this.hlc, delHlc);
+          const existingIndex = bookmarks.findIndex((b) => b.id === delta.entityId);
+          if (existingIndex >= 0 && !bookmarks[existingIndex]!.isVault) {
+            bookmarks = bookmarks.filter((b) => b.id !== delta.entityId);
+            pulledCount++;
+          }
+          continue;
+        }
 
         if (isDeleted) {
           const delTime = incoming.deletedAt || delta.createdAt || new Date().toISOString();
@@ -976,6 +1182,7 @@ export class MutationLog {
               !localDelClock || compareHlc(delHlc, localDelClock) >= 0;
             if (shouldApplyPurge && !isStaleDelete) {
               this.recordTombstone(delta.entityId, delTime, delHlc);
+              this.recordPurge(delta.entityId, delHlc);
               if (existingIndex >= 0) {
                 bookmarks = bookmarks.filter((b) => b.id !== delta.entityId);
               }
@@ -1041,7 +1248,13 @@ export class MutationLog {
         } else {
           const restoreHlc =
             incoming.deletedAt === null ? incoming.fieldClocks?.['deletedAt'] : undefined;
-          if (this.isDeleted(delta.entityId, incoming.updatedAt || delta.createdAt, restoreHlc)) {
+          if (this.isPurged(delta.entityId)) {
+            continue;
+          }
+          if (
+            !unsealedWithVaultKey &&
+            this.isDeleted(delta.entityId, incoming.updatedAt || delta.createdAt, restoreHlc)
+          ) {
             continue;
           }
           if (this.tombstones[delta.entityId]) {
@@ -1052,7 +1265,11 @@ export class MutationLog {
           const candidateCol = incoming.collectionId || (incoming as any).collection;
           if (candidateCol) {
             const matched = findOrAddCollection(candidateCol);
-            incoming.collectionId = matched.id;
+            if (matched) {
+              incoming.collectionId = matched.id;
+            } else if (this.tombstones[candidateCol]) {
+              incoming.collectionId = null;
+            }
           }
 
           // Auto-register any new tags
@@ -1069,19 +1286,31 @@ export class MutationLog {
           this.hlc = receiveHlc(this.hlc, remoteHlc);
           const existingIndex = bookmarks.findIndex((b) => b.id === incoming.id);
           if (existingIndex >= 0) {
-            const reconciled = reconcileBookmark(
-              bookmarks[existingIndex]!,
-              incoming,
-              deviceId,
-              delta.deviceId,
-              delta.lamportTs,
-            );
-            bookmarks[existingIndex] = reconciled;
+            const local = bookmarks[existingIndex]!;
+            // Replace locked placeholder directly when unvaulting (isVault: true -> false)
+            // so empty placeholder fields never beat incoming real data via LWW.
+            const isLockedPlaceholder =
+              Boolean(local.isVault) &&
+              !local.url &&
+              local.title === 'Locked Vault Item' &&
+              !local.fieldClocks;
+            if (isLockedPlaceholder) {
+              bookmarks[existingIndex] = { ...incoming };
+            } else {
+              const reconciled = reconcileBookmark(
+                local,
+                incoming,
+                deviceId,
+                delta.deviceId,
+                delta.lamportTs,
+              );
+              bookmarks[existingIndex] = reconciled;
+            }
           } else {
             bookmarks = [incoming, ...bookmarks];
           }
         }
-      } else {
+      } else if (!evictUndecryptable) {
         // Could not unseal with Master Key or active Vault Key (e.g. vault is locked or
         // not yet configured on this device). Retain so it replays automatically on unlock.
         deferredVaultDeltas.push(delta);
