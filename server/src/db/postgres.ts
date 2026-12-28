@@ -783,7 +783,7 @@ export class PostgresDatabase implements ITesseraDatabase {
     const stateRow = stateRes.rows[0];
     if (stateRow) {
       const minRetainedSeq = Number(stateRow['min_retained_seq'] ?? 0);
-      if (minRetainedSeq > 0 && sinceCursor < minRetainedSeq) {
+      if (minRetainedSeq > 1 && sinceCursor < minRetainedSeq - 1) {
         return {
           deltas: [],
           nextCursor: Number(stateRow['snapshot_seq'] ?? minRetainedSeq),

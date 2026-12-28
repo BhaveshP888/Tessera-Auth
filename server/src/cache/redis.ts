@@ -42,9 +42,6 @@ if incoming > current then
   redis.call('SET', KEYS[1], incoming, 'EX', ttl)
   return incoming
 else
-  if current >= 0 then
-    redis.call('EXPIRE', KEYS[1], ttl)
-  end
   return current
 end
 `.trim();
@@ -194,12 +191,14 @@ export class MemoryCacheStore implements ICacheStore {
   ): Promise<number | null> {
     const key = `sync:seq:${userId}`;
     const current = await this.getSyncLatestSeq(userId);
-    const next = current !== null && current > seq ? current : seq;
+    if (current !== null && seq <= current) {
+      return current;
+    }
     this.store.set(key, {
-      value: String(next),
+      value: String(seq),
       expiresAt: Date.now() + ttlSeconds * 1000,
     });
-    return next;
+    return seq;
   }
 
   public async invalidateSyncLatestSeq(userId: string): Promise<void> {

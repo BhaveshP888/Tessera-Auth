@@ -35,9 +35,16 @@ export const PERIODIC_SYNC_ALARM = 'tessera-periodic-sync';
 export const VAULT_AUTOLOCK_ALARM = 'tessera-vault-autolock';
 
 let lastWebHintSyncMs = 0;
+let trailingWebHintTimer: ReturnType<typeof setTimeout> | null = null;
+let trailingWebHintPending = false;
 
 export function resetBackgroundThrottleForTests(): void {
   lastWebHintSyncMs = 0;
+  trailingWebHintPending = false;
+  if (trailingWebHintTimer) {
+    clearTimeout(trailingWebHintTimer);
+    trailingWebHintTimer = null;
+  }
 }
 export const BADGE_RESET_ALARM = 'tessera-badge-reset';
 export const SAVE_PAGE_COMMAND = 'save-current-page';
@@ -768,7 +775,10 @@ export async function handleOmniboxEntered(text: string): Promise<void> {
   }
 }
 
-async function runAuthenticatedSyncCycle(broadcastIfChanged: boolean): Promise<void> {
+async function runAuthenticatedSyncCycle(
+  broadcastIfChanged: boolean,
+  skipPrecheck = false,
+): Promise<void> {
   const schedulerState = await getSyncSchedulerState();
   const nowMs = Date.now();
   if (schedulerState.upgradeRequired) {
@@ -782,7 +792,9 @@ async function runAuthenticatedSyncCycle(broadcastIfChanged: boolean): Promise<v
   const context = await hydrateBackgroundEngine();
   try {
     if (context.engine.getAuthToken()) {
-      await context.engine.checkAuthSession();
+      if (!skipPrecheck) {
+        await context.engine.checkAuthSession();
+      }
       if (context.engine.getAuthToken()) {
         const syncResult = await context.engine.sync();
         if (syncResult.upgradeRequired || syncResult.statusCode === 426) {
@@ -902,29 +914,24 @@ export async function handleRuntimeMessage(
         }
       }
       const nowMs = Date.now();
-      if (nowMs - lastWebHintSyncMs < 3_000) {
+      const elapsed = nowMs - lastWebHintSyncMs;
+      if (elapsed < 3_000) {
+        trailingWebHintPending = true;
+        if (!trailingWebHintTimer) {
+          const delayMs = Math.max(250, 3_000 - elapsed);
+          trailingWebHintTimer = setTimeout(() => {
+            trailingWebHintTimer = null;
+            if (!trailingWebHintPending) return;
+            trailingWebHintPending = false;
+            lastWebHintSyncMs = Date.now();
+            void runAuthenticatedSyncCycle(false, true);
+          }, delayMs);
+        }
         return;
       }
       lastWebHintSyncMs = nowMs;
-      const context = await hydrateBackgroundEngine();
-      try {
-        if (context.engine.getAuthToken()) {
-          let syncResult = await context.engine.sync();
-          if (!syncResult.success) {
-            const refreshed = await context.engine.checkAuthSession();
-            if (refreshed.success && context.engine.getAuthToken()) {
-              syncResult = await context.engine.sync();
-            }
-          }
-          await context.adapter.flush();
-          if (syncResult.success) {
-            await refreshActiveTabBadge(context);
-          }
-        }
-      } finally {
-        await context.adapter.flush();
-        context.engine.destroy();
-      }
+      trailingWebHintPending = false;
+      await runAuthenticatedSyncCycle(false, true);
       return;
     }
     case 'TESSERA_SYNC_NOW': {

@@ -426,6 +426,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
+    if (!(await enforceUserRateLimit('sync-events', authenticatedUser.userId, 30, 60, reply))) {
+      return;
+    }
 
     if (activeStreamClosers.size >= maxTotalSseConnections) {
       return reply.status(503).send({ error: 'Sync event capacity reached. Please retry shortly.' });
@@ -481,6 +484,12 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     }, 25_000);
     keepaliveTimer.unref?.();
 
+    // Rotate long-lived SSE streams periodically so clients re-authenticate.
+    const maxLifetimeTimer = setTimeout(() => {
+      cleanup();
+    }, 30 * 60_000);
+    maxLifetimeTimer.unref?.();
+
     const unsubscribe = syncNotifier.subscribe(authenticatedUser.userId, (latestSeq) => {
       writeSeqEvent(latestSeq);
     });
@@ -489,6 +498,7 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       if (closed) return;
       closed = true;
       clearInterval(keepaliveTimer);
+      clearTimeout(maxLifetimeTimer);
       unsubscribe();
       activeStreamClosers.delete(cleanup);
       if (!reply.raw.destroyed && !reply.raw.writableEnded) {
@@ -539,12 +549,14 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
 
     const snapshotCheck = await verifyUploadedBlobs(authenticatedUser.userId, [snapshotKey]);
     if (!snapshotCheck.ok) {
+      if (snapshotCheck.transient) {
+        return reply.status(503).send({
+          error: 'Snapshot blob verification temporarily unavailable. Please retry.',
+        });
+      }
       return reply.status(400).send({
         error: 'Snapshot blob upload was not found or failed size verification.',
       });
-    }
-    if (snapshotCheck.verifiedKeys.length > 0) {
-      await db.commitBlobs(authenticatedUser.userId, snapshotCheck.verifiedKeys);
     }
     const checkpoint = await db.applySyncCheckpoint({
       userId: authenticatedUser.userId,
@@ -553,6 +565,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     });
     if (!checkpoint.ok) {
       return reply.status(400).send({ error: checkpoint.error });
+    }
+    if (snapshotCheck.verifiedKeys.length > 0) {
+      await db.commitBlobs(authenticatedUser.userId, snapshotCheck.verifiedKeys);
     }
     return {
       ok: true,
@@ -679,7 +694,8 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     if (
       process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' &&
       !result.hasMore &&
-      !result.resetRequired
+      !result.resetRequired &&
+      result.deltas.length > 0
     ) {
       await cache.advanceSyncLatestSeq(authenticatedUser.userId, result.nextCursor);
     }

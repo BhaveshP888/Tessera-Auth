@@ -1669,6 +1669,7 @@ export const registerAuthRoutes = (
     }
 
     await db.resetUserVault(user.id);
+    await cache.invalidateSyncLatestSeq(user.id);
     const { hashHex, saltHex } = hashAuthKey(newAuthKeyHash);
     await db.updateUser(user.id, {
       auth_key_hash: hashHex,
@@ -1735,6 +1736,7 @@ export const registerAuthRoutes = (
 
       await db.incrementTokenVersion(user.id);
       await db.deleteUser(user.id);
+      await cache.invalidateSyncLatestSeq(user.id);
       return reply.send({ success: true });
     },
   );

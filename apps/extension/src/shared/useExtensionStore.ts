@@ -1138,11 +1138,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
 
       try {
         let res = await engine.sync(forceFullPush);
-        if (
-          !res.success &&
-          res.error &&
-          /401|unauthorized|expired|session/i.test(res.error)
-        ) {
+        if (!res.success && res.statusCode === 401) {
           const refreshed = await engine.checkAuthSession();
           if (refreshed.success && engine.getAuthToken()) {
             res = await engine.sync(forceFullPush);

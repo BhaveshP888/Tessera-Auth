@@ -486,15 +486,27 @@ export class TesseraDatabase implements ITesseraDatabase {
 
   public async resetUserVault(id: string): Promise<void> {
     await this.initTables();
-    await this.client.execute({ sql: `DELETE FROM sync_changelog WHERE user_id = ?`, args: [id] });
-    await this.client.execute({ sql: `DELETE FROM user_sync_state WHERE user_id = ?`, args: [id] });
-    await this.client.execute({ sql: `DELETE FROM sessions WHERE user_id = ?`, args: [id] });
+    const tx = await this.client.transaction('write');
     try {
-      await this.client.execute({
+      await tx.execute({ sql: `DELETE FROM sync_changelog WHERE user_id = ?`, args: [id] });
+      await tx.execute({ sql: `DELETE FROM user_sync_state WHERE user_id = ?`, args: [id] });
+      await tx.execute({ sql: `DELETE FROM sessions WHERE user_id = ?`, args: [id] });
+      await tx.execute({
+        sql: `UPDATE users SET storage_used_bytes = 0 WHERE id = ?`,
+        args: [id],
+      });
+      await tx.execute({
         sql: `UPDATE user_blobs SET status = 'deleted', deleted_at = ?, user_id = NULL WHERE user_id = ?`,
         args: [new Date().toISOString(), id],
       });
+      await tx.commit();
     } catch {
+      await tx.rollback();
+      // Fallback for older schemas where user_blobs.user_id is NOT NULL.
+      await this.client.execute({ sql: `DELETE FROM sync_changelog WHERE user_id = ?`, args: [id] });
+      await this.client.execute({ sql: `DELETE FROM user_sync_state WHERE user_id = ?`, args: [id] });
+      await this.client.execute({ sql: `DELETE FROM sessions WHERE user_id = ?`, args: [id] });
+      await this.client.execute({ sql: `UPDATE users SET storage_used_bytes = 0 WHERE id = ?`, args: [id] });
       await this.client.execute({ sql: `DELETE FROM user_blobs WHERE user_id = ?`, args: [id] });
     }
   }
@@ -922,7 +934,7 @@ export class TesseraDatabase implements ITesseraDatabase {
     const stateRow = stateRes.rows[0];
     if (stateRow) {
       const minRetainedSeq = Number(stateRow['min_retained_seq'] ?? 0);
-      if (minRetainedSeq > 0 && sinceCursor < minRetainedSeq) {
+      if (minRetainedSeq > 1 && sinceCursor < minRetainedSeq - 1) {
         return {
           deltas: [],
           nextCursor: Number(stateRow['snapshot_seq'] ?? minRetainedSeq),
@@ -968,62 +980,75 @@ export class TesseraDatabase implements ITesseraDatabase {
   }): Promise<ApplyCheckpointResult> {
     await this.initTables();
     const keepTail = Math.max(0, params.keepTail ?? 200);
-    const stateRes = await this.client.execute({
-      sql: `SELECT latest_seq, min_retained_seq, snapshot_seq, snapshot_key FROM user_sync_state WHERE user_id = ?`,
-      args: [params.userId],
-    });
-    const latestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
-    const currentSnapshotSeq = Number(stateRes.rows[0]?.['snapshot_seq'] ?? 0);
-    const previousSnapshotKey =
-      stateRes.rows[0]?.['snapshot_key'] != null
-        ? String(stateRes.rows[0]['snapshot_key'])
-        : null;
-    if (params.snapshotSeq > latestSeq) {
-      return { ok: false, error: 'snapshotSeq exceeds latest_seq' };
-    }
-    if (params.snapshotSeq < currentSnapshotSeq) {
-      return { ok: false, error: 'snapshotSeq is older than the current checkpoint' };
-    }
-
-    const prevMin = Number(stateRes.rows[0]?.['min_retained_seq'] ?? 0);
-    const minRetainedSeq = Math.max(prevMin, Math.max(0, params.snapshotSeq - keepTail));
-    const now = new Date().toISOString();
-
-    await this.client.execute({
-      sql: `
-        UPDATE user_sync_state
-        SET snapshot_key = ?,
-            snapshot_seq = ?,
-            min_retained_seq = ?,
-            updated_at = ?
-        WHERE user_id = ?
-      `,
-      args: [params.snapshotKey, params.snapshotSeq, minRetainedSeq, now, params.userId],
-    });
-
-    // Mark superseded snapshot deleted with a 24h GC grace window so in-flight
-    // downloads referencing the previous snapshot finish cleanly.
-    if (previousSnapshotKey && previousSnapshotKey !== params.snapshotKey) {
-      await this.client.execute({
-        sql: `
-          UPDATE user_blobs
-          SET status = 'deleted', deleted_at = ?
-          WHERE user_id = ? AND blob_key = ? AND status != 'deleted'
-        `,
-        args: [now, params.userId, previousSnapshotKey],
+    const tx = await this.client.transaction('write');
+    try {
+      const stateRes = await tx.execute({
+        sql: `SELECT latest_seq, min_retained_seq, snapshot_seq, snapshot_key FROM user_sync_state WHERE user_id = ?`,
+        args: [params.userId],
       });
+      if (!stateRes.rows[0]) {
+        await tx.rollback();
+        return { ok: false, error: 'Sync state not initialized for user' };
+      }
+      const latestSeq = Number(stateRes.rows[0]['latest_seq'] ?? 0);
+      const currentSnapshotSeq = Number(stateRes.rows[0]['snapshot_seq'] ?? 0);
+      const previousSnapshotKey =
+        stateRes.rows[0]['snapshot_key'] != null
+          ? String(stateRes.rows[0]['snapshot_key'])
+          : null;
+      if (params.snapshotSeq > latestSeq) {
+        await tx.rollback();
+        return { ok: false, error: 'snapshotSeq exceeds latest_seq' };
+      }
+      if (params.snapshotSeq < currentSnapshotSeq) {
+        await tx.rollback();
+        return { ok: false, error: 'snapshotSeq is older than the current checkpoint' };
+      }
+
+      const prevMin = Number(stateRes.rows[0]['min_retained_seq'] ?? 0);
+      const minRetainedSeq = Math.max(prevMin, Math.max(0, params.snapshotSeq - keepTail));
+      const now = new Date().toISOString();
+
+      await tx.execute({
+        sql: `
+          UPDATE user_sync_state
+          SET snapshot_key = ?,
+              snapshot_seq = ?,
+              min_retained_seq = ?,
+              updated_at = ?
+          WHERE user_id = ?
+        `,
+        args: [params.snapshotKey, params.snapshotSeq, minRetainedSeq, now, params.userId],
+      });
+
+      // Mark superseded snapshot deleted with a 24h GC grace window so in-flight
+      // downloads referencing the previous snapshot finish cleanly.
+      if (previousSnapshotKey && previousSnapshotKey !== params.snapshotKey) {
+        await tx.execute({
+          sql: `
+            UPDATE user_blobs
+            SET status = 'deleted', deleted_at = ?
+            WHERE user_id = ? AND blob_key = ? AND status = 'committed'
+          `,
+          args: [now, params.userId, previousSnapshotKey],
+        });
+      }
+
+      const delRes = await tx.execute({
+        sql: `DELETE FROM sync_changelog WHERE user_id = ? AND seq < ?`,
+        args: [params.userId, minRetainedSeq],
+      });
+
+      await tx.commit();
+      return {
+        ok: true,
+        minRetainedSeq,
+        prunedCount: delRes.rowsAffected ?? 0,
+      };
+    } catch (err) {
+      await tx.rollback();
+      throw err;
     }
-
-    const delRes = await this.client.execute({
-      sql: `DELETE FROM sync_changelog WHERE user_id = ? AND seq < ?`,
-      args: [params.userId, minRetainedSeq],
-    });
-
-    return {
-      ok: true,
-      minRetainedSeq,
-      prunedCount: delRes.rowsAffected ?? 0,
-    };
   }
 
   // --- Encrypted Blob Tracking & Quotas ---
@@ -1138,7 +1163,7 @@ export class TesseraDatabase implements ITesseraDatabase {
     const uniqueKeys = Array.from(new Set(blobKeys));
     const placeholders = uniqueKeys.map(() => '?').join(', ');
     const res = await this.client.execute({
-      sql: `UPDATE user_blobs SET status = 'deleted', deleted_at = ? WHERE user_id = ? AND blob_key IN (${placeholders}) AND status != 'deleted'`,
+      sql: `UPDATE user_blobs SET status = 'deleted', deleted_at = ? WHERE user_id = ? AND blob_key IN (${placeholders}) AND status = 'committed'`,
       args: [new Date().toISOString(), userId, ...uniqueKeys],
     });
     return res.rowsAffected ?? 0;
