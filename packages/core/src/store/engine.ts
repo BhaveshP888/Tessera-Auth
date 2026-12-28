@@ -445,9 +445,11 @@ export class LocalStoreEngine {
   private recentPushedIds: string[] = [];
   private recentPushedSet = new Set<string>();
   private isSyncing = false;
+  private accountEpoch = 0;
 
   private readonly mutationLog: MutationLog;
   private readonly relayTransport: RelayHttpTransport;
+  private readonly hasCustomFetch: boolean;
   private customTransport?: SyncTransport;
   private onSnapshotReset?: (info: { snapshotKey?: string; snapshotSeq?: number }) => Promise<void> | void;
   private readonly perRecordBookmarks: boolean;
@@ -484,6 +486,7 @@ export class LocalStoreEngine {
 
     const serverUrl = (options.syncServerUrl || 'http://127.0.0.1:8787').trim().replace(/\/+$/, '');
     this.relayTransport = new RelayHttpTransport(serverUrl, options.fetchFn, options.clientVersion);
+    this.hasCustomFetch = Boolean(options.fetchFn);
     this.customTransport = options.syncTransport;
     this.onSnapshotReset = options.onSnapshotReset;
     this.perRecordBookmarks = Boolean(options.perRecordBookmarks);
@@ -2511,6 +2514,7 @@ export class LocalStoreEngine {
     this.storage.removeItem(`${this.prefix}bm_index`);
     this.storage.removeItem(`${this.prefix}bookmarks`);
 
+    this.accountEpoch++;
     this.persistedBookmarkIds.clear();
     this.sealedVaultEnvelopes.clear();
     this.lastPersistedJson.clear();
@@ -2756,6 +2760,7 @@ export class LocalStoreEngine {
           const latestAccessToken = this.storage.getItem(`${this.prefix}authToken`);
           if (latestAccessToken && latestAccessToken !== this.authToken) {
             this.setAuthToken(latestAccessToken);
+            this.notify();
             const profileRes = await fetchFn(`${serverUrl}/api/auth/me`, {
               method: 'GET',
               headers: { Authorization: `Bearer ${latestAccessToken}` },
@@ -2786,6 +2791,7 @@ export class LocalStoreEngine {
             if (refreshData.refreshToken) {
               this.storage.setItem(`${this.prefix}refreshToken`, refreshData.refreshToken);
             }
+            this.notify();
             const profileRes = await fetchFn(`${serverUrl}/api/auth/me`, {
               method: 'GET',
               headers: { Authorization: `Bearer ${refreshData.accessToken}` },
@@ -3784,10 +3790,6 @@ export class LocalStoreEngine {
     this.notify();
     this.triggerGistAutoBackup();
 
-    setTimeout(() => {
-      this.sync().catch(() => {});
-    }, 50);
-
     return newCol;
   }
 
@@ -3853,10 +3855,6 @@ export class LocalStoreEngine {
     this.persist('pendingDeltas', this.pendingDeltas);
     this.notify();
     this.triggerGistAutoBackup();
-
-    setTimeout(() => {
-      this.sync().catch(() => {});
-    }, 50);
 
     return updated;
   }
@@ -3929,10 +3927,6 @@ export class LocalStoreEngine {
     this.notify();
     this.triggerGistAutoBackup();
 
-    setTimeout(() => {
-      this.sync().catch(() => {});
-    }, 50);
-
     return true;
   }
 
@@ -3949,6 +3943,7 @@ export class LocalStoreEngine {
       if (bytes.byteLength !== 32) {
         throw new Error('Key must be exactly 32 bytes (256 bits)');
       }
+      this.accountEpoch++;
       this.masterKeyBase64 = trimmed;
       this.masterKey = bytes;
       this.storage.setItem(`${this.prefix}masterKey`, trimmed);
@@ -4118,7 +4113,17 @@ export class LocalStoreEngine {
         reason: 'already_syncing',
       };
     }
+    if (!this.authToken && !this.customTransport && !this.hasCustomFetch) {
+      return {
+        success: false,
+        pulledCount: 0,
+        pushedCount: 0,
+        skipped: true,
+        reason: 'already_syncing',
+      };
+    }
     this.isSyncing = true;
+    const epoch = this.accountEpoch;
     this.notify();
 
     let pushedCount = 0;
@@ -4134,6 +4139,7 @@ export class LocalStoreEngine {
 
       // Full push: package all local non-deleted bookmarks and collections
       if (forceFullPush && (this.bookmarks.length > 0 || this.collections.length > 0)) {
+        const generatedFullDeltas: SyncDelta[] = [];
         let bookmarksMutated = false;
         const nextBookmarks = this.bookmarks.map((b) => {
           if (b.deletedAt || this.mutationLog.isDeleted(b.id)) return b;
@@ -4149,6 +4155,7 @@ export class LocalStoreEngine {
             deviceId: this.deviceId,
           });
           deltasToPush.push(delta);
+          generatedFullDeltas.push(delta);
           bookmarksMutated = true;
           return updatedBookmark;
         });
@@ -4165,6 +4172,7 @@ export class LocalStoreEngine {
             deviceId: this.deviceId,
           });
           deltasToPush.push(delta);
+          generatedFullDeltas.push(delta);
         }
 
         for (const tag of this.tags) {
@@ -4174,6 +4182,7 @@ export class LocalStoreEngine {
             deviceId: this.deviceId,
           });
           deltasToPush.push(delta);
+          generatedFullDeltas.push(delta);
         }
 
         if (this.vaultConfig.isConfigured) {
@@ -4183,6 +4192,18 @@ export class LocalStoreEngine {
             deviceId: this.deviceId,
           });
           deltasToPush.push(delta);
+          generatedFullDeltas.push(delta);
+        }
+
+        if (generatedFullDeltas.length > 0) {
+          const existingPendingIds = new Set(this.pendingDeltas.map((d) => d.id));
+          for (const d of generatedFullDeltas) {
+            if (!existingPendingIds.has(d.id)) {
+              this.pendingDeltas.push(d);
+              existingPendingIds.add(d.id);
+            }
+          }
+          this.persist('pendingDeltas', this.pendingDeltas);
         }
       }
 
@@ -4195,6 +4216,15 @@ export class LocalStoreEngine {
             clientCursor: this.syncCursor,
             deltas: chunk,
           });
+          if (epoch !== this.accountEpoch) {
+            return {
+              success: false,
+              pulledCount,
+              pushedCount,
+              skipped: true,
+              reason: 'already_syncing',
+            };
+          }
 
           if (!pushRes.success) {
             if (pushRes.statusCode === 400) {
@@ -4285,6 +4315,7 @@ export class LocalStoreEngine {
         const allowSelfVaultRestore =
           !this.vaultConfig.updatedAt && !this.vaultConfig.hlc;
 
+        let didSnapshotReset = false;
         for (let page = 0; page < SYNC_PULL_MAX_PAGES; page++) {
           const pullRes = await transport.pull({
             deviceId: this.deviceId,
@@ -4301,6 +4332,9 @@ export class LocalStoreEngine {
           }
 
           if (pullRes.resetRequired) {
+            if (didSnapshotReset) {
+              break;
+            }
             if (!this.onSnapshotReset) {
               syncError = 'Sync history was compacted and no snapshot restore handler is configured.';
               break;
@@ -4314,10 +4348,32 @@ export class LocalStoreEngine {
               syncError = `Snapshot restore failed: ${(err as Error).message || String(err)}`;
               break;
             }
+            if (epoch !== this.accountEpoch) {
+              return {
+                success: false,
+                pulledCount,
+                pushedCount,
+                skipped: true,
+                reason: 'already_syncing',
+              };
+            }
+            didSnapshotReset = true;
             if (pullRes.snapshotSeq !== undefined) {
               this.persistSyncCursor(pullRes.snapshotSeq);
+              // Continue pulling any tail deltas committed after snapshotSeq.
+              continue;
             }
             break;
+          }
+
+          if (epoch !== this.accountEpoch) {
+            return {
+              success: false,
+              pulledCount,
+              pushedCount,
+              skipped: true,
+              reason: 'already_syncing',
+            };
           }
 
           const remoteDeltas = pullRes.deltas.filter((d) => !this.recentPushedSet.has(d.id));
@@ -4797,6 +4853,16 @@ export class LocalStoreEngine {
 
         const existingIdx = this.bookmarks.findIndex((x) => x.id === b.id);
         if (existingIdx >= 0) {
+          const existingLocal = this.bookmarks[existingIdx]!;
+          const incomingIsLockedPlaceholder =
+            Boolean(nextBookmark.isVault) &&
+            !nextBookmark.url &&
+            nextBookmark.title === 'Locked Vault Item';
+          const localHasRealVaultData =
+            Boolean(existingLocal.isVault) && Boolean(existingLocal.url);
+          if (incomingIsLockedPlaceholder && localHasRealVaultData) {
+            continue;
+          }
           this.bookmarks[existingIdx] = nextBookmark;
         } else {
           this.bookmarks.push(nextBookmark);
@@ -4842,8 +4908,13 @@ export class LocalStoreEngine {
         return updatedBookmark;
       });
 
-      // Restore vault configuration if present in payload
-      if (payload.vaultConfig && typeof payload.vaultConfig === 'object') {
+      // Restore vault configuration if present in payload, without clobbering an active vault
+      // with an unconfigured backup snapshot.
+      if (
+        payload.vaultConfig &&
+        typeof payload.vaultConfig === 'object' &&
+        (payload.vaultConfig.isConfigured || !this.vaultConfig.isConfigured)
+      ) {
         this.vaultConfig = {
           ...DEFAULT_VAULT_CONFIG,
           ...payload.vaultConfig,

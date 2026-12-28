@@ -163,22 +163,75 @@ export class RelayHttpTransport implements SyncTransport {
         };
       }
 
-      const data = (await res.json().catch(() => ({}))) as {
-        startSeq?: number | null;
-        endSeq?: number | null;
-        latestSeq?: number;
-        accepted?: number;
-        duplicates?: number;
+      let raw: unknown;
+      try {
+        raw = await res.json();
+      } catch {
+        return {
+          success: false,
+          pushedCount: 0,
+          statusCode: res.status,
+          error: 'Invalid JSON response from sync push endpoint',
+        };
+      }
+
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return {
+          success: false,
+          pushedCount: 0,
+          statusCode: res.status,
+          error: 'Malformed sync push response payload',
+        };
+      }
+
+      const data = raw as {
+        success?: unknown;
+        ok?: unknown;
+        startSeq?: unknown;
+        endSeq?: unknown;
+        latestSeq?: unknown;
+        accepted?: unknown;
+        duplicates?: unknown;
+        globalCursor?: unknown;
+        acceptedCount?: unknown;
       };
+      const hasKnownField =
+        data.accepted !== undefined ||
+        data.duplicates !== undefined ||
+        data.latestSeq !== undefined ||
+        data.endSeq !== undefined ||
+        data.startSeq !== undefined ||
+        data.globalCursor !== undefined ||
+        data.acceptedCount !== undefined ||
+        typeof data.success === 'boolean' ||
+        typeof data.ok === 'boolean';
+      if (!hasKnownField) {
+        return {
+          success: false,
+          pushedCount: 0,
+          statusCode: res.status,
+          error: 'Sync push response missing expected sequence fields',
+        };
+      }
+      if (data.success === false || data.ok === false) {
+        return {
+          success: false,
+          pushedCount: 0,
+          statusCode: res.status,
+          error: 'Sync push endpoint reported failure',
+        };
+      }
 
       return {
         success: true,
         pushedCount: payload.deltas.length,
-        ...(data.startSeq !== undefined ? { startSeq: data.startSeq } : {}),
-        ...(data.endSeq !== undefined ? { endSeq: data.endSeq } : {}),
-        ...(data.latestSeq !== undefined ? { latestSeq: data.latestSeq } : {}),
-        ...(data.accepted !== undefined ? { accepted: data.accepted } : {}),
-        ...(data.duplicates !== undefined ? { duplicates: data.duplicates } : {}),
+        ...(typeof data.startSeq === 'number' || data.startSeq === null
+          ? { startSeq: data.startSeq }
+          : {}),
+        ...(typeof data.endSeq === 'number' || data.endSeq === null ? { endSeq: data.endSeq } : {}),
+        ...(typeof data.latestSeq === 'number' ? { latestSeq: data.latestSeq } : {}),
+        ...(typeof data.accepted === 'number' ? { accepted: data.accepted } : {}),
+        ...(typeof data.duplicates === 'number' ? { duplicates: data.duplicates } : {}),
       };
     } catch (err) {
       return {
@@ -219,23 +272,42 @@ export class RelayHttpTransport implements SyncTransport {
         };
       }
 
-      const data = (await res.json()) as {
-        deltas: SyncDelta[];
-        nextCursor: number;
-        hasMore: boolean;
-        resetRequired?: boolean;
-        snapshotKey?: string;
-        snapshotSeq?: number;
+      const raw: unknown = await res.json();
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return {
+          success: false,
+          deltas: [],
+          nextCursor: payload.sinceCursor,
+          statusCode: res.status,
+          error: 'Malformed sync pull response payload',
+        };
+      }
+      const data = raw as {
+        deltas?: unknown;
+        nextCursor?: unknown;
+        hasMore?: unknown;
+        resetRequired?: unknown;
+        snapshotKey?: unknown;
+        snapshotSeq?: unknown;
       };
+      if (!Array.isArray(data.deltas) || typeof data.nextCursor !== 'number') {
+        return {
+          success: false,
+          deltas: [],
+          nextCursor: payload.sinceCursor,
+          statusCode: res.status,
+          error: 'Sync pull response missing deltas array or numeric nextCursor',
+        };
+      }
 
       return {
         success: true,
-        deltas: data.deltas || [],
-        nextCursor: data.nextCursor ?? payload.sinceCursor,
+        deltas: data.deltas as SyncDelta[],
+        nextCursor: data.nextCursor,
         hasMore: Boolean(data.hasMore),
         ...(data.resetRequired !== undefined ? { resetRequired: Boolean(data.resetRequired) } : {}),
-        ...(data.snapshotKey !== undefined ? { snapshotKey: data.snapshotKey } : {}),
-        ...(data.snapshotSeq !== undefined ? { snapshotSeq: data.snapshotSeq } : {}),
+        ...(typeof data.snapshotKey === 'string' ? { snapshotKey: data.snapshotKey } : {}),
+        ...(typeof data.snapshotSeq === 'number' ? { snapshotSeq: data.snapshotSeq } : {}),
       };
     } catch (err) {
       return {
@@ -258,6 +330,7 @@ export class RelayHttpTransport implements SyncTransport {
     uploadUrl?: string;
     requiredHeaders?: Record<string, string>;
     statusCode?: number;
+    retryAfterMs?: number;
     error?: string;
   }> {
     if (!this.baseUrl) return { success: false, error: 'Server URL not configured' };
@@ -274,17 +347,27 @@ export class RelayHttpTransport implements SyncTransport {
         }),
       });
       if (!res.ok) {
+        const retryAfterMs = parseRetryAfterMs(res.headers?.get?.('Retry-After'));
         return {
           success: false,
           statusCode: res.status,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
           error: await res.text().catch(() => `HTTP ${res.status}`),
         };
       }
-      const data = (await res.json()) as {
-        blobKey: string;
-        uploadUrl: string;
+      const raw: unknown = await res.json();
+      const data = (raw && typeof raw === 'object' ? raw : {}) as {
+        blobKey?: unknown;
+        uploadUrl?: unknown;
         requiredHeaders?: Record<string, string>;
       };
+      if (typeof data.blobKey !== 'string' || typeof data.uploadUrl !== 'string') {
+        return {
+          success: false,
+          statusCode: res.status,
+          error: 'Presign upload response missing blobKey or uploadUrl',
+        };
+      }
       return {
         success: true,
         blobKey: data.blobKey,
@@ -300,6 +383,7 @@ export class RelayHttpTransport implements SyncTransport {
     success: boolean;
     urls?: Record<string, string>;
     statusCode?: number;
+    retryAfterMs?: number;
     error?: string;
   }> {
     if (!this.baseUrl) return { success: false, error: 'Server URL not configured' };
@@ -311,14 +395,24 @@ export class RelayHttpTransport implements SyncTransport {
         body: JSON.stringify({ blobKeys }),
       });
       if (!res.ok) {
+        const retryAfterMs = parseRetryAfterMs(res.headers?.get?.('Retry-After'));
         return {
           success: false,
           statusCode: res.status,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
           error: await res.text().catch(() => `HTTP ${res.status}`),
         };
       }
-      const data = (await res.json()) as { urls: Record<string, string> };
-      return { success: true, urls: data.urls };
+      const raw: unknown = await res.json();
+      const data = (raw && typeof raw === 'object' ? raw : {}) as { urls?: unknown };
+      if (!data.urls || typeof data.urls !== 'object' || Array.isArray(data.urls)) {
+        return {
+          success: false,
+          statusCode: res.status,
+          error: 'Presign download response missing urls map',
+        };
+      }
+      return { success: true, urls: data.urls as Record<string, string> };
     } catch (err) {
       return { success: false, error: (err as Error).message || 'Presign download failed' };
     }
@@ -353,6 +447,7 @@ export class RelayHttpTransport implements SyncTransport {
     minRetainedSeq?: number;
     prunedCount?: number;
     statusCode?: number;
+    retryAfterMs?: number;
     error?: string;
   }> {
     if (!this.baseUrl) return { success: false, error: 'Server URL not configured' };
@@ -364,13 +459,26 @@ export class RelayHttpTransport implements SyncTransport {
         body: JSON.stringify(params),
       });
       if (!res.ok) {
+        const retryAfterMs = parseRetryAfterMs(res.headers?.get?.('Retry-After'));
         return {
           success: false,
           statusCode: res.status,
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
           error: await res.text().catch(() => `HTTP ${res.status}`),
         };
       }
-      const data = (await res.json()) as { minRetainedSeq: number; prunedCount: number };
+      const raw: unknown = await res.json();
+      const data = (raw && typeof raw === 'object' ? raw : {}) as {
+        minRetainedSeq?: unknown;
+        prunedCount?: unknown;
+      };
+      if (typeof data.minRetainedSeq !== 'number' || typeof data.prunedCount !== 'number') {
+        return {
+          success: false,
+          statusCode: res.status,
+          error: 'Checkpoint response missing numeric minRetainedSeq or prunedCount',
+        };
+      }
       return {
         success: true,
         minRetainedSeq: data.minRetainedSeq,

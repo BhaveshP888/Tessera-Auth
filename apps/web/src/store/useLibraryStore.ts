@@ -758,9 +758,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     const res = engine.setMasterKey(b64);
     if (res.success) {
       get().logAudit('master_key_imported', 'success', {});
-      setTimeout(() => {
-        engine.sync(false);
-      }, 100);
+      scheduleSyncAndNotifyBridge();
     } else {
       get().logAudit('master_key_imported', 'error', {}, res.error);
     }
@@ -791,8 +789,18 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     if (res.success) {
       set({ vaultConfig: engine.getVaultConfig() });
       get().logAudit('master_key_imported', 'success', { backupRestored: true, count: res.restoredCount });
+      broadcastTabStateChange();
       if (engine.getAuthToken()) {
-        await engine.sync();
+        if (engine.getIsSyncing()) {
+          pendingFlushAfterCurrentSync = true;
+        } else {
+          const syncRes = await engine.sync();
+          recordSyncOutcome(syncRes);
+          if (syncRes.success) {
+            notifyExtensionBridge();
+            broadcastTabStateChange();
+          }
+        }
       }
     }
     return res;
@@ -818,9 +826,10 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
 
   restoreFromGist: async (gistId) => {
     const res = await engine.restoreFromGist(gistId);
-    set({ gistConfig: engine.getGistConfig() });
+    set({ gistConfig: engine.getGistConfig(), vaultConfig: engine.getVaultConfig() });
     if (res.success) {
       get().logAudit('master_key_imported', 'success', { action: 'gist_restore', count: res.restoredCount });
+      scheduleSyncAndNotifyBridge();
     } else {
       get().logAudit('master_key_imported', 'error', { action: 'gist_restore' }, res.error);
     }
@@ -911,10 +920,19 @@ if (typeof window !== 'undefined') {
       pendingFlushAfterCurrentSync = true;
       return;
     }
+    pendingFlushAfterCurrentSync = false;
     void engine
       .sync()
       .then((res) => {
         recordSyncOutcome(res);
+        if (res.success) {
+          notifyExtensionBridge();
+          broadcastTabStateChange();
+        }
+        if (pendingFlushAfterCurrentSync) {
+          pendingFlushAfterCurrentSync = false;
+          syncIfSignedIn();
+        }
       })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : 'Sync failed.';
@@ -983,11 +1001,12 @@ if (typeof window !== 'undefined') {
   });
 
   // Safety-net fallback poll: 60s while SSE is live, 15s while disconnected.
+  // Subtract 1s tolerance so slight setInterval jitter never doubles 15s -> 30s.
   let lastFallbackPollAt = Date.now();
   setInterval(() => {
     if (!engine.getAuthToken()) return;
     const minIntervalMs = syncStream.isConnected() ? 60_000 : 15_000;
-    if (Date.now() - lastFallbackPollAt < minIntervalMs) return;
+    if (Date.now() - lastFallbackPollAt < minIntervalMs - 1000) return;
     lastFallbackPollAt = Date.now();
     syncIfSignedIn();
   }, 15_000);

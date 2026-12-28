@@ -10,6 +10,9 @@ export interface SyncEventStreamOptions {
 
 const MIN_RECONNECT_DELAY_MS = 1000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
+const CONNECT_TIMEOUT_MS = 15_000;
+const KEEPALIVE_WATCHDOG_MS = 65_000;
+const PERMANENT_STOP_STATUSES = new Set([401, 403, 404, 405, 501]);
 
 /**
  * Parses SSE `data:` payloads from a single blank-line-delimited event block.
@@ -44,6 +47,8 @@ export class SyncEventStream {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private connected = false;
+  private connecting = false;
+  private permanentlyHalted = false;
   private backoffAttempt = 0;
 
   constructor(options: SyncEventStreamOptions) {
@@ -57,12 +62,15 @@ export class SyncEventStream {
   public start(): void {
     if (this.running) return;
     this.running = true;
+    this.permanentlyHalted = false;
     this.backoffAttempt = 0;
     void this.connectLoop();
   }
 
   public stop(): void {
     this.running = false;
+    this.connecting = false;
+    this.permanentlyHalted = false;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -75,11 +83,12 @@ export class SyncEventStream {
   }
 
   public reconnectNow(): void {
+    if (this.permanentlyHalted) return;
     if (!this.running) {
       this.start();
       return;
     }
-    if (this.connected) return;
+    if (this.connected || this.connecting) return;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -126,7 +135,18 @@ export class SyncEventStream {
     }
     const controller = new AbortController();
     this.abortController = controller;
+    this.connecting = true;
     const fetchImpl = this.options.fetchFn ?? globalThis.fetch;
+    let connectTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      controller.abort();
+    }, CONNECT_TIMEOUT_MS);
+    let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+    const resetWatchdog = () => {
+      if (watchdogTimer) clearTimeout(watchdogTimer);
+      watchdogTimer = setTimeout(() => {
+        controller.abort();
+      }, KEEPALIVE_WATCHDOG_MS);
+    };
 
     try {
       const response = await fetchImpl(`${serverUrl}/api/sync/events`, {
@@ -139,11 +159,18 @@ export class SyncEventStream {
         signal: controller.signal,
       });
 
+      if (connectTimer) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+      this.connecting = false;
+
       if (!response.ok || !response.body) {
         this.setConnected(false);
-        // Stop retrying only on permanent auth rejections; caller can refresh/restart after login.
-        if (response.status === 401 || response.status === 403) {
+        // Stop retrying on permanent auth/unsupported-endpoint rejections until restarted.
+        if (PERMANENT_STOP_STATUSES.has(response.status)) {
           this.running = false;
+          this.permanentlyHalted = true;
           if (response.status === 401) {
             this.options.onAuthExpired?.();
           }
@@ -164,6 +191,7 @@ export class SyncEventStream {
 
       this.backoffAttempt = 0;
       this.setConnected(true);
+      resetWatchdog();
       // Catch up immediately in case a push committed just before the stream attached.
       this.options.onSeqAdvanced(this.options.getCursor() + 1);
 
@@ -175,6 +203,7 @@ export class SyncEventStream {
       while (this.running && !controller.signal.aborted) {
         const { done, value } = await reader.read();
         if (done) break;
+        resetWatchdog();
         buffer += decoder.decode(value, { stream: true });
         if (buffer.length > MAX_SSE_BUFFER_CHARS) {
           buffer = '';
@@ -196,8 +225,17 @@ export class SyncEventStream {
     } catch {
       // Network disconnect or explicit abort — reconnect only if still running.
     } finally {
+      if (connectTimer) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+      if (watchdogTimer) {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
       if (this.abortController === controller) {
         this.abortController = null;
+        this.connecting = false;
         this.setConnected(false);
         if (this.running) {
           this.scheduleReconnect();
