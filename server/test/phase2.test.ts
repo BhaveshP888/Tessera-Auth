@@ -120,8 +120,8 @@ describe('Phase 2 Server Scaling & Hardening', () => {
       accepted: 1,
     });
 
-    // Batch > 100 deltas is rejected with 400
-    const tooMany = Array.from({ length: 101 }, (_, i) => makeDelta(`d-over-${i}`));
+    // Batch > 500 deltas is rejected with 400
+    const tooMany = Array.from({ length: 501 }, (_, i) => makeDelta(`d-over-${i}`));
     const pushOver = await app.inject({
       method: 'POST',
       url: '/api/sync/push',
