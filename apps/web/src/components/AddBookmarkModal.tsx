@@ -1,5 +1,17 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { X, Globe, Sparkles, Pin, Star, Lock, CheckCircle, Pencil } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  X,
+  Globe,
+  Sparkles,
+  Pin,
+  Star,
+  Lock,
+  CheckCircle,
+  Pencil,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+} from 'lucide-react';
 import type { Bookmark, Collection, Tag } from '@tessera/schemas';
 import {
   buildCollectionTree,
@@ -113,7 +125,11 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const [isVault, setIsVault] = useState(defaultIsVault);
   const [isFavorite, setIsFavorite] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
+  const [isAdvancedOpen, setIsAdvancedOpen] = useState(Boolean(bookmarkToEdit));
+  const [isFetchingPreview, setIsFetchingPreview] = useState(false);
   const [autofillStatus, setAutofillStatus] = useState<string | null>(null);
+  const lastFetchedUrlRef = useRef<string>('');
+  const [failedPreviewImg, setFailedPreviewImg] = useState<string | null>(null);
 
   const isEditingVaultLocked = Boolean(bookmarkToEdit?.isVault) && !isVaultUnlocked;
   const isVaultToggleLocked = !isVaultUnlocked && !isVault;
@@ -150,6 +166,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       setIsVault(Boolean(bookmarkToEdit.isVault));
       setIsFavorite(Boolean(bookmarkToEdit.isFavorite));
       setIsPinned(Boolean(bookmarkToEdit.isPinned));
+      setIsAdvancedOpen(true);
     } else if (shareDraft && (shareDraft.url || shareDraft.title || shareDraft.text)) {
       setUrl(shareDraft.url || '');
       setTitle(shareDraft.title || '');
@@ -162,6 +179,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       setIsVault(isVaultUnlocked ? defaultIsVault : false);
       setIsFavorite(false);
       setIsPinned(false);
+      setIsAdvancedOpen(Boolean(shareDraft.title || shareDraft.text));
     } else {
       setUrl('');
       setTitle('');
@@ -174,10 +192,24 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       setIsVault(isVaultUnlocked ? defaultIsVault : false);
       setIsFavorite(false);
       setIsPinned(false);
+      setIsAdvancedOpen(false);
     }
     setAutofillStatus(null);
+    setIsFetchingPreview(false);
+    setFailedPreviewImg(null);
+    lastFetchedUrlRef.current = '';
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, bookmarkToEdit, defaultIsVault, shareDraft, isVaultUnlocked, isEditingVaultLocked]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   const collectionOptions = useMemo(() => {
     const flat: Array<{ collection: Collection; depth: number }> = [];
@@ -234,17 +266,21 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     }
 
     if (isPrivateOrLocalHost(normalized)) {
+      lastFetchedUrlRef.current = normalized;
       setAutofillStatus('Filled locally from URL');
       setTimeout(() => setAutofillStatus(null), 2500);
       return;
     }
 
-    setAutofillStatus('Fetching page metadata directly from site…');
+    lastFetchedUrlRef.current = normalized;
+    setIsFetchingPreview(true);
+    setAutofillStatus('Fetching preview directly from site…');
     const result = await fetchHtmlMetadataLocally(normalized, {
-      timeoutMs: 4000,
+      timeoutMs: 4500,
       skipCacheRead: isVault,
       skipCacheWrite: isVault,
     });
+    setIsFetchingPreview(false);
     if (result.status === 'skipped') {
       setAutofillStatus('Filled locally from URL');
       setTimeout(() => setAutofillStatus(null), 2500);
@@ -253,8 +289,8 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     if (result.status === 'failed') {
       setAutofillStatus(
         result.isCorsOrNetwork
-          ? 'Filled from URL (site blocks direct browser fetch — save via the extension for full metadata)'
-          : 'Filled from URL — use the extension to capture full metadata on this site',
+          ? 'Saved URL locally (site blocks direct browser fetch — extension captures full previews)'
+          : 'Filled from URL — use the extension for full metadata on this site',
       );
       setTimeout(() => setAutofillStatus(null), 4500);
       return;
@@ -272,8 +308,9 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     }
     if (extracted.previewImageUrl && !hadPreview) {
       setPreviewImageUrl(extracted.previewImageUrl);
+      setFailedPreviewImg(null);
     }
-    setAutofillStatus('Captured page title, description & icon directly from site');
+    setAutofillStatus('Preview captured directly from site');
     setTimeout(() => setAutofillStatus(null), 3000);
   };
 
@@ -281,7 +318,16 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     e.preventDefault();
     try {
       const finalUrl = normalizeUrlString(url);
-      if (!finalUrl || !title.trim()) return;
+      if (!finalUrl) return;
+      let resolvedTitle = title.trim();
+      if (!resolvedTitle) {
+        try {
+          resolvedTitle = deriveReadableTitleFromUrl(new URL(finalUrl));
+        } catch {
+          resolvedTitle = finalUrl;
+        }
+      }
+      if (!resolvedTitle) return;
       if (isVault && !isVaultUnlocked) {
         setAutofillStatus('Unlock Private Vault before saving Vault items.');
         return;
@@ -304,7 +350,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
 
       const payload = {
         url: finalUrl,
-        title: title.trim(),
+        title: resolvedTitle,
         description: description.trim(),
         notes: notes.trim(),
         tags: finalTags,
@@ -412,77 +458,247 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
         <form
           onSubmit={handleSubmit}
           style={{
-            padding: '20px',
+            padding: '18px 20px',
             display: 'flex',
             flexDirection: 'column',
-            gap: '14px',
+            gap: '12px',
             overflowY: 'auto',
             flex: 1,
           }}
         >
-          {/* URL Input with Autofill button */}
+          {/* Primary quick-add URL box */}
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px' }}>
-              <label style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)' }}>
-                URL *
-              </label>
-              {autofillStatus && (
-                <span style={{ fontSize: '11px', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <CheckCircle size={11} />
-                  <span>{autofillStatus}</span>
-                </span>
-              )}
-            </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
               <input
                 type="text"
                 required
                 autoFocus
+                aria-label="Bookmark URL"
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                onBlur={() => {
-                  if (url && !title) handleAutofillFromUrl();
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  if (!e.target.value.trim()) {
+                    lastFetchedUrlRef.current = '';
+                  }
                 }}
-                placeholder="github.com/facebook/react or https://..."
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData('text')?.trim();
+                  if (!pasted || bookmarkToEdit) return;
+                  const normalized = normalizeUrlString(pasted);
+                  if (normalized !== lastFetchedUrlRef.current && /^https?:\/\/.+\..+/i.test(normalized)) {
+                    setTimeout(() => void handleAutofillFromUrl(normalized), 0);
+                  }
+                }}
+                onBlur={() => {
+                  const normalized = normalizeUrlString(url);
+                  if (
+                    url.trim() &&
+                    normalized !== lastFetchedUrlRef.current &&
+                    !bookmarkToEdit
+                  ) {
+                    void handleAutofillFromUrl(normalized);
+                  }
+                }}
+                placeholder="Paste a URL (e.g. github.com/facebook/react)…"
                 style={{
                   flex: 1,
-                  padding: '8px 12px',
+                  padding: '10px 12px',
                   borderRadius: 'var(--radius-sm)',
                   background: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                  fontSize: '13px',
+                  border: '1px solid var(--border-hover)',
+                  fontSize: '13.5px',
+                  color: 'var(--text-primary)',
                   outline: 'none',
                 }}
               />
               <button
                 type="button"
-                onClick={() => handleAutofillFromUrl()}
-                disabled={!url.trim()}
-                title="Derive title and favicon locally from the URL (no network request)"
+                onClick={() => void handleAutofillFromUrl()}
+                disabled={!url.trim() || isFetchingPreview}
+                title="Fetch title, description & preview directly from site (no proxy, zero-knowledge)"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   gap: '5px',
-                  padding: '8px 12px',
+                  padding: '10px 12px',
                   borderRadius: 'var(--radius-sm)',
                   background: 'var(--surface)',
                   border: '1px solid var(--border)',
                   fontSize: '12px',
                   fontWeight: 500,
                   color: 'var(--text-secondary)',
-                  cursor: !url.trim() ? 'not-allowed' : 'pointer',
+                  cursor: !url.trim() || isFetchingPreview ? 'not-allowed' : 'pointer',
+                  flexShrink: 0,
                 }}
               >
-                <Sparkles size={13} style={{ color: 'var(--accent)' }} />
-                <span>Autofill from URL</span>
+                {isFetchingPreview ? (
+                  <Loader2 size={13} className="animate-spin" style={{ color: 'var(--accent)' }} />
+                ) : (
+                  <Sparkles size={13} style={{ color: 'var(--accent)' }} />
+                )}
+                <span>{isFetchingPreview ? 'Fetching' : 'Fetch'}</span>
               </button>
             </div>
+            {autofillStatus && (
+              <div
+                style={{
+                  marginTop: '6px',
+                  fontSize: '11px',
+                  color: 'var(--text-muted)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                }}
+              >
+                <CheckCircle size={11} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                <span>{autofillStatus}</span>
+              </div>
+            )}
           </div>
 
+          {/* Compact live preview strip when metadata is available */}
+          {!isAdvancedOpen && (title.trim() || description.trim() || previewImageUrl.trim()) && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+                padding: '10px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--surface)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              {previewImageUrl.trim() && failedPreviewImg !== previewImageUrl.trim() && !isVault && (
+                <img
+                  src={previewImageUrl.trim()}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  onError={() => setFailedPreviewImg(previewImageUrl.trim())}
+                  style={{
+                    width: '68px',
+                    height: '44px',
+                    objectFit: 'cover',
+                    borderRadius: '4px',
+                    flexShrink: 0,
+                    background: 'var(--bg-secondary)',
+                  }}
+                />
+              )}
+              <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                  {faviconUrl && sanitizeFaviconUrl(faviconUrl, url) && !isVault && (
+                    <img
+                      src={sanitizeFaviconUrl(faviconUrl, url)}
+                      alt=""
+                      style={{ width: '13px', height: '13px', borderRadius: '2px', flexShrink: 0 }}
+                      onError={() => setFaviconUrl('')}
+                    />
+                  )}
+                  <span
+                    style={{
+                      fontSize: '12.5px',
+                      fontWeight: 600,
+                      color: 'var(--text-primary)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {title.trim() || url.trim()}
+                  </span>
+                </div>
+                {description.trim() && (
+                  <p
+                    style={{
+                      margin: 0,
+                      fontSize: '11.5px',
+                      color: 'var(--text-secondary)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {description.trim()}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Collapsible Advanced dropdown */}
+          {(() => {
+            const extraCount =
+              (collectionId ? 1 : 0) +
+              selectedTags.length +
+              (notes.trim() ? 1 : 0) +
+              (isPinned ? 1 : 0) +
+              (isFavorite ? 1 : 0) +
+              (isVault ? 1 : 0);
+            return (
+              <div
+                style={{
+                  border: '1px solid var(--border)',
+                  borderRadius: 'var(--radius-sm)',
+                  background: isAdvancedOpen ? 'transparent' : 'var(--bg-secondary)',
+                  overflow: 'hidden',
+                }}
+              >
+                <button
+                  type="button"
+                  aria-expanded={isAdvancedOpen}
+                  onClick={() => setIsAdvancedOpen((prev) => !prev)}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '8px 12px',
+                    background: 'transparent',
+                    color: 'var(--text-secondary)',
+                    fontSize: '12px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    {isAdvancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    <span>Advanced options</span>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 400 }}>
+                      (title, notes, collection, tags, vault)
+                    </span>
+                  </span>
+                  {extraCount > 0 && (
+                    <span
+                      style={{
+                        fontSize: '10.5px',
+                        fontFamily: 'var(--font-mono)',
+                        padding: '1px 6px',
+                        borderRadius: '999px',
+                        background: 'var(--accent-dim)',
+                        color: 'var(--accent-text)',
+                        fontWeight: 600,
+                      }}
+                    >
+                      {extraCount}
+                    </span>
+                  )}
+                </button>
+
+                {isAdvancedOpen && (
+                  <div
+                    style={{
+                      padding: '12px',
+                      borderTop: '1px solid var(--border)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '12px',
+                    }}
+                  >
           {/* Title */}
           <div>
             <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-              Title *
+              Title
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               {faviconUrl && sanitizeFaviconUrl(faviconUrl, url) && (
@@ -495,10 +711,9 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
               )}
               <input
                 type="text"
-                required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Title..."
+                placeholder="Auto-filled from page or URL..."
                 style={{
                   flex: 1,
                   padding: '8px 12px',
@@ -694,7 +909,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                       cursor: 'pointer',
                     }}
                   >
-                    #{tagName}
+                    {tagName}
                   </button>
                 );
               })}
@@ -737,6 +952,11 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
               </button>
             </div>
           </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Footer Actions */}
           <div

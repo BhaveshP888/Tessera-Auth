@@ -23,6 +23,7 @@ import { CollectionIcon } from './CollectionIcon.js';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
+import { startBookmarkDrag } from '../utils/bookmark-drag.js';
 
 export interface BookmarkCardProps {
   bookmark: Bookmark;
@@ -111,6 +112,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
 
   const [copied, setCopied] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
   const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
 
@@ -168,12 +170,20 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   if (isCompact) {
     return (
       <div
+        draggable
+        onDragStart={(e) => {
+          startBookmarkDrag(e, bookmark);
+          setIsDragging(true);
+        }}
+        onDragEnd={() => setIsDragging(false)}
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
         style={{
           display: 'flex',
           flexDirection: 'column',
           padding: '8px 14px',
+          opacity: isDragging ? 0.55 : 1,
+          cursor: 'grab',
           background: isSelected
             ? 'var(--surface-active)'
             : isHovered
@@ -253,6 +263,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                 href={safeHref}
                 target="_blank"
                 rel="noopener noreferrer"
+                draggable={false}
                 className="bookmark-compact-title"
                 style={{
                   fontSize: '13px',
@@ -308,7 +319,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  #{tag}
+                  {tag}
                 </button>
               ))}
             </div>
@@ -460,9 +471,17 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   // Grid Card Layout
   return (
     <div
+      draggable
+      onDragStart={(e) => {
+        startBookmarkDrag(e, bookmark);
+        setIsDragging(true);
+      }}
+      onDragEnd={() => setIsDragging(false)}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
+        opacity: isDragging ? 0.55 : 1,
+        cursor: 'grab',
         background: isSelected ? 'var(--surface-active)' : 'var(--surface)',
         border: `1px solid ${
           isSelected
@@ -729,6 +748,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
             href={safeHref}
             target="_blank"
             rel="noopener noreferrer"
+            draggable={false}
             style={{ display: 'block', marginBottom: '10px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--border)' }}
           >
             <img
@@ -736,6 +756,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               alt=""
               loading="lazy"
               decoding="async"
+              draggable={false}
               referrerPolicy="no-referrer"
               onError={() => {
                 failedPreviewUrls.add(safePreviewImage);
@@ -756,6 +777,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
           href={safeHref}
           target="_blank"
           rel="noopener noreferrer"
+          draggable={false}
           style={{
             fontSize: '14px',
             fontWeight: 600,
@@ -840,7 +862,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                 fontWeight: 500,
               }}
             >
-              #{tag}
+              {tag}
             </button>
           ))}
         </div>

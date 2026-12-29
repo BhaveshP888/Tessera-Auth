@@ -791,7 +791,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
               whiteSpace: 'nowrap',
             }}
           >
-            <span>#{storeSelectedTag}</span>
+            <span>{storeSelectedTag}</span>
             <X size={10} style={{ color: 'var(--text-muted)' }} />
           </button>
         )}

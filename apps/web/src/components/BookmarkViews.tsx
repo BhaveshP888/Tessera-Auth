@@ -25,6 +25,7 @@ import {
 import { CollectionIcon } from './CollectionIcon.js';
 import type { SortOption } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
+import { startBookmarkDrag } from '../utils/bookmark-drag.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
 
 const failedViewFaviconUrls = new Set<string>();
@@ -151,10 +152,13 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
 
   return (
     <article
+      draggable
+      onDragStart={(e) => startBookmarkDrag(e, bookmark)}
       style={{
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
+        cursor: 'grab',
         borderRadius: 'var(--radius-md)',
         background: isSelected ? 'var(--surface-active)' : 'var(--surface)',
         border: `1px solid ${
@@ -173,6 +177,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
         href={safeHttpUrl(bookmark.url) || '#'}
         target="_blank"
         rel="noopener noreferrer"
+        draggable={false}
         style={{
           position: 'relative',
           display: 'flex',
@@ -192,6 +197,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
             alt=""
             loading="lazy"
             decoding="async"
+            draggable={false}
             referrerPolicy="no-referrer"
             onError={() => {
               failedViewPreviewUrls.add(previewUrl);
@@ -490,7 +496,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
                   whiteSpace: 'nowrap',
                 }}
               >
-                #{tag}
+                {tag}
               </button>
             ))}
           </div>
@@ -787,8 +793,11 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
             return (
               <div
                 key={bookmark.id}
+                draggable
+                onDragStart={(e) => startBookmarkDrag(e, bookmark)}
                 style={{
                   padding: '10px 10px 8px 10px',
+                  cursor: 'grab',
                   borderBottom: isLast ? 'none' : '1px solid var(--border)',
                   background: isSelected ? 'var(--surface-active)' : 'transparent',
                   display: 'flex',
@@ -940,7 +949,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                           cursor: 'pointer',
                         }}
                       >
-                        #{tag}
+                        {tag}
                       </button>
                     ))}
                   </div>
@@ -1200,7 +1209,10 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
             return (
               <tr
                 key={bookmark.id}
+                draggable
+                onDragStart={(e) => startBookmarkDrag(e, bookmark)}
                 style={{
+                  cursor: 'grab',
                   background: isSelected ? 'var(--surface-active)' : 'transparent',
                 }}
               >
@@ -1346,7 +1358,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                           cursor: 'pointer',
                         }}
                       >
-                        #{tag}
+                        {tag}
                       </button>
                     ))}
                     {bookmark.tags.length > 2 && (

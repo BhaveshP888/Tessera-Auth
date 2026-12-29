@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bookmark as BookmarkIcon,
   Archive,
@@ -15,7 +15,7 @@ import {
   Share2,
   X,
 } from 'lucide-react';
-import type { Collection, Tag } from '@tessera/schemas';
+import type { Bookmark, Collection, Tag } from '@tessera/schemas';
 import {
   buildCollectionTree,
   getCollectionColor,
@@ -30,6 +30,20 @@ import {
 } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
+import { getDraggedBookmarkId, isBookmarkDragEvent } from '../utils/bookmark-drag.js';
+
+type SidebarDropTarget =
+  | { kind: 'library' }
+  | { kind: 'vault' }
+  | { kind: 'archive' }
+  | { kind: 'trash' }
+  | { kind: 'collection'; collectionId: string; name: string }
+  | { kind: 'tag'; name: string };
+
+interface PendingBookmarkDrop {
+  bookmark: Bookmark;
+  target: SidebarDropTarget;
+}
 
 export interface SidebarProps {
   viewFilter?: ViewFilter;
@@ -79,6 +93,9 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const storeUpdateCollection = useLibraryStore((s) => s.updateCollection);
   const storeDeleteCollection = useLibraryStore((s) => s.deleteCollection);
   const storeBookmarks = useLibraryStore((s) => s.bookmarks);
+  const storeUpdateBookmark = useLibraryStore((s) => s.updateBookmark);
+  const storeDeleteBookmark = useLibraryStore((s) => s.deleteBookmark);
+  const storeRestoreBookmark = useLibraryStore((s) => s.restoreBookmark);
   const storeTags = useLibraryStore((s) => s.tags);
   const storeSelectedTag = useLibraryStore((s) => s.selectedTag);
   const storeSetSelectedTag = useLibraryStore((s) => s.setSelectedTag);
@@ -152,6 +169,341 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const [editingCollection, setEditingCollection] = useState<Collection | null>(null);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [createModalParentId, setCreateModalParentId] = useState<string | null>(null);
+  const [activeDropKey, setActiveDropKey] = useState<string | null>(null);
+  const [pendingDrop, setPendingDrop] = useState<PendingBookmarkDrop | null>(null);
+
+  useEffect(() => {
+    if (!pendingDrop) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPendingDrop(null);
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [pendingDrop]);
+
+  const getDropHighlightStyle = (key: string): React.CSSProperties =>
+    activeDropKey === key
+      ? {
+          outline: '1.5px dashed var(--accent)',
+          outlineOffset: '-1px',
+          background: 'var(--accent-dim)',
+        }
+      : {};
+
+  const getDropHandlers = (key: string, target: SidebarDropTarget) => ({
+    onDragOver: (e: React.DragEvent) => {
+      if (!isBookmarkDragEvent(e.dataTransfer)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (activeDropKey !== key) setActiveDropKey(key);
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (activeDropKey !== key) return;
+      const related = e.relatedTarget as Node | null;
+      if (!related || !e.currentTarget.contains(related)) {
+        setActiveDropKey(null);
+      }
+    },
+    onDrop: (e: React.DragEvent) => {
+      if (!isBookmarkDragEvent(e.dataTransfer)) return;
+      e.preventDefault();
+      setActiveDropKey(null);
+      const bookmarkId = getDraggedBookmarkId(e.dataTransfer);
+      if (!bookmarkId) return;
+      const bookmark = storeBookmarks.find((b) => b.id === bookmarkId);
+      if (!bookmark) return;
+      setPendingDrop({ bookmark, target });
+    },
+  });
+
+  const describePendingDrop = (drop: PendingBookmarkDrop): {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    isDanger?: boolean;
+    blockedAction?: 'setup-vault' | 'unlock-vault' | 'noop';
+  } => {
+    const { bookmark, target } = drop;
+    const isLockedVaultItem = Boolean(bookmark.isVault) && !isVaultUnlocked;
+    const safeTitle = isLockedVaultItem ? 'Locked Vault Item' : bookmark.title || 'this bookmark';
+    const isTrashed = Boolean(bookmark.deletedAt);
+
+    if (isLockedVaultItem) {
+      return {
+        title: 'Private Vault is locked',
+        message: 'Unlock your Private Vault before moving or tagging this item.',
+        confirmLabel: 'Unlock Vault',
+        blockedAction: 'unlock-vault',
+      };
+    }
+
+    switch (target.kind) {
+      case 'library':
+        if (!isTrashed && !bookmark.isArchived && !bookmark.isVault) {
+          return {
+            title: 'Already in Library',
+            message: `"${safeTitle}" is already in your Library.`,
+            confirmLabel: 'Close',
+            blockedAction: 'noop',
+          };
+        }
+        return {
+          title: 'Move to Library',
+          message: isTrashed
+            ? `Restore "${safeTitle}" from Trash to your Library?`
+            : bookmark.isVault
+              ? `Move "${safeTitle}" out of Private Vault into your Library?`
+              : `Unarchive "${safeTitle}" and move it to your Library?`,
+          confirmLabel: isTrashed ? 'Restore to Library' : 'Move to Library',
+        };
+      case 'vault':
+        if (!isVaultConfigured) {
+          return {
+            title: 'Set up Private Vault',
+            message: `Set up your Private Vault before moving "${safeTitle}" into it.`,
+            confirmLabel: 'Set Up Vault',
+            blockedAction: 'setup-vault',
+          };
+        }
+        if (!isVaultUnlocked) {
+          return {
+            title: 'Unlock Private Vault',
+            message: `Unlock your Private Vault before moving "${safeTitle}" into it.`,
+            confirmLabel: 'Unlock Vault',
+            blockedAction: 'unlock-vault',
+          };
+        }
+        if (!isTrashed && bookmark.isVault) {
+          return {
+            title: 'Already in Private Vault',
+            message: `"${safeTitle}" is already stored in your Private Vault.`,
+            confirmLabel: 'Close',
+            blockedAction: 'noop',
+          };
+        }
+        return {
+          title: 'Move to Private Vault',
+          message: `Encrypt and move "${safeTitle}" into your Private Vault?${isTrashed ? ' It will also be restored from Trash.' : ''}`,
+          confirmLabel: 'Move to Vault',
+        };
+      case 'archive':
+        if (!isTrashed && bookmark.isArchived) {
+          return {
+            title: 'Already archived',
+            message: `"${safeTitle}" is already in Archive.`,
+            confirmLabel: 'Close',
+            blockedAction: 'noop',
+          };
+        }
+        return {
+          title: 'Move to Archive',
+          message: isTrashed
+            ? `Restore "${safeTitle}" from Trash and move it to Archive?`
+            : `Move "${safeTitle}" to Archive?`,
+          confirmLabel: 'Move to Archive',
+        };
+      case 'trash':
+        if (isTrashed) {
+          return {
+            title: 'Already in Trash',
+            message: `"${safeTitle}" is already in Trash.`,
+            confirmLabel: 'Close',
+            blockedAction: 'noop',
+          };
+        }
+        return {
+          title: 'Move to Trash',
+          message: `Move "${safeTitle}" to Trash? You can restore it later.`,
+          confirmLabel: 'Move to Trash',
+          isDanger: true,
+        };
+      case 'collection':
+        if (!isTrashed && bookmark.collectionId === target.collectionId) {
+          return {
+            title: 'Already in collection',
+            message: `"${safeTitle}" is already in "${target.name}".`,
+            confirmLabel: 'Close',
+            blockedAction: 'noop',
+          };
+        }
+        return {
+          title: `Move to "${target.name}"`,
+          message: isTrashed
+            ? `Restore "${safeTitle}" from Trash and move it to "${target.name}"?`
+            : `Move "${safeTitle}" into the "${target.name}" collection?`,
+          confirmLabel: 'Move Bookmark',
+        };
+      case 'tag': {
+        const lowerTag = target.name.toLowerCase();
+        const hasTag = (bookmark.tags || []).some((t) => t.toLowerCase() === lowerTag);
+        if (!isTrashed && hasTag) {
+          return {
+            title: 'Tag already applied',
+            message: `"${safeTitle}" already has the tag "${target.name}".`,
+            confirmLabel: 'Close',
+            blockedAction: 'noop',
+          };
+        }
+        return {
+          title: `Add tag "${target.name}"`,
+          message: isTrashed
+            ? `Restore "${safeTitle}" from Trash and add the tag "${target.name}"?`
+            : `Add the tag "${target.name}" to "${safeTitle}"?`,
+          confirmLabel: 'Add Tag',
+        };
+      }
+    }
+  };
+
+  const handleConfirmPendingDrop = () => {
+    if (!pendingDrop) return;
+    const { bookmark, target } = pendingDrop;
+    const details = describePendingDrop(pendingDrop);
+    setPendingDrop(null);
+
+    if (details.blockedAction === 'setup-vault') {
+      onOpenVaultSettingsModal();
+      return;
+    }
+    if (details.blockedAction === 'unlock-vault') {
+      onOpenVaultPinModal();
+      return;
+    }
+    if (details.blockedAction === 'noop') {
+      return;
+    }
+
+    const isTrashed = Boolean(bookmark.deletedAt);
+    switch (target.kind) {
+      case 'library':
+        if (isTrashed) storeRestoreBookmark(bookmark.id);
+        if (bookmark.isArchived || bookmark.isVault) {
+          storeUpdateBookmark(bookmark.id, {
+            ...(bookmark.isArchived ? { isArchived: false } : {}),
+            ...(bookmark.isVault ? { isVault: false } : {}),
+          });
+        }
+        break;
+      case 'vault':
+        if (isTrashed) storeRestoreBookmark(bookmark.id);
+        storeUpdateBookmark(bookmark.id, { isVault: true });
+        break;
+      case 'archive':
+        if (isTrashed) storeRestoreBookmark(bookmark.id);
+        storeUpdateBookmark(bookmark.id, { isArchived: true });
+        break;
+      case 'trash':
+        if (!isTrashed) storeDeleteBookmark(bookmark.id);
+        break;
+      case 'collection':
+        if (isTrashed) storeRestoreBookmark(bookmark.id);
+        storeUpdateBookmark(bookmark.id, { collectionId: target.collectionId });
+        break;
+      case 'tag': {
+        if (isTrashed) storeRestoreBookmark(bookmark.id);
+        const lower = target.name.toLowerCase();
+        const existingTags = bookmark.tags || [];
+        if (!existingTags.some((t) => t.toLowerCase() === lower)) {
+          storeUpdateBookmark(bookmark.id, { tags: [...existingTags, target.name] });
+        }
+        break;
+      }
+    }
+  };
+
+  const renderDropConfirmDialog = () => {
+    if (!pendingDrop) return null;
+    const info = describePendingDrop(pendingDrop);
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sidebar-drop-confirm-title"
+        onClick={() => setPendingDrop(null)}
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 90,
+          backgroundColor: 'rgba(5, 7, 12, 0.72)',
+          backdropFilter: 'blur(4px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '20px',
+        }}
+      >
+        <div
+          className="animate-modal"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            width: '100%',
+            maxWidth: '380px',
+            background: 'var(--surface-elevated)',
+            border: '1px solid var(--border-hover)',
+            borderRadius: 'var(--radius-lg)',
+            boxShadow: 'var(--shadow-lg)',
+            padding: '18px 20px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+            <h3
+              id="sidebar-drop-confirm-title"
+              style={{ margin: 0, fontSize: '14.5px', fontWeight: 600, color: 'var(--text-primary)' }}
+            >
+              {info.title}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setPendingDrop(null)}
+              aria-label="Cancel"
+              style={{ color: 'var(--text-muted)', padding: '2px', cursor: 'pointer' }}
+            >
+              <X size={15} />
+            </button>
+          </div>
+          <p style={{ margin: 0, fontSize: '12.5px', lineHeight: 1.5, color: 'var(--text-secondary)', wordBreak: 'break-word' }}>
+            {info.message}
+          </p>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+            {info.blockedAction !== 'noop' && (
+              <button
+                type="button"
+                onClick={() => setPendingDrop(null)}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 'var(--radius-sm)',
+                  color: 'var(--text-secondary)',
+                  fontSize: '12.5px',
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+            )}
+            <button
+              type="button"
+              autoFocus
+              onClick={handleConfirmPendingDrop}
+              style={{
+                padding: '6px 14px',
+                borderRadius: 'var(--radius-sm)',
+                background: info.isDanger ? '#ef4444' : 'var(--accent)',
+                color: info.isDanger ? '#fff' : '#030712',
+                fontSize: '12.5px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {info.confirmLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const collectionTree = React.useMemo(
     () => buildCollectionTree(collections || []),
@@ -280,6 +632,11 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
     return (
       <React.Fragment key={col.id}>
         <div
+          {...getDropHandlers(`col:${col.id}`, {
+            kind: 'collection',
+            collectionId: col.id,
+            name: col.name,
+          })}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -290,6 +647,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             paddingRight: '4px',
             paddingLeft: `${Math.min(node.depth, 6) * 12}px`,
             position: 'relative',
+            ...getDropHighlightStyle(`col:${col.id}`),
           }}
         >
           {hasChildren ? (
@@ -472,6 +830,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   // Compact Icon-Only Sidebar Mode (Desktop / Tablet only)
   if (isCollapsed) {
     return (
+      <>
       <aside
         style={{
           width: '56px',
@@ -492,6 +851,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
         {/* Library */}
         <button
           type="button"
+          {...getDropHandlers('library', { kind: 'library' })}
           onClick={() => {
             onSelectSection('library');
             onSelectView('all');
@@ -519,6 +879,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 ? 'var(--accent)'
                 : 'var(--text-secondary)',
             cursor: 'pointer',
+            ...getDropHighlightStyle('library'),
           }}
         >
           <BookmarkIcon size={17} style={{ color: 'var(--accent)' }} />
@@ -527,6 +888,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
         {/* Private Vault */}
         <button
           type="button"
+          {...getDropHandlers('vault', { kind: 'vault' })}
           onClick={handleVaultClick}
           title={isVaultUnlocked ? 'Private Vault (Unlocked)' : isVaultConfigured ? 'Private Vault (Locked)' : 'Setup Private Vault'}
           style={{
@@ -540,6 +902,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             boxShadow: activeSection === 'vault' ? 'inset 0 0 0 1px var(--border)' : 'none',
             color: activeSection === 'vault' ? 'var(--text-primary)' : 'var(--text-secondary)',
             cursor: 'pointer',
+            ...getDropHighlightStyle('vault'),
           }}
         >
           {isVaultUnlocked ? (
@@ -552,6 +915,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
         {/* Archive */}
         <button
           type="button"
+          {...getDropHandlers('archive', { kind: 'archive' })}
           onClick={() => {
             onSelectSection('library');
             onSelectView('archived');
@@ -570,6 +934,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             boxShadow: activeSection === 'library' && viewFilter === 'archived' ? 'inset 0 0 0 1px var(--border)' : 'none',
             color: activeSection === 'library' && viewFilter === 'archived' ? 'var(--text-primary)' : 'var(--text-secondary)',
             cursor: 'pointer',
+            ...getDropHighlightStyle('archive'),
           }}
         >
           <Archive size={17} style={{ color: 'var(--text-muted)' }} />
@@ -578,6 +943,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
         {/* Trash */}
         <button
           type="button"
+          {...getDropHandlers('trash', { kind: 'trash' })}
           onClick={() => {
             onSelectSection('library');
             onSelectView('trash');
@@ -607,6 +973,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 ? 'var(--text-primary)'
                 : 'var(--text-secondary)',
             cursor: 'pointer',
+            ...getDropHighlightStyle('trash'),
           }}
         >
           <Trash2 size={17} style={{ color: 'var(--text-muted)' }} />
@@ -678,6 +1045,11 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             <button
               key={col.id}
               type="button"
+              {...getDropHandlers(`col:${col.id}`, {
+                kind: 'collection',
+                collectionId: col.id,
+                name: col.name,
+              })}
               onClick={() => {
                 onSelectSection('library');
                 onSelectView('all');
@@ -695,6 +1067,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 background: isSelected ? 'var(--surface-active)' : 'transparent',
                 boxShadow: isSelected ? 'inset 0 0 0 1px var(--border)' : 'none',
                 cursor: 'pointer',
+                ...getDropHighlightStyle(`col:${col.id}`),
               }}
             >
               <CollectionIcon
@@ -719,12 +1092,13 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             <button
               key={tag.id}
               type="button"
+              {...getDropHandlers(`tag:${tag.name}`, { kind: 'tag', name: tag.name })}
               onClick={() => {
                 onSelectSection('library');
                 onSelectTag(isSelected ? null : tag.name);
                 onSelectCollection(null);
               }}
-              title={`Tag: #${tag.name}`}
+              title={`Tag: ${tag.name}`}
               style={{
                 width: '34px',
                 height: '26px',
@@ -739,13 +1113,16 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 fontWeight: 600,
                 border: '1px solid var(--border)',
                 cursor: 'pointer',
+                ...getDropHighlightStyle(`tag:${tag.name}`),
               }}
             >
-              #{tag.name.slice(0, 2)}
+              {tag.name.slice(0, 2)}
             </button>
           );
         })}
       </aside>
+      {renderDropConfirmDialog()}
+    </>
     );
   }
 
@@ -754,6 +1131,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
       {/* Primary Navigation */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', marginBottom: '20px' }}>
         <button
+          {...getDropHandlers('library', { kind: 'library' })}
           onClick={() => {
             onSelectSection('library');
             onSelectView('all');
@@ -781,6 +1159,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 : 'var(--text-secondary)',
             fontSize: '13px',
             fontWeight: 500,
+            ...getDropHighlightStyle('library'),
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -794,6 +1173,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
 
         {/* Private Vault Navigation Item */}
         <div
+          {...getDropHandlers('vault', { kind: 'vault' })}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -803,6 +1183,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             background: activeSection === 'vault' ? 'var(--surface-active)' : 'transparent',
             boxShadow: activeSection === 'vault' ? 'inset 0 0 0 1px var(--border)' : 'none',
             color: activeSection === 'vault' ? 'var(--text-primary)' : 'var(--text-secondary)',
+            ...getDropHighlightStyle('vault'),
           }}
         >
           <button
@@ -878,6 +1259,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
         </div>
 
         <button
+          {...getDropHandlers('archive', { kind: 'archive' })}
           onClick={() => {
             onSelectSection('library');
             onSelectView('archived');
@@ -896,6 +1278,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             color: activeSection === 'library' && viewFilter === 'archived' ? 'var(--text-primary)' : 'var(--text-secondary)',
             fontSize: '13px',
             fontWeight: 500,
+            ...getDropHighlightStyle('archive'),
           }}
         >
           <Archive size={15} style={{ color: 'var(--text-muted)' }} />
@@ -903,6 +1286,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
         </button>
 
         <button
+          {...getDropHandlers('trash', { kind: 'trash' })}
           onClick={() => {
             onSelectSection('library');
             onSelectView('trash');
@@ -931,6 +1315,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 : 'var(--text-secondary)',
             fontSize: '13px',
             fontWeight: 500,
+            ...getDropHighlightStyle('trash'),
           }}
         >
           <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1113,6 +1498,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             return (
               <div
                 key={tag.id}
+                {...getDropHandlers(`tag:${tag.name}`, { kind: 'tag', name: tag.name })}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -1124,6 +1510,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                   fontFamily: 'var(--font-mono)',
                   fontWeight: 500,
                   overflow: 'hidden',
+                  ...getDropHighlightStyle(`tag:${tag.name}`),
                 }}
               >
                 <button
@@ -1141,7 +1528,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                     fontSize: 'inherit',
                   }}
                 >
-                  #{tag.name}
+                  {tag.name}
                 </button>
                 {onDeleteTag && (
                   <button
@@ -1152,7 +1539,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                         onSelectTag(null);
                       }
                     }}
-                    title={`Delete tag #${tag.name}`}
+                    title={`Delete tag ${tag.name}`}
                     style={{
                       padding: '3px 4px',
                       color: isSelected ? '#030712' : 'var(--text-muted)',
@@ -1251,22 +1638,25 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
 
   // Full Expanded Sidebar Mode (Desktop / Tablet >= 721px)
   return (
-    <aside
-      style={{
-        width: '240px',
-        flexShrink: 0,
-        borderRight: '1px solid var(--border)',
-        background: 'var(--bg-secondary)',
-        display: 'flex',
-        flexDirection: 'column',
-        height: 'calc(100vh - 57px)',
-        overflowY: 'auto',
-        padding: '16px 12px',
-        userSelect: 'none',
-        contain: 'layout style',
-      }}
-    >
-      {renderNavigationContent()}
-    </aside>
+    <>
+      <aside
+        style={{
+          width: '240px',
+          flexShrink: 0,
+          borderRight: '1px solid var(--border)',
+          background: 'var(--bg-secondary)',
+          display: 'flex',
+          flexDirection: 'column',
+          height: 'calc(100vh - 57px)',
+          overflowY: 'auto',
+          padding: '16px 12px',
+          userSelect: 'none',
+          contain: 'layout style',
+        }}
+      >
+        {renderNavigationContent()}
+      </aside>
+      {renderDropConfirmDialog()}
+    </>
   );
 };
