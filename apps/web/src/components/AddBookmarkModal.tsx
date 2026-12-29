@@ -14,7 +14,6 @@ import {
   Image as ImageIcon,
   FileText,
   StickyNote,
-  Upload,
   Eye,
 } from 'lucide-react';
 import type { Bookmark, BookmarkKind, Collection, NoteTextFormat, Tag } from '@tessera/schemas';
@@ -150,10 +149,8 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const [isFetchingPreview, setIsFetchingPreview] = useState(false);
   const [autofillStatus, setAutofillStatus] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [isDragOverImage, setIsDragOverImage] = useState(false);
   const lastFetchedUrlRef = useRef<string>('');
   const [failedPreviewImg, setFailedPreviewImg] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isEditingVaultLocked = Boolean(bookmarkToEdit?.isVault) && !isVaultUnlocked;
   const isVaultToggleLocked = !isVaultUnlocked && !isVault;
@@ -476,7 +473,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
         return;
       }
       if (kind === 'image' && !finalUrl && !embeddedImage) {
-        setFormError('Paste an image from your clipboard, upload a file, or enter an image URL.');
+        setFormError('Paste an image from your clipboard or enter an image URL.');
         return;
       }
       if (finalUrl) {
@@ -936,22 +933,11 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
               />
 
               <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragOverImage(true);
-                }}
-                onDragLeave={() => setIsDragOverImage(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDragOverImage(false);
-                  const file = e.dataTransfer.files?.[0];
-                  if (file) void handleImageFile(file);
-                }}
                 style={{
                   padding: '14px',
                   borderRadius: 'var(--radius-sm)',
-                  border: `1.5px dashed ${isDragOverImage ? 'var(--accent)' : 'var(--border-hover)'}`,
-                  background: isDragOverImage ? 'var(--accent-dim)' : 'var(--bg-secondary)',
+                  border: '1.5px dashed var(--border-hover)',
+                  background: 'var(--bg-secondary)',
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
@@ -960,17 +946,6 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                   textAlign: 'center',
                 }}
               >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif"
-                  hidden
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) void handleImageFile(file);
-                    e.target.value = '';
-                  }}
-                />
                 {activeImagePreview && failedPreviewImg !== activeImagePreview ? (
                   <img
                     src={activeImagePreview}
@@ -985,50 +960,33 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                     }}
                   />
                 ) : (
-                  <Upload size={18} style={{ color: 'var(--text-muted)' }} />
+                  <ImageIcon size={18} style={{ color: 'var(--text-muted)' }} />
                 )}
                 <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
                   {isCompressingImage
                     ? 'Compressing image locally…'
                     : embeddedMeta
                       ? `${embeddedMeta.mimeType} · ${embeddedMeta.sizeLabel} · E2EE`
-                      : 'Press Ctrl+V to paste from clipboard, drag & drop, or choose an image'}
+                      : 'Press Ctrl+V to paste an image from your clipboard, or enter an image URL above'}
                 </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
+                {embeddedImage && (
                   <button
                     type="button"
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => {
+                      setEmbeddedImage('');
+                      setEmbeddedMeta(null);
+                    }}
                     style={{
                       padding: '5px 10px',
                       borderRadius: 'var(--radius-sm)',
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border)',
-                      color: 'var(--text-primary)',
+                      color: 'var(--text-muted)',
                       fontSize: '11.5px',
                       cursor: 'pointer',
                     }}
                   >
-                    Choose image
+                    Remove
                   </button>
-                  {embeddedImage && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEmbeddedImage('');
-                        setEmbeddedMeta(null);
-                      }}
-                      style={{
-                        padding: '5px 10px',
-                        borderRadius: 'var(--radius-sm)',
-                        color: 'var(--text-muted)',
-                        fontSize: '11.5px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Remove
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
             </div>
           )}
