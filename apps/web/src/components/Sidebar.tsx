@@ -283,7 +283,8 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             alignItems: 'center',
             justifyContent: 'space-between',
             borderRadius: 'var(--radius-sm)',
-            background: isSelected ? 'var(--surface-hover)' : 'transparent',
+            background: isSelected ? 'var(--surface-active)' : 'transparent',
+            boxShadow: isSelected ? 'inset 0 0 0 1px var(--border)' : 'none',
             paddingRight: '4px',
             paddingLeft: `${Math.min(node.depth, 6) * 12}px`,
             position: 'relative',
@@ -482,8 +483,12 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             borderRadius: 'var(--radius-sm)',
             background:
               activeSection === 'library' && viewFilter === 'all' && !selectedCollectionId && !selectedTag
-                ? 'var(--surface-hover)'
+                ? 'var(--surface-active)'
                 : 'transparent',
+            boxShadow:
+              activeSection === 'library' && viewFilter === 'all' && !selectedCollectionId && !selectedTag
+                ? 'inset 0 0 0 1px var(--border)'
+                : 'none',
             color:
               activeSection === 'library' && viewFilter === 'all' && !selectedCollectionId && !selectedTag
                 ? 'var(--accent)'
@@ -506,7 +511,8 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             alignItems: 'center',
             justifyContent: 'center',
             borderRadius: 'var(--radius-sm)',
-            background: activeSection === 'vault' ? 'var(--surface-hover)' : 'transparent',
+            background: activeSection === 'vault' ? 'var(--surface-active)' : 'transparent',
+            boxShadow: activeSection === 'vault' ? 'inset 0 0 0 1px var(--border)' : 'none',
             color: activeSection === 'vault' ? 'var(--text-primary)' : 'var(--text-secondary)',
             cursor: 'pointer',
           }}
@@ -535,7 +541,8 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             alignItems: 'center',
             justifyContent: 'center',
             borderRadius: 'var(--radius-sm)',
-            background: activeSection === 'library' && viewFilter === 'archived' ? 'var(--surface-hover)' : 'transparent',
+            background: activeSection === 'library' && viewFilter === 'archived' ? 'var(--surface-active)' : 'transparent',
+            boxShadow: activeSection === 'library' && viewFilter === 'archived' ? 'inset 0 0 0 1px var(--border)' : 'none',
             color: activeSection === 'library' && viewFilter === 'archived' ? 'var(--text-primary)' : 'var(--text-secondary)',
             cursor: 'pointer',
           }}
@@ -564,8 +571,12 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             borderRadius: 'var(--radius-sm)',
             background:
               activeSection === 'library' && viewFilter === 'trash'
-                ? 'var(--surface-hover)'
+                ? 'var(--surface-active)'
                 : 'transparent',
+            boxShadow:
+              activeSection === 'library' && viewFilter === 'trash'
+                ? 'inset 0 0 0 1px var(--border)'
+                : 'none',
             color:
               activeSection === 'library' && viewFilter === 'trash'
                 ? 'var(--text-primary)'
@@ -630,7 +641,8 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 alignItems: 'center',
                 justifyContent: 'center',
                 borderRadius: 'var(--radius-sm)',
-                background: isSelected ? 'var(--surface-hover)' : 'transparent',
+                background: isSelected ? 'var(--surface-active)' : 'transparent',
+                boxShadow: isSelected ? 'inset 0 0 0 1px var(--border)' : 'none',
                 cursor: 'pointer',
               }}
             >
@@ -706,8 +718,12 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             borderRadius: 'var(--radius-sm)',
             background:
               activeSection === 'library' && viewFilter === 'all' && !selectedCollectionId && !selectedTag
-                ? 'var(--surface-hover)'
+                ? 'var(--surface-active)'
                 : 'transparent',
+            boxShadow:
+              activeSection === 'library' && viewFilter === 'all' && !selectedCollectionId && !selectedTag
+                ? 'inset 0 0 0 1px var(--border)'
+                : 'none',
             color:
               activeSection === 'library' && viewFilter === 'all' && !selectedCollectionId && !selectedTag
                 ? 'var(--text-primary)'
@@ -733,7 +749,8 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             justifyContent: 'space-between',
             padding: '3px 6px 3px 10px',
             borderRadius: 'var(--radius-sm)',
-            background: activeSection === 'vault' ? 'var(--surface-hover)' : 'transparent',
+            background: activeSection === 'vault' ? 'var(--surface-active)' : 'transparent',
+            boxShadow: activeSection === 'vault' ? 'inset 0 0 0 1px var(--border)' : 'none',
             color: activeSection === 'vault' ? 'var(--text-primary)' : 'var(--text-secondary)',
           }}
         >
@@ -823,7 +840,8 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             gap: '8px',
             padding: '7px 10px',
             borderRadius: 'var(--radius-sm)',
-            background: activeSection === 'library' && viewFilter === 'archived' ? 'var(--surface-hover)' : 'transparent',
+            background: activeSection === 'library' && viewFilter === 'archived' ? 'var(--surface-active)' : 'transparent',
+            boxShadow: activeSection === 'library' && viewFilter === 'archived' ? 'inset 0 0 0 1px var(--border)' : 'none',
             color: activeSection === 'library' && viewFilter === 'archived' ? 'var(--text-primary)' : 'var(--text-secondary)',
             fontSize: '13px',
             fontWeight: 500,
@@ -850,8 +868,12 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             borderRadius: 'var(--radius-sm)',
             background:
               activeSection === 'library' && viewFilter === 'trash'
-                ? 'var(--surface-hover)'
+                ? 'var(--surface-active)'
                 : 'transparent',
+            boxShadow:
+              activeSection === 'library' && viewFilter === 'trash'
+                ? 'inset 0 0 0 1px var(--border)'
+                : 'none',
             color:
               activeSection === 'library' && viewFilter === 'trash'
                 ? 'var(--text-primary)'

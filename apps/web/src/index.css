@@ -50,7 +50,7 @@
     --bg: #ffffff;
     --bg-secondary: #f4f4f5;
     --surface: #ffffff;
-    --surface-hover: #f4f4f5;
+    --surface-hover: #ececef;
     --surface-active: #e4e4e7;
     --surface-elevated: #ffffff;
 
@@ -118,8 +118,8 @@
   --bg: #eff1f5;
   --bg-secondary: #e6e9ef;
   --surface: #ffffff;
-  --surface-hover: #e6e9ef;
-  --surface-active: #dce0e8;
+  --surface-hover: #dfe3eb;
+  --surface-active: #d5dae5;
   --surface-elevated: #ffffff;
   --border: rgba(76, 79, 105, 0.14);
   --border-hover: rgba(76, 79, 105, 0.28);
