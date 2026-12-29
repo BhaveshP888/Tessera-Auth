@@ -4,5 +4,5 @@
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Cache-Control: no-store
-  Permissions-Policy: camera=(), microphone=(), geolocation=(), interest-cohort=()
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
   Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://tessera-auth.onrender.com http://localhost:8787 http://127.0.0.1:8787; base-uri 'none'; form-action 'none'; frame-ancestors 'none'

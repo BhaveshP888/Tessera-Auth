@@ -78,7 +78,7 @@ const renderInline = (
             rel="noopener noreferrer nofollow ugc"
             referrerPolicy="no-referrer"
             style={{
-              color: accent.text,
+              color: 'var(--mosaic-accent-text)',
               textDecoration: 'underline',
               textUnderlineOffset: '2px',
             }}
@@ -262,7 +262,7 @@ const renderLinkTile = (
               fontSize: '11.5px',
               fontWeight: 700,
               fontFamily: 'var(--font-mono)',
-              color: accent.text,
+              color: 'var(--mosaic-accent-text)',
               flexShrink: 0,
             }}
           >
@@ -313,8 +313,8 @@ const renderLinkTile = (
               textTransform: 'uppercase',
               padding: '2px 6px',
               borderRadius: '999px',
-              background: accent.dim,
-              color: accent.text,
+              background: 'var(--mosaic-accent-dim)',
+              color: 'var(--mosaic-accent-text)',
               flexShrink: 0,
             }}
           >
@@ -393,7 +393,7 @@ const renderLinkTile = (
                   padding: '2px 6px',
                   borderRadius: '4px',
                   background: 'var(--surface-active)',
-                  color: accent.text,
+                  color: 'var(--mosaic-accent-text)',
                   flexShrink: 0,
                 }}
               >
@@ -410,8 +410,8 @@ const renderLinkTile = (
                   textTransform: 'uppercase',
                   padding: '2px 7px',
                   borderRadius: '999px',
-                  background: accent.dim,
-                  color: accent.text,
+                  background: 'var(--mosaic-accent-dim)',
+                  color: 'var(--mosaic-accent-text)',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -497,8 +497,8 @@ const renderLinkTile = (
             width: '38px',
             height: '38px',
             borderRadius: theme.radiusSm,
-            background: accent.dim,
-            color: accent.text,
+            background: 'var(--mosaic-accent-dim)',
+            color: 'var(--mosaic-accent-text)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -556,8 +556,8 @@ const renderLinkTile = (
                   textTransform: 'uppercase',
                   padding: '2px 7px',
                   borderRadius: '999px',
-                  background: accent.dim,
-                  color: accent.text,
+                  background: 'var(--mosaic-accent-dim)',
+                  color: 'var(--mosaic-accent-text)',
                   flexShrink: 0,
                 }}
               >
@@ -625,20 +625,24 @@ export const MosaicDocument: React.FC<MosaicDocumentProps> = ({
     [payload.blocks],
   );
 
-  const cssVars = theme.vars as React.CSSProperties;
+  const docStyle = {
+    ...(theme.vars as Record<string, string>),
+    '--mosaic-accent': accent.color,
+    '--mosaic-accent-dim': accent.dim,
+    '--mosaic-accent-light': accent.textLight,
+    '--mosaic-accent-dark': accent.textDark,
+    background: 'var(--bg)',
+    color: 'var(--text-primary)',
+    fontFamily: theme.fontBody,
+    borderRadius: preview ? theme.radiusMd : 0,
+    overflow: preview ? 'hidden' : undefined,
+  } as React.CSSProperties;
 
   return (
     <div
       className="mosaic-document"
       data-mosaic-theme={theme.id}
-      style={{
-        ...cssVars,
-        background: 'var(--bg)',
-        color: 'var(--text-primary)',
-        fontFamily: theme.fontBody,
-        borderRadius: preview ? theme.radiusMd : 0,
-        overflow: preview ? 'hidden' : undefined,
-      }}
+      style={docStyle}
     >
       {/* Subtle CSS-only accent header band */}
       <div
@@ -668,7 +672,7 @@ export const MosaicDocument: React.FC<MosaicDocumentProps> = ({
                 fontFamily: 'var(--font-mono)',
                 letterSpacing: '0.1em',
                 textTransform: 'uppercase',
-                color: accent.text,
+                color: 'var(--mosaic-accent-text)',
               }}
             >
               {payload.kicker.trim()}

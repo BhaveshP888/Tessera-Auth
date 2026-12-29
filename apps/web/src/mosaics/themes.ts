@@ -6,12 +6,14 @@ export type MosaicThemeId = 'tessera' | 'paper' | 'midnight';
 export interface MosaicAccentSwatch {
   id: string;
   label: string;
-  /** Primary accent color (used for borders, highlights, links). */
+  /** Primary accent color (used for borders, highlights, dots). */
   color: string;
   /** Soft translucent wash for badges and hover accents. */
   dim: string;
-  /** Accessible foreground color when placed on theme surface. */
-  text: string;
+  /** Accessible foreground color (>= 4.5:1) on light surfaces. */
+  textLight: string;
+  /** Accessible foreground color (>= 4.5:1) on dark surfaces. */
+  textDark: string;
 }
 
 export interface MosaicThemePreset {
@@ -52,11 +54,11 @@ export const MOSAIC_THEMES: ReadonlyArray<MosaicThemePreset> = [
       ['rgba(99, 102, 241, 0.14)', '#4f46e5'],
     ],
     accents: [
-      { id: 'violet', label: 'Violet', color: '#8b5cf6', dim: 'rgba(139, 92, 246, 0.14)', text: '#8b5cf6' },
-      { id: 'blue', label: 'Blue', color: '#3b82f6', dim: 'rgba(59, 130, 246, 0.14)', text: '#3b82f6' },
-      { id: 'emerald', label: 'Emerald', color: '#10b981', dim: 'rgba(16, 185, 129, 0.14)', text: '#10b981' },
-      { id: 'coral', label: 'Coral', color: '#f97316', dim: 'rgba(249, 115, 22, 0.14)', text: '#ea580c' },
-      { id: 'rose', label: 'Rose', color: '#f43f5e', dim: 'rgba(244, 63, 94, 0.14)', text: '#e11d48' },
+      { id: 'violet', label: 'Violet', color: '#8b5cf6', dim: 'rgba(139, 92, 246, 0.14)', textLight: '#6d28d9', textDark: '#c4b5fd' },
+      { id: 'blue', label: 'Blue', color: '#3b82f6', dim: 'rgba(59, 130, 246, 0.14)', textLight: '#1d4ed8', textDark: '#93c5fd' },
+      { id: 'emerald', label: 'Emerald', color: '#10b981', dim: 'rgba(16, 185, 129, 0.14)', textLight: '#047857', textDark: '#6ee7b7' },
+      { id: 'coral', label: 'Coral', color: '#f97316', dim: 'rgba(249, 115, 22, 0.14)', textLight: '#c2410c', textDark: '#fdba74' },
+      { id: 'rose', label: 'Rose', color: '#f43f5e', dim: 'rgba(244, 63, 94, 0.14)', textLight: '#be123c', textDark: '#fda4af' },
     ],
   },
   {
@@ -90,11 +92,11 @@ export const MOSAIC_THEMES: ReadonlyArray<MosaicThemePreset> = [
       ['#e2e0ec', '#443b73'],
     ],
     accents: [
-      { id: 'terracotta', label: 'Terracotta', color: '#c25934', dim: 'rgba(194, 89, 52, 0.13)', text: '#9e4120' },
-      { id: 'forest', label: 'Forest', color: '#2e6f4c', dim: 'rgba(46, 111, 76, 0.13)', text: '#215439' },
-      { id: 'cobalt', label: 'Cobalt', color: '#2c5282', dim: 'rgba(44, 82, 130, 0.13)', text: '#214068' },
-      { id: 'ochre', label: 'Ochre', color: '#a66e14', dim: 'rgba(166, 110, 20, 0.14)', text: '#7d520b' },
-      { id: 'burgundy', label: 'Burgundy', color: '#8c2d4a', dim: 'rgba(140, 45, 74, 0.13)', text: '#6e2139' },
+      { id: 'terracotta', label: 'Terracotta', color: '#c25934', dim: 'rgba(194, 89, 52, 0.13)', textLight: '#9e4120', textDark: '#9e4120' },
+      { id: 'forest', label: 'Forest', color: '#2e6f4c', dim: 'rgba(46, 111, 76, 0.13)', textLight: '#215439', textDark: '#215439' },
+      { id: 'cobalt', label: 'Cobalt', color: '#2c5282', dim: 'rgba(44, 82, 130, 0.13)', textLight: '#214068', textDark: '#214068' },
+      { id: 'ochre', label: 'Ochre', color: '#a66e14', dim: 'rgba(166, 110, 20, 0.14)', textLight: '#7d520b', textDark: '#7d520b' },
+      { id: 'burgundy', label: 'Burgundy', color: '#8c2d4a', dim: 'rgba(140, 45, 74, 0.13)', textLight: '#6e2139', textDark: '#6e2139' },
     ],
   },
   {
@@ -128,11 +130,11 @@ export const MOSAIC_THEMES: ReadonlyArray<MosaicThemePreset> = [
       ['rgba(129, 140, 248, 0.16)', '#a5b4fc'],
     ],
     accents: [
-      { id: 'sky', label: 'Sky', color: '#38bdf8', dim: 'rgba(56, 189, 248, 0.16)', text: '#7dd3fc' },
-      { id: 'lavender', label: 'Lavender', color: '#a78bfa', dim: 'rgba(167, 139, 250, 0.16)', text: '#c4b5fd' },
-      { id: 'mint', label: 'Mint', color: '#34d399', dim: 'rgba(52, 211, 153, 0.16)', text: '#6ee7b7' },
-      { id: 'gold', label: 'Gold', color: '#fbbf24', dim: 'rgba(251, 191, 36, 0.16)', text: '#fcd34d' },
-      { id: 'coral', label: 'Coral', color: '#fb7185', dim: 'rgba(251, 113, 133, 0.16)', text: '#fda4af' },
+      { id: 'sky', label: 'Sky', color: '#38bdf8', dim: 'rgba(56, 189, 248, 0.16)', textLight: '#0369a1', textDark: '#7dd3fc' },
+      { id: 'lavender', label: 'Lavender', color: '#a78bfa', dim: 'rgba(167, 139, 250, 0.16)', textLight: '#6d28d9', textDark: '#c4b5fd' },
+      { id: 'mint', label: 'Mint', color: '#34d399', dim: 'rgba(52, 211, 153, 0.16)', textLight: '#047857', textDark: '#6ee7b7' },
+      { id: 'gold', label: 'Gold', color: '#fbbf24', dim: 'rgba(251, 191, 36, 0.16)', textLight: '#92400e', textDark: '#fcd34d' },
+      { id: 'coral', label: 'Coral', color: '#fb7185', dim: 'rgba(251, 113, 133, 0.16)', textLight: '#be123c', textDark: '#fda4af' },
     ],
   },
 ];
