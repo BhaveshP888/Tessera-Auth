@@ -14,6 +14,7 @@ import { ManageAccountModal } from './components/ManageAccountModal.js';
 import { SettingsModal } from './components/SettingsModal.js';
 import { RefreshPreviewsModal } from './components/RefreshPreviewsModal.js';
 import { DuplicatesModal } from './components/DuplicatesModal.js';
+import { MyMosaicsPanel } from './components/MyMosaicsPanel.js';
 
 // Lazy-loaded modals for fast initial page load and true on-demand code splitting
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal.js').then((m) => ({ default: m.AddBookmarkModal })));
@@ -26,6 +27,7 @@ const CommandPalette = lazy(() => import('./components/CommandPalette.js').then(
 const AuthModal = lazy(() => import('./components/AuthModal.js').then((m) => ({ default: m.AuthModal })));
 const TwoFactorSettingsModal = lazy(() => import('./components/TwoFactorSettingsModal.js').then((m) => ({ default: m.TwoFactorSettingsModal })));
 const CreateMosaicModal = lazy(() => import('./components/CreateMosaicModal.js').then((m) => ({ default: m.CreateMosaicModal })));
+const AddToMosaicModal = lazy(() => import('./components/AddToMosaicModal.js').then((m) => ({ default: m.AddToMosaicModal })));
 
 export const App: React.FC = () => {
   const activeSection = useLibraryStore((s) => s.activeSection);
@@ -193,8 +195,38 @@ export const App: React.FC = () => {
               </div>
             </div>
           )}
-          {/* Vault locked hero state */}
-          {isViewingVault && !isVaultUnlocked ? (
+          {/* Mosaics Tab View */}
+          {activeSection === 'mosaics' ? (
+            <div
+              className="animate-fade"
+              style={{
+                maxWidth: '900px',
+                margin: '0 auto',
+                padding: '24px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '16px',
+              }}
+            >
+              <div>
+                <h1
+                  style={{
+                    fontSize: '20px',
+                    fontWeight: 700,
+                    letterSpacing: '-0.02em',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  Mosaics
+                </h1>
+                <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                  Unlisted, end-to-end encrypted pages of links and Markdown you can share anywhere.
+                </p>
+              </div>
+              <MyMosaicsPanel />
+            </div>
+          ) : /* Vault locked hero state */
+          isViewingVault && !isVaultUnlocked ? (
             <div
               className="animate-fade"
               style={{
@@ -479,6 +511,7 @@ export const App: React.FC = () => {
         {activeModal === 'auth' && <AuthModal />}
         {activeModal === '2fa-settings' && <TwoFactorSettingsModal />}
         {activeModal === 'create-mosaic' && <CreateMosaicModal />}
+        {activeModal === 'add-to-mosaic' && <AddToMosaicModal />}
       </Suspense>
 
       {/* Undo toast for soft-deleted bookmarks */}

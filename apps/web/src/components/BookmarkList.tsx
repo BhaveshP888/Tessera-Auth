@@ -22,6 +22,7 @@ import {
   Pin,
   Plus,
   RotateCcw,
+  Share2,
   SlidersHorizontal,
   Star,
   StickyNote,
@@ -113,6 +114,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const storeCollections = useLibraryStore((s) => s.collections);
   const storeBookmarks = useLibraryStore((s) => s.bookmarks);
   const storeIsVaultUnlocked = useLibraryStore((s) => s.isVaultUnlocked);
+  const activeSection = useLibraryStore((s) => s.activeSection);
   const activeFilters = useLibraryStore((s) => s.activeFilters);
   const toggleBookmarkFilter = useLibraryStore((s) => s.toggleBookmarkFilter);
   const clearBookmarkFilters = useLibraryStore((s) => s.clearBookmarkFilters);
@@ -849,6 +851,17 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
                 <Archive size={12} />
                 <span>Archive</span>
               </button>
+              {activeSection !== 'vault' && (
+                <button
+                  type="button"
+                  onClick={() => useUIStore.getState().openAddToMosaicModal(selectedArray)}
+                  style={toolbarButtonStyle}
+                  title="Add selected bookmarks to a new or existing Mosaic"
+                >
+                  <Share2 size={12} />
+                  <span>Add to Mosaic</span>
+                </button>
+              )}
               <select
                 aria-label="Move selected bookmarks to collection"
                 value={moveCollectionId}

@@ -105,6 +105,43 @@ export const sealMosaic = (payload: MosaicPayloadV1): SealMosaicResult => {
   };
 };
 
+export const resealMosaicWithKey = (
+  id: string,
+  shareKey: string,
+  payload: MosaicPayloadV1,
+): SealMosaicResult => {
+  if (!MOSAIC_ID_REGEX.test(id)) {
+    return { success: false, error: 'Invalid Mosaic ID.' };
+  }
+  const cleanKey = decodeURIComponent(shareKey.replace(/^#/, '').trim());
+  if (!MOSAIC_KEY_REGEX.test(cleanKey)) {
+    return { success: false, error: 'Invalid Mosaic share key.' };
+  }
+  const parsed = MosaicPayloadV1Schema.safeParse(payload);
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message || 'Invalid Mosaic payload',
+    };
+  }
+  const keyBytes = base64UrlToUint8Array(cleanKey);
+  if (keyBytes.byteLength !== MOSAIC_KEY_BYTE_LENGTH) {
+    return { success: false, error: 'Invalid decryption key length.' };
+  }
+  const { ciphertext, nonce } = sealRecord(keyBytes, parsed.data, buildMosaicAad(id));
+  const byteLength = estimateBase64ByteLength(ciphertext);
+  if (byteLength > MAX_MOSAIC_CIPHERTEXT_BYTES) {
+    return {
+      success: false,
+      error: `Mosaic exceeds the ${Math.floor(MAX_MOSAIC_CIPHERTEXT_BYTES / 1024)} KiB limit.`,
+    };
+  }
+  return {
+    success: true,
+    data: { id, shareKey: cleanKey, ciphertext, nonce, byteLength },
+  };
+};
+
 export type UnsealMosaicResult =
   | { success: true; data: MosaicPayloadV1 }
   | { success: false; error: string };

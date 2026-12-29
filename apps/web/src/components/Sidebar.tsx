@@ -58,8 +58,8 @@ export interface SidebarProps {
   onDeleteTag?: (nameOrId: string) => void;
   allBookmarksCount?: number;
   vaultBookmarksCount?: number;
-  activeSection?: 'library' | 'vault';
-  onSelectSection?: (section: 'library' | 'vault') => void;
+  activeSection?: 'library' | 'vault' | 'mosaics';
+  onSelectSection?: (section: 'library' | 'vault' | 'mosaics') => void;
   isVaultConfigured?: boolean;
   isVaultUnlocked?: boolean;
   onOpenVaultPinModal?: () => void;
@@ -639,6 +639,32 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
           )}
         </button>
 
+        {/* Mosaics */}
+        <button
+          type="button"
+          onClick={() => {
+            onSelectSection('mosaics');
+            onSelectCollection(null);
+            onSelectTag(null);
+          }}
+          title="Mosaics"
+          aria-label="Mosaics"
+          style={{
+            width: '38px',
+            height: '38px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: 'var(--radius-sm)',
+            background: activeSection === 'mosaics' ? 'var(--surface-active)' : 'transparent',
+            boxShadow: activeSection === 'mosaics' ? 'inset 0 0 0 1px var(--border)' : 'none',
+            color: activeSection === 'mosaics' ? 'var(--text-primary)' : 'var(--text-secondary)',
+            cursor: 'pointer',
+          }}
+        >
+          <Share2 size={17} style={{ color: activeSection === 'mosaics' ? 'var(--accent)' : 'var(--text-muted)' }} />
+        </button>
+
         {/* Divider */}
         {collections.length > 0 && (
           <div style={{ width: '24px', height: '1px', background: 'var(--border)', margin: '8px 0' }} />
@@ -916,6 +942,30 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
               {trashedBookmarksCount}
             </span>
           )}
+        </button>
+
+        <button
+          onClick={() => {
+            onSelectSection('mosaics');
+            onSelectCollection(null);
+            onSelectTag(null);
+            closeOnMobile();
+          }}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '7px 10px',
+            borderRadius: 'var(--radius-sm)',
+            background: activeSection === 'mosaics' ? 'var(--surface-active)' : 'transparent',
+            boxShadow: activeSection === 'mosaics' ? 'inset 0 0 0 1px var(--border)' : 'none',
+            color: activeSection === 'mosaics' ? 'var(--text-primary)' : 'var(--text-secondary)',
+            fontSize: '13px',
+            fontWeight: 500,
+          }}
+        >
+          <Share2 size={15} style={{ color: activeSection === 'mosaics' ? 'var(--accent)' : 'var(--text-muted)' }} />
+          <span>Mosaics</span>
         </button>
       </div>
 

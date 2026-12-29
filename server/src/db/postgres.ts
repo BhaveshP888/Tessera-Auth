@@ -1281,6 +1281,52 @@ export class PostgresDatabase implements ITesseraDatabase {
     };
   }
 
+  public async updateMosaic(params: {
+    userId: string;
+    id: string;
+    ciphertext: string;
+    nonce: string;
+    ownerMetaCiphertext: string;
+    ownerMetaNonce: string;
+    byteLength: number;
+  }): Promise<{ ok: true; byteLength: number } | { ok: false; reason: 'not_found' | 'gone' }> {
+    const existing = await this.pool.query(
+      `SELECT revoked_at, expires_at FROM mosaics WHERE id = $1 AND user_id = $2`,
+      [params.id, params.userId],
+    );
+    const row = existing.rows[0];
+    if (!row) return { ok: false, reason: 'not_found' };
+    if (
+      row['revoked_at'] != null ||
+      (row['expires_at'] != null && Date.parse(toIsoString(row['expires_at'])) <= Date.now())
+    ) {
+      return { ok: false, reason: 'gone' };
+    }
+    const updated = await this.pool.query(
+      `
+        UPDATE mosaics
+        SET ciphertext = $1,
+            nonce = $2,
+            owner_meta_ciphertext = $3,
+            owner_meta_nonce = $4,
+            byte_length = $5
+        WHERE id = $6 AND user_id = $7 AND revoked_at IS NULL
+        RETURNING byte_length
+      `,
+      [
+        params.ciphertext,
+        params.nonce,
+        params.ownerMetaCiphertext,
+        params.ownerMetaNonce,
+        params.byteLength,
+        params.id,
+        params.userId,
+      ],
+    );
+    if (updated.rows.length === 0) return { ok: false, reason: 'gone' };
+    return { ok: true, byteLength: Number(updated.rows[0]!['byte_length']) };
+  }
+
   public async revokeMosaic(
     userId: string,
     id: string,

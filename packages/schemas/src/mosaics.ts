@@ -84,6 +84,18 @@ export const CreateMosaicRequestSchema = z.object({
   expiry: MosaicExpiryOptionSchema.default('never'),
 });
 
+export const UpdateMosaicRequestSchema = z.object({
+  ciphertext: z.string().min(1).max(400_000),
+  nonce: z.string().min(16).max(64),
+  ownerMetaCiphertext: z.string().min(1).max(8_192),
+  ownerMetaNonce: z.string().min(16).max(64),
+});
+
+export const UpdateMosaicResponseSchema = z.object({
+  id: MosaicIdSchema,
+  byteLength: z.number().int().positive(),
+});
+
 export const CreateMosaicResponseSchema = z.object({
   id: MosaicIdSchema,
   byteLength: z.number().int().positive(),
@@ -126,6 +138,8 @@ export type MosaicPayloadV1 = z.infer<typeof MosaicPayloadV1Schema>;
 export type MosaicOwnerMetaV1 = z.infer<typeof MosaicOwnerMetaV1Schema>;
 export type MosaicExpiryOption = z.infer<typeof MosaicExpiryOptionSchema>;
 export type CreateMosaicRequest = z.infer<typeof CreateMosaicRequestSchema>;
+export type UpdateMosaicRequest = z.infer<typeof UpdateMosaicRequestSchema>;
+export type UpdateMosaicResponse = z.infer<typeof UpdateMosaicResponseSchema>;
 export type CreateMosaicResponse = z.infer<typeof CreateMosaicResponseSchema>;
 export type MosaicListItem = z.infer<typeof MosaicListItemSchema>;
 export type MosaicListResponse = z.infer<typeof MosaicListResponseSchema>;

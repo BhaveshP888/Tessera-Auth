@@ -5,6 +5,7 @@ import {
   MAX_MOSAIC_CIPHERTEXT_BYTES,
   MAX_MOSAIC_OWNER_META_BYTES,
   MosaicIdSchema,
+  UpdateMosaicRequestSchema,
   type MosaicExpiryOption,
 } from '@tessera/schemas';
 import type { ITesseraDatabase } from '../db/index.js';
@@ -140,6 +141,57 @@ export const registerMosaicRoutes = (
         revokedAt: row.revoked_at,
       })),
     };
+  });
+
+  app.put<{ Params: { id: string } }>('/api/mosaics/:id', async (request, reply) => {
+    const authUser = await getAuthenticatedUser(request.headers.authorization);
+    if (!authUser) {
+      return reply.status(401).send({ error: 'Authentication required' });
+    }
+
+    const allowed = await enforceUserRateLimit('mosaic-update', authUser.userId, 30, 60, reply);
+    if (!allowed) return;
+
+    const idCheck = MosaicIdSchema.safeParse(request.params.id);
+    if (!idCheck.success) {
+      return reply.status(400).send({ error: 'Invalid Mosaic ID' });
+    }
+
+    const parsed = UpdateMosaicRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.issues[0]?.message || 'Invalid update payload' });
+    }
+
+    const byteLength = estimateDecodedByteLength(parsed.data.ciphertext);
+    if (byteLength <= 0 || byteLength > MAX_MOSAIC_CIPHERTEXT_BYTES) {
+      return reply.status(413).send({
+        error: `Mosaic exceeds the ${Math.floor(MAX_MOSAIC_CIPHERTEXT_BYTES / 1024)} KiB limit.`,
+      });
+    }
+
+    const ownerMetaBytes = estimateDecodedByteLength(parsed.data.ownerMetaCiphertext);
+    if (ownerMetaBytes <= 0 || ownerMetaBytes > MAX_MOSAIC_OWNER_META_BYTES) {
+      return reply.status(400).send({ error: 'Invalid Mosaic metadata payload size.' });
+    }
+
+    const updated = await db.updateMosaic({
+      userId: authUser.userId,
+      id: idCheck.data,
+      ciphertext: parsed.data.ciphertext,
+      nonce: parsed.data.nonce,
+      ownerMetaCiphertext: parsed.data.ownerMetaCiphertext,
+      ownerMetaNonce: parsed.data.ownerMetaNonce,
+      byteLength,
+    });
+
+    if (!updated.ok) {
+      if (updated.reason === 'gone') {
+        return reply.status(410).send({ error: 'Mosaic is revoked or expired and cannot be updated.' });
+      }
+      return reply.status(404).send({ error: 'Mosaic not found' });
+    }
+
+    return { id: idCheck.data, byteLength: updated.byteLength };
   });
 
   app.delete<{ Params: { id: string } }>('/api/mosaics/:id', async (request, reply) => {

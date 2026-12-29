@@ -1450,6 +1450,52 @@ export class TesseraDatabase implements ITesseraDatabase {
     };
   }
 
+  public async updateMosaic(params: {
+    userId: string;
+    id: string;
+    ciphertext: string;
+    nonce: string;
+    ownerMetaCiphertext: string;
+    ownerMetaNonce: string;
+    byteLength: number;
+  }): Promise<{ ok: true; byteLength: number } | { ok: false; reason: 'not_found' | 'gone' }> {
+    await this.initTables();
+    const existing = await this.client.execute({
+      sql: `SELECT revoked_at, expires_at FROM mosaics WHERE id = ? AND user_id = ?`,
+      args: [params.id, params.userId],
+    });
+    const row = existing.rows[0];
+    if (!row) return { ok: false, reason: 'not_found' };
+    if (
+      row['revoked_at'] != null ||
+      (row['expires_at'] != null && Date.parse(String(row['expires_at'])) <= Date.now())
+    ) {
+      return { ok: false, reason: 'gone' };
+    }
+    const res = await this.client.execute({
+      sql: `
+        UPDATE mosaics
+        SET ciphertext = ?,
+            nonce = ?,
+            owner_meta_ciphertext = ?,
+            owner_meta_nonce = ?,
+            byte_length = ?
+        WHERE id = ? AND user_id = ? AND revoked_at IS NULL
+      `,
+      args: [
+        params.ciphertext,
+        params.nonce,
+        params.ownerMetaCiphertext,
+        params.ownerMetaNonce,
+        params.byteLength,
+        params.id,
+        params.userId,
+      ],
+    });
+    if ((res.rowsAffected ?? 0) === 0) return { ok: false, reason: 'gone' };
+    return { ok: true, byteLength: params.byteLength };
+  }
+
   public async revokeMosaic(
     userId: string,
     id: string,

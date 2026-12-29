@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
   deriveRecordKey,
   generateMasterKey,
+  resealMosaicWithKey,
   sealMosaic,
   sealMosaicOwnerMeta,
   unsealMosaic,
@@ -152,7 +153,67 @@ describe('Mosaics server API', () => {
       expect(meta.data.shareKey).toBe(sealed.shareKey);
     }
 
-    // IDOR: user B cannot revoke user A's Mosaic
+    // IDOR: user B cannot revoke or update user A's Mosaic
+    const idorUpdateRes = await app.inject({
+      method: 'PUT',
+      url: `/api/mosaics/${sealed.id}`,
+      headers: { authorization: `Bearer ${tokenB}` },
+      payload: {
+        ciphertext: sealed.ciphertext,
+        nonce: sealed.nonce,
+        ownerMetaCiphertext: ownerMeta.ciphertext,
+        ownerMetaNonce: ownerMeta.nonce,
+      },
+    });
+    expect(idorUpdateRes.statusCode).toBe(404);
+
+    // Owner updates in place keeping same ID & shareKey
+    const resealed = resealMosaicWithKey(sealed.id, sealed.shareKey, {
+      version: 1,
+      title: 'Top AI Sites',
+      intro: 'Updated intro',
+      createdAt: '2026-12-29T07:00:00.000Z',
+      blocks: [
+        { id: 'b1', type: 'link', url: 'https://example.com', title: 'Example' },
+        { id: 'b2', type: 'link', url: 'https://example.org', title: 'Second' },
+      ],
+    });
+    expect(resealed.success).toBe(true);
+    if (!resealed.success) return;
+    const updatedOwnerMeta = sealMosaicOwnerMeta(recordKey, sealed.id, {
+      version: 1,
+      title: 'Top AI Sites',
+      shareKey: sealed.shareKey,
+      isAnonymous: true,
+      blockCount: 2,
+    });
+    const updateRes = await app.inject({
+      method: 'PUT',
+      url: `/api/mosaics/${sealed.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        ciphertext: resealed.data.ciphertext,
+        nonce: resealed.data.nonce,
+        ownerMetaCiphertext: updatedOwnerMeta.ciphertext,
+        ownerMetaNonce: updatedOwnerMeta.nonce,
+      },
+    });
+    expect(updateRes.statusCode).toBe(200);
+
+    const afterUpdatePub = await app.inject({
+      method: 'GET',
+      url: `/api/mosaics/${sealed.id}`,
+    });
+    const afterUpdateBody = afterUpdatePub.json<{ ciphertext: string; nonce: string }>();
+    const afterUnsealed = unsealMosaic(
+      sealed.id,
+      sealed.shareKey,
+      afterUpdateBody.ciphertext,
+      afterUpdateBody.nonce,
+    );
+    expect(afterUnsealed.success).toBe(true);
+    if (afterUnsealed.success) expect(afterUnsealed.data.blocks).toHaveLength(2);
+
     const idorRes = await app.inject({
       method: 'DELETE',
       url: `/api/mosaics/${sealed.id}`,
@@ -174,6 +235,20 @@ describe('Mosaics server API', () => {
     });
     expect(goneRes.statusCode).toBe(410);
     expect(goneRes.json()).toEqual({ error: 'gone', reason: 'revoked' });
+
+    // Updating a revoked Mosaic returns 410 Gone
+    const updateRevokedRes = await app.inject({
+      method: 'PUT',
+      url: `/api/mosaics/${sealed.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        ciphertext: resealed.data.ciphertext,
+        nonce: resealed.data.nonce,
+        ownerMetaCiphertext: updatedOwnerMeta.ciphertext,
+        ownerMetaNonce: updatedOwnerMeta.nonce,
+      },
+    });
+    expect(updateRevokedRes.statusCode).toBe(410);
 
     const dbRow = await db.getMosaicById(sealed.id);
     expect(dbRow?.ciphertext).toBeNull();

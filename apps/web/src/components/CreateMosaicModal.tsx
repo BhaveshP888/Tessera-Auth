@@ -69,6 +69,7 @@ export const CreateMosaicModal: React.FC = () => {
   const closeModal = useUIStore((s) => s.closeModal);
   const openModal = useUIStore((s) => s.openModal);
   const sourceCollectionId = useUIStore((s) => s.mosaicSourceCollectionId);
+  const sourceBookmarkIds = useUIStore((s) => s.mosaicSourceBookmarkIds);
 
   const bookmarks = useLibraryStore((s) => s.bookmarks);
   const collections = useLibraryStore((s) => s.collections);
@@ -82,6 +83,28 @@ export const CreateMosaicModal: React.FC = () => {
   );
 
   const initialBlocks = useMemo<DraftBlock[]>(() => {
+    if (sourceBookmarkIds.length > 0) {
+      const idSet = new Set(sourceBookmarkIds);
+      const matching = bookmarks.filter(
+        (b) =>
+          idSet.has(b.id) &&
+          !b.deletedAt &&
+          !b.isVault &&
+          isSafeMosaicUrl(b.url),
+      );
+      if (matching.length > 0) {
+        return matching.map((b) => ({
+          id: makeId(),
+          type: 'link',
+          url: b.url,
+          title: b.title || b.url,
+          note: '',
+          body: '',
+          originalNote: b.notes?.trim() || undefined,
+        }));
+      }
+    }
+
     if (!sourceCollectionId) {
       return [
         {
@@ -114,7 +137,7 @@ export const CreateMosaicModal: React.FC = () => {
       body: '',
       originalNote: b.notes?.trim() || undefined,
     }));
-  }, [sourceCollectionId, bookmarks]);
+  }, [sourceCollectionId, sourceBookmarkIds, bookmarks]);
 
   const [title, setTitle] = useState(() => sourceCollection?.name || '');
   const [intro, setIntro] = useState(() => sourceCollection?.description || '');

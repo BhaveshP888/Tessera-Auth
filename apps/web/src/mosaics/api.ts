@@ -3,10 +3,13 @@ import {
   MosaicGoneResponseSchema,
   MosaicListResponseSchema,
   PublicMosaicResponseSchema,
+  UpdateMosaicResponseSchema,
   type CreateMosaicRequest,
   type CreateMosaicResponse,
   type MosaicListItem,
   type PublicMosaicResponse,
+  type UpdateMosaicRequest,
+  type UpdateMosaicResponse,
 } from '@tessera/schemas';
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -147,6 +150,44 @@ export const listMyMosaics = async (
       return { success: false, error: 'Malformed Mosaic list response.' };
     }
     return { success: true, data: parsed.data.mosaics };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Network error',
+    };
+  }
+};
+
+export const updateMosaicApi = async (
+  apiBaseUrl: string,
+  accessToken: string,
+  id: string,
+  payload: UpdateMosaicRequest,
+): Promise<MosaicApiResult<UpdateMosaicResponse>> => {
+  const base = getMosaicApiBaseUrl(apiBaseUrl);
+  try {
+    const res = await fetch(`${base}/api/mosaics/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const body: unknown = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errMsg =
+        body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
+          ? body.error
+          : `Update failed (${res.status}).`;
+      return { success: false, error: errMsg, status: res.status };
+    }
+    const parsed = UpdateMosaicResponseSchema.safeParse(body);
+    if (!parsed.success) {
+      return { success: false, error: 'Malformed server response.' };
+    }
+    return { success: true, data: parsed.data };
   } catch (err: unknown) {
     return {
       success: false,

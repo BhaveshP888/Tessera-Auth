@@ -267,7 +267,7 @@ export interface LibraryState {
   viewFilter: ViewFilter;
   activeFilters: BookmarkFilters;
   sortBy: SortOption;
-  activeSection: 'library' | 'vault';
+  activeSection: 'library' | 'vault' | 'mosaics';
   trashToast: { ids: string[]; message: string } | null;
 
   // Vault State
@@ -287,7 +287,7 @@ export interface LibraryState {
   toggleBookmarkFilter: (key: keyof BookmarkFilters) => void;
   clearBookmarkFilters: () => void;
   setSortBy: (sort: SortOption) => void;
-  setActiveSection: (section: 'library' | 'vault') => void;
+  setActiveSection: (section: 'library' | 'vault' | 'mosaics') => void;
   setSyncServerUrl: (url: string) => void;
   dismissStorageWriteError: () => void;
   dismissSyncError: () => void;

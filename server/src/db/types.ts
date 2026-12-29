@@ -274,6 +274,15 @@ export interface ITesseraDatabase {
   }): Promise<CreateMosaicDbResult>;
   listMosaicsForUser(userId: string, limit?: number): Promise<DbMosaic[]>;
   getMosaicById(id: string): Promise<DbMosaic | null>;
+  updateMosaic(params: {
+    userId: string;
+    id: string;
+    ciphertext: string;
+    nonce: string;
+    ownerMetaCiphertext: string;
+    ownerMetaNonce: string;
+    byteLength: number;
+  }): Promise<{ ok: true; byteLength: number } | { ok: false; reason: 'not_found' | 'gone' }>;
   revokeMosaic(
     userId: string,
     id: string,

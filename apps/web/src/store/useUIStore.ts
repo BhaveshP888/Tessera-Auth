@@ -24,7 +24,8 @@ export type ModalType =
   | 'settings'
   | 'refresh-previews'
   | 'duplicates'
-  | 'create-mosaic';
+  | 'create-mosaic'
+  | 'add-to-mosaic';
 
 export interface ShareDraft {
   url: string;
@@ -66,6 +67,7 @@ export interface UIState {
   activeModal: ModalType | null;
   editingBookmark: Bookmark | null;
   mosaicSourceCollectionId: string | null;
+  mosaicSourceBookmarkIds: string[];
   shareDraft: ShareDraft | null;
   theme: TesseraThemeId;
   uiFont: TesseraUiFontId;
@@ -78,7 +80,8 @@ export interface UIState {
   setViewLayout: (layout: ViewLayout) => void;
   openModal: (modal: ModalType) => void;
   openAddBookmarkModal: (bookmark?: Bookmark | null) => void;
-  openCreateMosaicModal: (collectionId?: string | null) => void;
+  openCreateMosaicModal: (collectionId?: string | null, bookmarkIds?: string[]) => void;
+  openAddToMosaicModal: (bookmarkIds: string[]) => void;
   closeModal: () => void;
   setShareDraft: (draft: ShareDraft | null) => void;
   setTheme: (theme: TesseraThemeId) => void;
@@ -102,6 +105,7 @@ export const useUIStore = create<UIState>()((set) => ({
   activeModal: null,
   editingBookmark: null,
   mosaicSourceCollectionId: null,
+  mosaicSourceBookmarkIds: [],
   shareDraft: null,
   theme: initialTheme,
   uiFont: initialUiFont,
@@ -121,10 +125,25 @@ export const useUIStore = create<UIState>()((set) => ({
   openModal: (activeModal) => set({ activeModal, editingBookmark: null }),
   openAddBookmarkModal: (bookmark = null) =>
     set({ activeModal: 'add', editingBookmark: bookmark }),
-  openCreateMosaicModal: (collectionId = null) =>
-    set({ activeModal: 'create-mosaic', mosaicSourceCollectionId: collectionId }),
+  openCreateMosaicModal: (collectionId = null, bookmarkIds = []) =>
+    set({
+      activeModal: 'create-mosaic',
+      mosaicSourceCollectionId: collectionId,
+      mosaicSourceBookmarkIds: bookmarkIds,
+    }),
+  openAddToMosaicModal: (bookmarkIds) =>
+    set({
+      activeModal: 'add-to-mosaic',
+      mosaicSourceCollectionId: null,
+      mosaicSourceBookmarkIds: bookmarkIds,
+    }),
   closeModal: () =>
-    set({ activeModal: null, editingBookmark: null, mosaicSourceCollectionId: null }),
+    set({
+      activeModal: null,
+      editingBookmark: null,
+      mosaicSourceCollectionId: null,
+      mosaicSourceBookmarkIds: [],
+    }),
   setShareDraft: (shareDraft) => set({ shareDraft }),
   setTheme: (theme) => {
     applyTheme(theme);
