@@ -11,4 +11,5 @@ export * from './metadata/backfill.js';
 export * from './metadata/cache.js';
 export * from './metadata/html-parser.js';
 export * from './mosaics/index.js';
+export * from './bookmarks/media-type.js';
 

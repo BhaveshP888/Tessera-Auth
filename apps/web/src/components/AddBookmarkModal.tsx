@@ -11,13 +11,23 @@ import {
   ChevronDown,
   ChevronRight,
   Loader2,
+  Image as ImageIcon,
+  FileText,
+  StickyNote,
+  Upload,
+  Eye,
 } from 'lucide-react';
-import type { Bookmark, Collection, Tag } from '@tessera/schemas';
+import type { Bookmark, BookmarkKind, Collection, NoteTextFormat, Tag } from '@tessera/schemas';
 import {
   buildCollectionTree,
+  deriveFilenameOrNoteTitle,
+  detectQuickAddKind,
   getCollectionSelectPrefix,
+  getEffectiveBookmarkKind,
   getOriginFaviconUrl,
   isPrivateOrLocalHost,
+  isSafeEmbeddedImageDataUri,
+  resolvePdfViewerTarget,
   sanitizeFaviconUrl,
   type CollectionTreeNode,
 } from '@tessera/core';
@@ -25,36 +35,33 @@ import {
 import { getEngine, useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
 import { fetchMetadataHybrid } from '../utils/metadata-proxy.js';
+import { compressImageForE2ee } from '../utils/image-compress.js';
+import { SafeMarkdownView } from './ItemViewerModal.js';
+
+export interface BookmarkFormPayload {
+  url: string;
+  title: string;
+  description?: string;
+  notes?: string;
+  tags?: string[];
+  collectionId?: string | null;
+  isVault?: boolean;
+  isFavorite?: boolean;
+  isPinned?: boolean;
+  faviconUrl?: string;
+  previewImageUrl?: string;
+  kind?: BookmarkKind;
+  textFormat?: NoteTextFormat;
+  noteBody?: string;
+  embeddedImage?: string;
+  mimeType?: string;
+}
 
 export interface AddBookmarkModalProps {
   isOpen?: boolean;
   onClose?: () => void;
-  onAdd?: (bookmark: {
-    url: string;
-    title: string;
-    description?: string;
-    notes?: string;
-    tags?: string[];
-    collectionId?: string | null;
-    isVault?: boolean;
-    isFavorite?: boolean;
-    isPinned?: boolean;
-    faviconUrl?: string;
-    previewImageUrl?: string;
-  }) => void;
-  onUpdate?: (id: string, updates: {
-    url: string;
-    title: string;
-    description?: string;
-    notes?: string;
-    tags?: string[];
-    collectionId?: string | null;
-    isVault?: boolean;
-    isFavorite?: boolean;
-    isPinned?: boolean;
-    faviconUrl?: string;
-    previewImageUrl?: string;
-  }) => void;
+  onAdd?: (bookmark: BookmarkFormPayload) => void;
+  onUpdate?: (id: string, updates: BookmarkFormPayload) => void;
   bookmarkToEdit?: Bookmark | null;
   collections?: Collection[];
   tags?: Tag[];
@@ -82,12 +89,18 @@ function deriveReadableTitleFromUrl(parsed: URL): string {
   return hostParts[0] ? hostParts[0].charAt(0).toUpperCase() + hostParts[0].slice(1) : host;
 }
 
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
 export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const storeIsOpen = useUIStore((s) => s.activeModal === 'add');
   const storeCloseModal = useUIStore((s) => s.closeModal);
   const storeBookmarkToEdit = useUIStore((s) => s.editingBookmark);
   const shareDraft = useUIStore((s) => s.shareDraft);
   const setShareDraft = useUIStore((s) => s.setShareDraft);
+  const usePreviewProxy = useUIStore((s) => s.usePreviewProxy);
 
   const storeAddBookmark = useLibraryStore((s) => s.addBookmark);
   const storeUpdateBookmark = useLibraryStore((s) => s.updateBookmark);
@@ -95,7 +108,6 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const storeTags = useLibraryStore((s) => s.tags);
   const storeIsVaultUnlocked = useLibraryStore((s) => s.isVaultUnlocked);
   const storeActiveSection = useLibraryStore((s) => s.activeSection);
-  const usePreviewProxy = useUIStore((s) => s.usePreviewProxy);
 
   const isOpen = props.isOpen !== undefined ? props.isOpen : storeIsOpen;
   const rawOnClose = props.onClose || storeCloseModal;
@@ -114,10 +126,18 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const defaultIsVault =
     props.defaultIsVault !== undefined ? props.defaultIsVault : storeActiveSection === 'vault';
 
+  const [kind, setKind] = useState<BookmarkKind>('link');
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [notes, setNotes] = useState('');
+  const [noteBody, setNoteBody] = useState('');
+  const [textFormat, setTextFormat] = useState<NoteTextFormat>('markdown');
+  const [isNotePreview, setIsNotePreview] = useState(false);
+  const [embeddedImage, setEmbeddedImage] = useState('');
+  const [embeddedMeta, setEmbeddedMeta] = useState<{ mimeType: string; sizeLabel: string } | null>(null);
+  const [isCompressingImage, setIsCompressingImage] = useState(false);
+  const [mimeType, setMimeType] = useState('');
   const [faviconUrl, setFaviconUrl] = useState('');
   const [previewImageUrl, setPreviewImageUrl] = useState('');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
@@ -129,8 +149,11 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(Boolean(bookmarkToEdit));
   const [isFetchingPreview, setIsFetchingPreview] = useState(false);
   const [autofillStatus, setAutofillStatus] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isDragOverImage, setIsDragOverImage] = useState(false);
   const lastFetchedUrlRef = useRef<string>('');
   const [failedPreviewImg, setFailedPreviewImg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isEditingVaultLocked = Boolean(bookmarkToEdit?.isVault) && !isVaultUnlocked;
   const isVaultToggleLocked = !isVaultUnlocked && !isVault;
@@ -138,11 +161,15 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   useEffect(() => {
     if (!isOpen) return;
     if (isEditingVaultLocked) {
-      // Immediately clear decrypted vault content from React state & close if auto-lock fires.
+      setKind('link');
       setUrl('');
       setTitle('');
       setDescription('');
       setNotes('');
+      setNoteBody('');
+      setEmbeddedImage('');
+      setEmbeddedMeta(null);
+      setMimeType('');
       setFaviconUrl('');
       setPreviewImageUrl('');
       setSelectedTags([]);
@@ -152,15 +179,27 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       setIsFavorite(false);
       setIsPinned(false);
       setAutofillStatus(null);
+      setFormError(null);
       onClose();
       return;
     }
     if (bookmarkToEdit) {
+      const effectiveKind = getEffectiveBookmarkKind(bookmarkToEdit);
+      setKind(effectiveKind);
       setUrl(bookmarkToEdit.url || '');
       setTitle(bookmarkToEdit.title || '');
       setDescription(bookmarkToEdit.description || '');
       setNotes(bookmarkToEdit.notes || '');
-      setFaviconUrl(sanitizeFaviconUrl(bookmarkToEdit.faviconUrl, bookmarkToEdit.url));
+      setNoteBody(bookmarkToEdit.noteBody || '');
+      setTextFormat(bookmarkToEdit.textFormat || 'plain');
+      setEmbeddedImage(isSafeEmbeddedImageDataUri(bookmarkToEdit.embeddedImage));
+      setEmbeddedMeta(
+        bookmarkToEdit.embeddedImage
+          ? { mimeType: bookmarkToEdit.mimeType || 'image/webp', sizeLabel: 'Stored E2EE' }
+          : null,
+      );
+      setMimeType(bookmarkToEdit.mimeType || '');
+      setFaviconUrl(bookmarkToEdit.url ? sanitizeFaviconUrl(bookmarkToEdit.faviconUrl, bookmarkToEdit.url) : '');
       setPreviewImageUrl(bookmarkToEdit.previewImageUrl || '');
       setSelectedTags(bookmarkToEdit.tags || []);
       setCollectionId(bookmarkToEdit.collectionId || null);
@@ -169,10 +208,17 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       setIsPinned(Boolean(bookmarkToEdit.isPinned));
       setIsAdvancedOpen(true);
     } else if (shareDraft && (shareDraft.url || shareDraft.title || shareDraft.text)) {
+      const detected = shareDraft.url ? detectQuickAddKind(shareDraft.url) : { kind: 'note' as const, textFormat: 'plain' as const };
+      setKind(detected.kind);
       setUrl(shareDraft.url || '');
       setTitle(shareDraft.title || '');
-      setDescription(shareDraft.text || '');
+      setDescription(shareDraft.url ? shareDraft.text || '' : '');
       setNotes('');
+      setNoteBody(shareDraft.url ? '' : shareDraft.text || '');
+      setTextFormat(detected.textFormat || 'markdown');
+      setEmbeddedImage('');
+      setEmbeddedMeta(null);
+      setMimeType('');
       setFaviconUrl('');
       setPreviewImageUrl('');
       setSelectedTags([]);
@@ -182,10 +228,16 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       setIsPinned(false);
       setIsAdvancedOpen(Boolean(shareDraft.title || shareDraft.text));
     } else {
+      setKind('link');
       setUrl('');
       setTitle('');
       setDescription('');
       setNotes('');
+      setNoteBody('');
+      setTextFormat('markdown');
+      setEmbeddedImage('');
+      setEmbeddedMeta(null);
+      setMimeType('');
       setFaviconUrl('');
       setPreviewImageUrl('');
       setSelectedTags([]);
@@ -195,8 +247,11 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       setIsPinned(false);
       setIsAdvancedOpen(false);
     }
+    setIsNotePreview(false);
     setAutofillStatus(null);
+    setFormError(null);
     setIsFetchingPreview(false);
+    setIsCompressingImage(false);
     setFailedPreviewImg(null);
     lastFetchedUrlRef.current = '';
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -235,6 +290,50 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     return u;
   };
 
+  const handleImageFile = async (file: File | Blob) => {
+    setFormError(null);
+    setIsCompressingImage(true);
+    setAutofillStatus('Compressing image on-device for E2EE sync…');
+    try {
+      const compressed = await compressImageForE2ee(file);
+      setKind('image');
+      setEmbeddedImage(compressed.dataUri);
+      setMimeType(compressed.mimeType);
+      setEmbeddedMeta({
+        mimeType: compressed.mimeType,
+        sizeLabel: `${formatByteSize(compressed.approxBytes)} · ${compressed.width}×${compressed.height}`,
+      });
+      setFailedPreviewImg(null);
+      if (!title.trim()) {
+        const name = file instanceof File ? file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim() : '';
+        setTitle(name || `Image ${new Date().toLocaleDateString()}`);
+      }
+      setAutofillStatus('Image compressed locally (will be end-to-end encrypted)');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to process image';
+      setFormError(msg);
+      setAutofillStatus(null);
+    } finally {
+      setIsCompressingImage(false);
+    }
+  };
+
+  const handleModalPaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (items) {
+      for (const item of Array.from(items)) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            void handleImageFile(blob);
+            return;
+          }
+        }
+      }
+    }
+  };
+
   const handleAutofillFromUrl = async (targetUrl?: string) => {
     const rawToFill = targetUrl || url;
     if (!rawToFill.trim()) return;
@@ -254,6 +353,31 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       return;
     }
 
+    const detected = detectQuickAddKind(normalized);
+    if (detected.kind === 'pdf') {
+      setKind('pdf');
+      setMimeType('application/pdf');
+      if (!title.trim()) {
+        setTitle(deriveFilenameOrNoteTitle({ kind: 'pdf', url: normalized }));
+      }
+      if (!faviconUrl.trim() && !isVault) {
+        setFaviconUrl(getOriginFaviconUrl(normalized));
+      }
+      const pdfInfo = resolvePdfViewerTarget(normalized);
+      setAutofillStatus(`${pdfInfo.label} detected — inline viewer ready`);
+      return;
+    }
+    if (detected.kind === 'image') {
+      setKind('image');
+      setPreviewImageUrl(normalized);
+      setFailedPreviewImg(null);
+      if (!title.trim()) {
+        setTitle(deriveFilenameOrNoteTitle({ kind: 'image', url: normalized }));
+      }
+      setAutofillStatus('Image link detected');
+      return;
+    }
+
     const hadTitle = Boolean(title.trim());
     const hadDescription = Boolean(description.trim());
     const hadFavicon = Boolean(faviconUrl.trim());
@@ -262,14 +386,13 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     if (!hadTitle) {
       setTitle(deriveReadableTitleFromUrl(parsed));
     }
-    if (!hadFavicon) {
+    if (!hadFavicon && !isVault) {
       setFaviconUrl(getOriginFaviconUrl(normalized));
     }
 
     if (isPrivateOrLocalHost(normalized)) {
       lastFetchedUrlRef.current = normalized;
       setAutofillStatus('Filled locally from URL');
-      setTimeout(() => setAutofillStatus(null), 2500);
       return;
     }
 
@@ -288,9 +411,9 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       timeoutMs: 4500,
     });
     setIsFetchingPreview(false);
+
     if (result.status === 'skipped') {
       setAutofillStatus('Filled locally from URL');
-      setTimeout(() => setAutofillStatus(null), 2500);
       return;
     }
     if (result.status === 'failed') {
@@ -301,20 +424,30 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
             : 'Site blocks direct fetch — enable Preview Fetch Proxy in Settings or use the extension'
           : 'Filled from URL — use the extension to capture full metadata on this site',
       );
-      setTimeout(() => setAutofillStatus(null), 5000);
+      return;
+    }
+
+    if (result.detectedKind === 'pdf') {
+      setKind('pdf');
+      setMimeType('application/pdf');
+      if (result.metadata.title && !hadTitle) setTitle(result.metadata.title);
+      setAutofillStatus('PDF document detected — inline viewer ready');
+      return;
+    }
+    if (result.detectedKind === 'image') {
+      setKind('image');
+      setMimeType(result.contentType || 'image/*');
+      setPreviewImageUrl(result.metadata.previewImageUrl || normalized);
+      setFailedPreviewImg(null);
+      if (result.metadata.title && !hadTitle) setTitle(result.metadata.title);
+      setAutofillStatus('Image link detected');
       return;
     }
 
     const extracted = result.metadata;
-    if (extracted.title && !hadTitle) {
-      setTitle(extracted.title.slice(0, 512));
-    }
-    if (extracted.description && !hadDescription) {
-      setDescription(extracted.description);
-    }
-    if (extracted.faviconUrl) {
-      setFaviconUrl(extracted.faviconUrl);
-    }
+    if (extracted.title && !hadTitle) setTitle(extracted.title.slice(0, 512));
+    if (extracted.description && !hadDescription) setDescription(extracted.description);
+    if (extracted.faviconUrl) setFaviconUrl(extracted.faviconUrl);
     if (extracted.previewImageUrl && !hadPreview) {
       setPreviewImageUrl(extracted.previewImageUrl);
       setFailedPreviewImg(null);
@@ -324,73 +457,95 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
         ? 'Preview captured via stateless proxy'
         : 'Preview captured directly from site',
     );
-    setTimeout(() => setAutofillStatus(null), 3000);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      const finalUrl = normalizeUrlString(url);
-      if (!finalUrl) return;
-      let resolvedTitle = title.trim();
-      if (!resolvedTitle) {
-        try {
-          resolvedTitle = deriveReadableTitleFromUrl(new URL(finalUrl));
-        } catch {
-          resolvedTitle = finalUrl;
-        }
-      }
-      if (!resolvedTitle) return;
-      if (isVault && !isVaultUnlocked) {
-        setAutofillStatus('Unlock Private Vault before saving Vault items.');
+    setFormError(null);
+
+    if (isVault && !isVaultUnlocked) {
+      setFormError('Unlock Private Vault before saving Vault items.');
+      return;
+    }
+
+    let finalUrl = '';
+    if (kind !== 'note') {
+      finalUrl = url.trim() ? normalizeUrlString(url) : '';
+      if ((kind === 'link' || kind === 'pdf') && !finalUrl) {
+        setFormError(kind === 'pdf' ? 'Enter a valid PDF URL.' : 'Enter a valid URL.');
         return;
       }
-
-      const sanitizedFavicon = sanitizeFaviconUrl(faviconUrl, finalUrl);
-      const safeFavicon = sanitizedFavicon || getOriginFaviconUrl(finalUrl);
-
-      // Collect any uncommitted tags in newTagInput
-      const finalTags = [...selectedTags];
-      if (newTagInput.trim()) {
-        const rawParts = newTagInput.split(/[\s,]+/);
-        for (const part of rawParts) {
-          const clean = part.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
-          if (clean && !finalTags.includes(clean)) {
-            finalTags.push(clean);
+      if (kind === 'image' && !finalUrl && !embeddedImage) {
+        setFormError('Paste an image from your clipboard, upload a file, or enter an image URL.');
+        return;
+      }
+      if (finalUrl) {
+        try {
+          const parsed = new URL(finalUrl);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            setFormError('Only http:// and https:// URLs are supported.');
+            return;
           }
+        } catch {
+          setFormError('Please enter a valid http(s) URL.');
+          return;
         }
       }
-
-      const payload = {
-        url: finalUrl,
-        title: resolvedTitle,
-        description: description.trim(),
-        notes: notes.trim(),
-        tags: finalTags,
-        collectionId: collectionId || null,
-        isVault: Boolean(isVault),
-        isFavorite: Boolean(isFavorite),
-        isPinned: Boolean(isPinned),
-        faviconUrl: safeFavicon,
-        previewImageUrl: previewImageUrl.trim(),
-      };
-
-      if (bookmarkToEdit && onUpdate) {
-        onUpdate(bookmarkToEdit.id, payload);
-      } else {
-        onAdd(payload);
-      }
-
-      onClose();
-    } catch (err) {
-      console.error('[AddBookmarkModal] Submit error:', err);
+    } else if (!noteBody.trim() && !title.trim()) {
+      setFormError('Write some text or Markdown to save a note.');
+      return;
     }
+
+    const resolvedTitle =
+      title.trim() ||
+      deriveFilenameOrNoteTitle({
+        kind,
+        url: finalUrl || undefined,
+        noteBody: noteBody.trim() || undefined,
+      });
+
+    const sanitizedFavicon =
+      kind === 'note' || !finalUrl
+        ? ''
+        : sanitizeFaviconUrl(faviconUrl, finalUrl) || getOriginFaviconUrl(finalUrl);
+
+    const finalTags = [...selectedTags];
+    if (newTagInput.trim()) {
+      for (const part of newTagInput.split(/[\s,]+/)) {
+        const clean = part.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
+        if (clean && !finalTags.includes(clean)) finalTags.push(clean);
+      }
+    }
+
+    const payload: BookmarkFormPayload = {
+      url: finalUrl,
+      title: resolvedTitle,
+      description: description.trim(),
+      notes: notes.trim(),
+      tags: finalTags,
+      collectionId: collectionId || null,
+      isVault: Boolean(isVault),
+      isFavorite: Boolean(isFavorite),
+      isPinned: Boolean(isPinned),
+      faviconUrl: sanitizedFavicon,
+      previewImageUrl: kind === 'image' && !embeddedImage ? finalUrl : previewImageUrl.trim(),
+      kind,
+      ...(kind === 'note' ? { textFormat, noteBody } : {}),
+      ...(kind === 'image' && embeddedImage ? { embeddedImage, mimeType: mimeType || 'image/webp' } : {}),
+      ...(kind === 'pdf' ? { mimeType: 'application/pdf' } : {}),
+    };
+
+    if (bookmarkToEdit && onUpdate) {
+      onUpdate(bookmarkToEdit.id, payload);
+    } else {
+      onAdd(payload);
+    }
+    onClose();
   };
 
   const handleAddCustomTag = () => {
-    const rawParts = newTagInput.split(/[\s,]+/);
     const newTags: string[] = [];
-    for (const part of rawParts) {
+    for (const part of newTagInput.split(/[\s,]+/)) {
       const clean = part.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
       if (clean && !selectedTags.includes(clean) && !newTags.includes(clean)) {
         newTags.push(clean);
@@ -403,12 +558,23 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   };
 
   const toggleTag = (tagName: string) => {
-    if (selectedTags.includes(tagName)) {
-      setSelectedTags(selectedTags.filter((t) => t !== tagName));
-    } else {
-      setSelectedTags([...selectedTags, tagName]);
-    }
+    setSelectedTags(
+      selectedTags.includes(tagName)
+        ? selectedTags.filter((t) => t !== tagName)
+        : [...selectedTags, tagName],
+    );
   };
+
+  const resolvedPdf = kind === 'pdf' && url.trim() ? resolvePdfViewerTarget(normalizeUrlString(url)) : null;
+  const activeImagePreview = embeddedImage || (kind === 'image' && url.trim() ? normalizeUrlString(url) : '');
+
+  const extraCount =
+    (collectionId ? 1 : 0) +
+    selectedTags.length +
+    (notes.trim() ? 1 : 0) +
+    (isPinned ? 1 : 0) +
+    (isFavorite ? 1 : 0) +
+    (isVault ? 1 : 0);
 
   return (
     <div
@@ -427,12 +593,13 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     >
       <div
         className="animate-modal"
+        onPaste={handleModalPaste}
         style={{
           background: 'var(--surface-elevated)',
           border: '1px solid var(--border-hover)',
           borderRadius: 'var(--radius-lg)',
           width: '100%',
-          maxWidth: '520px',
+          maxWidth: '540px',
           maxHeight: 'calc(100vh - 48px)',
           display: 'flex',
           flexDirection: 'column',
@@ -447,7 +614,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '16px 20px',
+            padding: '15px 20px',
             borderBottom: '1px solid var(--border)',
             flexShrink: 0,
           }}
@@ -459,10 +626,10 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
               <Globe size={16} style={{ color: 'var(--accent)' }} />
             )}
             <span style={{ fontSize: '14.5px', fontWeight: 600 }}>
-              {bookmarkToEdit ? 'Edit Bookmark' : 'Add Bookmark'}
+              {bookmarkToEdit ? 'Edit Item' : 'Add to Tessera'}
             </span>
           </div>
-          <button onClick={onClose} style={{ color: 'var(--text-muted)', padding: '4px' }}>
+          <button type="button" onClick={onClose} style={{ color: 'var(--text-muted)', padding: '4px' }}>
             <X size={16} />
           </button>
         </div>
@@ -471,7 +638,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
         <form
           onSubmit={handleSubmit}
           style={{
-            padding: '18px 20px',
+            padding: '16px 20px',
             display: 'flex',
             flexDirection: 'column',
             gap: '12px',
@@ -480,98 +647,427 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
             flex: 1,
           }}
         >
-          {/* Primary quick-add URL box */}
-          <div>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          {/* Compact type switcher */}
+          <div
+            role="tablist"
+            aria-label="Item type"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+              gap: '4px',
+              padding: '3px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border)',
+              flexShrink: 0,
+            }}
+          >
+            {(
+              [
+                { id: 'link', label: 'Link', icon: <Globe size={13} /> },
+                { id: 'note', label: 'Note', icon: <StickyNote size={13} /> },
+                { id: 'image', label: 'Image', icon: <ImageIcon size={13} /> },
+                { id: 'pdf', label: 'PDF', icon: <FileText size={13} /> },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                role="tab"
+                aria-selected={kind === opt.id}
+                onClick={() => {
+                  setKind(opt.id);
+                  setFormError(null);
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                  padding: '6px 8px',
+                  borderRadius: '4px',
+                  fontSize: '12px',
+                  fontWeight: 500,
+                  background: kind === opt.id ? 'var(--surface-active)' : 'transparent',
+                  color: kind === opt.id ? 'var(--text-primary)' : 'var(--text-muted)',
+                  border: kind === opt.id ? '1px solid var(--border-hover)' : '1px solid transparent',
+                  cursor: 'pointer',
+                }}
+              >
+                {opt.icon}
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Link / PDF input */}
+          {(kind === 'link' || kind === 'pdf') && (
+            <div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label={kind === 'pdf' ? 'PDF URL' : 'Bookmark URL'}
+                  value={url}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setUrl(nextVal);
+                    setFormError(null);
+                    if (!nextVal.trim()) lastFetchedUrlRef.current = '';
+                  }}
+                  onPaste={(e) => {
+                    if (bookmarkToEdit) return;
+                    const pasted = e.clipboardData?.getData('text')?.trim();
+                    if (!pasted) return;
+                    const detected = detectQuickAddKind(pasted);
+                    if (detected.kind === 'note') {
+                      e.preventDefault();
+                      setKind('note');
+                      setNoteBody(pasted);
+                      setTextFormat(detected.textFormat || 'plain');
+                      setUrl('');
+                      setAutofillStatus(
+                        detected.textFormat === 'markdown'
+                          ? 'Detected Markdown note'
+                          : 'Detected text note',
+                      );
+                      return;
+                    }
+                    if (detected.normalizedUrl && detected.normalizedUrl !== lastFetchedUrlRef.current) {
+                      setTimeout(() => void handleAutofillFromUrl(detected.normalizedUrl), 0);
+                    }
+                  }}
+                  onBlur={() => {
+                    const normalized = normalizeUrlString(url);
+                    if (url.trim() && normalized !== lastFetchedUrlRef.current && !bookmarkToEdit) {
+                      void handleAutofillFromUrl(normalized);
+                    }
+                  }}
+                  placeholder={
+                    kind === 'pdf'
+                      ? 'Paste any PDF link (.pdf, arXiv, Drive, Dropbox, GitHub)…'
+                      : 'Paste a URL, PDF, image link, write a note, or Ctrl+V an image…'
+                  }
+                  style={{
+                    flex: 1,
+                    padding: '10px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border-hover)',
+                    fontSize: '13.5px',
+                    color: 'var(--text-primary)',
+                    outline: 'none',
+                  }}
+                />
+                {kind === 'link' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleAutofillFromUrl()}
+                    disabled={!url.trim() || isFetchingPreview}
+                    title="Fetch title, description & preview"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '10px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      fontSize: '12px',
+                      fontWeight: 500,
+                      color: 'var(--text-secondary)',
+                      cursor: !url.trim() || isFetchingPreview ? 'not-allowed' : 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {isFetchingPreview ? (
+                      <Loader2 size={13} className="animate-spin" style={{ color: 'var(--accent)' }} />
+                    ) : (
+                      <Sparkles size={13} style={{ color: 'var(--accent)' }} />
+                    )}
+                    <span>{isFetchingPreview ? 'Fetching' : 'Fetch'}</span>
+                  </button>
+                )}
+              </div>
+              {resolvedPdf && (
+                <div style={{ marginTop: '6px', fontSize: '11px', color: 'var(--accent-text)' }}>
+                  {resolvedPdf.label} · Inline viewer ready
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Note (Plain Text & Markdown) editor */}
+          {kind === 'note' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flexShrink: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <div
+                  role="group"
+                  aria-label="Note format"
+                  style={{
+                    display: 'inline-flex',
+                    padding: '2px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  {(['plain', 'markdown'] as const).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      aria-pressed={textFormat === fmt}
+                      onClick={() => {
+                        setTextFormat(fmt);
+                        if (fmt === 'plain') setIsNotePreview(false);
+                      }}
+                      style={{
+                        padding: '3px 9px',
+                        borderRadius: '4px',
+                        fontSize: '11.5px',
+                        fontWeight: 500,
+                        background: textFormat === fmt ? 'var(--surface-active)' : 'transparent',
+                        color: textFormat === fmt ? 'var(--text-primary)' : 'var(--text-muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {fmt === 'plain' ? 'Plain Text' : 'Markdown'}
+                    </button>
+                  ))}
+                </div>
+                {textFormat === 'markdown' && (
+                  <button
+                    type="button"
+                    onClick={() => setIsNotePreview((p) => !p)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 9px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: isNotePreview ? 'var(--accent-dim)' : 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      color: isNotePreview ? 'var(--accent-text)' : 'var(--text-secondary)',
+                      fontSize: '11.5px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Eye size={12} />
+                    <span>{isNotePreview ? 'Edit' : 'Preview'}</span>
+                  </button>
+                )}
+              </div>
+
+              {isNotePreview && textFormat === 'markdown' ? (
+                <div
+                  style={{
+                    minHeight: '140px',
+                    maxHeight: '280px',
+                    overflowY: 'auto',
+                    padding: '12px 14px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  {noteBody.trim() ? (
+                    <SafeMarkdownView source={noteBody} />
+                  ) : (
+                    <span style={{ color: 'var(--text-muted)', fontSize: '12.5px' }}>
+                      Nothing to preview yet.
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <textarea
+                  autoFocus
+                  rows={6}
+                  aria-label="Note content"
+                  value={noteBody}
+                  onChange={(e) => {
+                    setNoteBody(e.target.value);
+                    setFormError(null);
+                  }}
+                  placeholder={
+                    textFormat === 'markdown'
+                      ? '# Heading\n\nWrite Markdown notes (end-to-end encrypted)…'
+                      : 'Write a note (end-to-end encrypted)…'
+                  }
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border-hover)',
+                    fontSize: '13px',
+                    lineHeight: 1.55,
+                    fontFamily: textFormat === 'markdown' ? 'var(--font-mono)' : 'var(--font-sans)',
+                    color: 'var(--text-primary)',
+                    resize: 'vertical',
+                    outline: 'none',
+                  }}
+                />
+              )}
+            </div>
+          )}
+
+          {/* Image link / clipboard paste / drop zone */}
+          {kind === 'image' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', flexShrink: 0 }}>
               <input
                 type="text"
-                required
-                autoFocus
-                aria-label="Bookmark URL"
+                aria-label="Image URL"
                 value={url}
                 onChange={(e) => {
                   setUrl(e.target.value);
-                  if (!e.target.value.trim()) {
-                    lastFetchedUrlRef.current = '';
-                  }
+                  setFormError(null);
                 }}
-                onPaste={(e) => {
-                  const pasted = e.clipboardData?.getData('text')?.trim();
-                  if (!pasted || bookmarkToEdit) return;
-                  const normalized = normalizeUrlString(pasted);
-                  if (normalized !== lastFetchedUrlRef.current && /^https?:\/\/.+\..+/i.test(normalized)) {
-                    setTimeout(() => void handleAutofillFromUrl(normalized), 0);
-                  }
-                }}
-                onBlur={() => {
-                  const normalized = normalizeUrlString(url);
-                  if (
-                    url.trim() &&
-                    normalized !== lastFetchedUrlRef.current &&
-                    !bookmarkToEdit
-                  ) {
-                    void handleAutofillFromUrl(normalized);
-                  }
-                }}
-                placeholder="Paste a URL (e.g. github.com/facebook/react)…"
+                placeholder="Paste an image URL (https://…/photo.png) or Ctrl+V an image…"
                 style={{
-                  flex: 1,
-                  padding: '10px 12px',
+                  width: '100%',
+                  padding: '9px 12px',
                   borderRadius: 'var(--radius-sm)',
                   background: 'var(--surface)',
                   border: '1px solid var(--border-hover)',
-                  fontSize: '13.5px',
+                  fontSize: '13px',
                   color: 'var(--text-primary)',
                   outline: 'none',
                 }}
               />
-              <button
-                type="button"
-                onClick={() => void handleAutofillFromUrl()}
-                disabled={!url.trim() || isFetchingPreview}
-                title="Fetch title, description & preview directly from site (no proxy, zero-knowledge)"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  padding: '10px 12px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                  fontSize: '12px',
-                  fontWeight: 500,
-                  color: 'var(--text-secondary)',
-                  cursor: !url.trim() || isFetchingPreview ? 'not-allowed' : 'pointer',
-                  flexShrink: 0,
-                }}
-              >
-                {isFetchingPreview ? (
-                  <Loader2 size={13} className="animate-spin" style={{ color: 'var(--accent)' }} />
-                ) : (
-                  <Sparkles size={13} style={{ color: 'var(--accent)' }} />
-                )}
-                <span>{isFetchingPreview ? 'Fetching' : 'Fetch'}</span>
-              </button>
-            </div>
-            {autofillStatus && (
-              <div
-                style={{
-                  marginTop: '6px',
-                  fontSize: '11px',
-                  color: 'var(--text-muted)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                }}
-              >
-                <CheckCircle size={11} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                <span>{autofillStatus}</span>
-              </div>
-            )}
-          </div>
 
-          {/* Compact live preview strip when metadata is available */}
-          {!isAdvancedOpen && (title.trim() || description.trim() || previewImageUrl.trim()) && (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragOverImage(true);
+                }}
+                onDragLeave={() => setIsDragOverImage(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragOverImage(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleImageFile(file);
+                }}
+                style={{
+                  padding: '14px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: `1.5px dashed ${isDragOverImage ? 'var(--accent)' : 'var(--border-hover)'}`,
+                  background: isDragOverImage ? 'var(--accent-dim)' : 'var(--bg-secondary)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  textAlign: 'center',
+                }}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleImageFile(file);
+                    e.target.value = '';
+                  }}
+                />
+                {activeImagePreview && failedPreviewImg !== activeImagePreview ? (
+                  <img
+                    src={activeImagePreview}
+                    alt="Selected preview"
+                    referrerPolicy="no-referrer"
+                    onError={() => setFailedPreviewImg(activeImagePreview)}
+                    style={{
+                      maxWidth: '100%',
+                      maxHeight: '180px',
+                      objectFit: 'contain',
+                      borderRadius: '4px',
+                    }}
+                  />
+                ) : (
+                  <Upload size={18} style={{ color: 'var(--text-muted)' }} />
+                )}
+                <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                  {isCompressingImage
+                    ? 'Compressing image locally…'
+                    : embeddedMeta
+                      ? `${embeddedMeta.mimeType} · ${embeddedMeta.sizeLabel} · E2EE`
+                      : 'Press Ctrl+V to paste from clipboard, drag & drop, or choose an image'}
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-primary)',
+                      fontSize: '11.5px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Choose image
+                  </button>
+                  {embeddedImage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmbeddedImage('');
+                        setEmbeddedMeta(null);
+                      }}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: 'var(--radius-sm)',
+                        color: 'var(--text-muted)',
+                        fontSize: '11.5px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Status & Error feedback */}
+          {autofillStatus && !formError && (
+            <div
+              style={{
+                fontSize: '11px',
+                color: 'var(--text-muted)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                flexShrink: 0,
+              }}
+            >
+              <CheckCircle size={11} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+              <span>{autofillStatus}</span>
+            </div>
+          )}
+          {formError && (
+            <div
+              role="alert"
+              style={{
+                padding: '7px 10px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'rgba(239, 68, 68, 0.14)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: '#fca5a5',
+                fontSize: '11.5px',
+                flexShrink: 0,
+              }}
+            >
+              {formError}
+            </div>
+          )}
+
+          {/* Compact preview strip for link mode */}
+          {kind === 'link' && !isAdvancedOpen && (title.trim() || description.trim() || previewImageUrl.trim()) && (
             <div
               style={{
                 display: 'flex',
@@ -581,6 +1077,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                 borderRadius: 'var(--radius-sm)',
                 background: 'var(--surface)',
                 border: '1px solid var(--border)',
+                flexShrink: 0,
               }}
             >
               {previewImageUrl.trim() && failedPreviewImg !== previewImageUrl.trim() && !isVault && (
@@ -641,337 +1138,311 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
           )}
 
           {/* Collapsible Advanced dropdown */}
-          {(() => {
-            const extraCount =
-              (collectionId ? 1 : 0) +
-              selectedTags.length +
-              (notes.trim() ? 1 : 0) +
-              (isPinned ? 1 : 0) +
-              (isFavorite ? 1 : 0) +
-              (isVault ? 1 : 0);
-            return (
+          <div
+            style={{
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius-sm)',
+              background: isAdvancedOpen ? 'transparent' : 'var(--bg-secondary)',
+              overflow: 'hidden',
+              flexShrink: 0,
+            }}
+          >
+            <button
+              type="button"
+              aria-expanded={isAdvancedOpen}
+              onClick={() => setIsAdvancedOpen((prev) => !prev)}
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '8px 12px',
+                background: 'transparent',
+                color: 'var(--text-secondary)',
+                fontSize: '12px',
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                {isAdvancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span>Advanced options</span>
+                <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 400 }}>
+                  (title, notes, collection, tags, vault)
+                </span>
+              </span>
+              {extraCount > 0 && (
+                <span
+                  style={{
+                    fontSize: '10.5px',
+                    fontFamily: 'var(--font-mono)',
+                    padding: '1px 6px',
+                    borderRadius: '999px',
+                    background: 'var(--accent-dim)',
+                    color: 'var(--accent-text)',
+                    fontWeight: 600,
+                  }}
+                >
+                  {extraCount}
+                </span>
+              )}
+            </button>
+
+            {isAdvancedOpen && (
               <div
                 style={{
-                  border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius-sm)',
-                  background: isAdvancedOpen ? 'transparent' : 'var(--bg-secondary)',
-                  overflow: 'hidden',
-                  flexShrink: 0,
+                  padding: '12px',
+                  borderTop: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
                 }}
               >
-                <button
-                  type="button"
-                  aria-expanded={isAdvancedOpen}
-                  onClick={() => setIsAdvancedOpen((prev) => !prev)}
-                  style={{
-                    width: '100%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '8px 12px',
-                    background: 'transparent',
-                    color: 'var(--text-secondary)',
-                    fontSize: '12px',
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    {isAdvancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    <span>Advanced options</span>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 400 }}>
-                      (title, notes, collection, tags, vault)
-                    </span>
-                  </span>
-                  {extraCount > 0 && (
-                    <span
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                    Title
+                  </label>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Auto-filled from content or URL..."
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      fontSize: '13px',
+                      outline: 'none',
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                    Description
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Summary or excerpt..."
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      fontSize: '12.5px',
+                      resize: 'none',
+                      outline: 'none',
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                    Encrypted Private Notes
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Personal notes (end-to-end encrypted)..."
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      fontSize: '12px',
+                      resize: 'none',
+                      outline: 'none',
+                      fontFamily: 'var(--font-mono)',
+                    }}
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                      Collection
+                    </label>
+                    <select
+                      value={collectionId || ''}
+                      onChange={(e) => setCollectionId(e.target.value || null)}
                       style={{
-                        fontSize: '10.5px',
-                        fontFamily: 'var(--font-mono)',
-                        padding: '1px 6px',
-                        borderRadius: '999px',
-                        background: 'var(--accent-dim)',
-                        color: 'var(--accent-text)',
-                        fontWeight: 600,
+                        width: '100%',
+                        padding: '7px 10px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        fontSize: '12.5px',
+                        outline: 'none',
                       }}
                     >
-                      {extraCount}
-                    </span>
-                  )}
-                </button>
-
-                {isAdvancedOpen && (
-                  <div
-                    style={{
-                      padding: '12px',
-                      borderTop: '1px solid var(--border)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '12px',
-                    }}
-                  >
-          {/* Title */}
-          <div>
-            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-              Title
-            </label>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              {faviconUrl && sanitizeFaviconUrl(faviconUrl, url) && (
-                <img
-                  src={sanitizeFaviconUrl(faviconUrl, url)}
-                  alt=""
-                  style={{ width: '16px', height: '16px', borderRadius: '3px', flexShrink: 0 }}
-                  onError={() => setFaviconUrl('')}
-                />
-              )}
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Auto-filled from page or URL..."
-                style={{
-                  flex: 1,
-                  padding: '8px 12px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                  fontSize: '13px',
-                  outline: 'none',
-                }}
-              />
-            </div>
-          </div>
-
-          {/* Description */}
-          <div>
-            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-              Description
-            </label>
-            <textarea
-              rows={2}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Summary or excerpt..."
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                borderRadius: 'var(--radius-sm)',
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                fontSize: '12.5px',
-                resize: 'none',
-                outline: 'none',
-              }}
-            />
-          </div>
-
-          {/* Private Notes */}
-          <div>
-            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-              Encrypted Private Notes
-            </label>
-            <textarea
-              rows={2}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Personal notes (end-to-end encrypted)..."
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                borderRadius: 'var(--radius-sm)',
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                fontSize: '12px',
-                resize: 'none',
-                outline: 'none',
-                fontFamily: 'var(--font-mono)',
-              }}
-            />
-          </div>
-
-          {/* Collection & Flags Grid */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-            <div>
-              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                Collection
-              </label>
-              <select
-                value={collectionId || ''}
-                onChange={(e) => setCollectionId(e.target.value || null)}
-                style={{
-                  width: '100%',
-                  padding: '7px 10px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                  fontSize: '12.5px',
-                  outline: 'none',
-                }}
-              >
-                <option value="">No Collection</option>
-                {collectionOptions.map(({ collection: c, depth }) => (
-                  <option key={c.id} value={c.id}>
-                    {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(c.icon)}${c.name}`}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                Flags & Vault
-              </label>
-              <div style={{ display: 'flex', gap: '6px' }}>
-                <button
-                  type="button"
-                  onClick={() => setIsPinned(!isPinned)}
-                  style={{
-                    flex: 1,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '4px',
-                    padding: '7px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: '1px solid var(--border)',
-                    background: isPinned ? 'var(--amber-dim)' : 'var(--surface)',
-                    color: isPinned ? 'var(--amber)' : 'var(--text-muted)',
-                    fontSize: '11.5px',
-                    fontWeight: 500,
-                  }}
-                >
-                  <Pin size={12} fill={isPinned ? 'var(--amber)' : 'none'} />
-                  <span>Pin</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsFavorite(!isFavorite)}
-                  style={{
-                    flex: 1,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '4px',
-                    padding: '7px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: '1px solid var(--border)',
-                    background: isFavorite ? 'var(--rose-dim)' : 'var(--surface)',
-                    color: isFavorite ? 'var(--rose)' : 'var(--text-muted)',
-                    fontSize: '11.5px',
-                    fontWeight: 500,
-                  }}
-                >
-                  <Star size={12} fill={isFavorite ? 'var(--rose)' : 'none'} />
-                  <span>Fav</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isVaultToggleLocked}
-                  onClick={() => {
-                    if (!isVaultUnlocked && !isVault) return;
-                    setIsVault(!isVault);
-                  }}
-                  title={
-                    isVaultToggleLocked
-                      ? 'Unlock Private Vault first to store Vault items'
-                      : 'Store in Private Vault'
-                  }
-                  style={{
-                    flex: 1,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '4px',
-                    padding: '7px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: isVault ? '1px solid var(--amber)' : '1px solid var(--border)',
-                    background: isVault ? 'var(--amber-dim)' : 'var(--surface)',
-                    color: isVault ? 'var(--amber)' : 'var(--text-muted)',
-                    fontSize: '11.5px',
-                    fontWeight: 600,
-                    opacity: isVaultToggleLocked ? 0.5 : 1,
-                    cursor: isVaultToggleLocked ? 'not-allowed' : 'pointer',
-                  }}
-                >
-                  <Lock size={12} />
-                  <span>Vault</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Tags */}
-          <div>
-            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-              Tags
-            </label>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '8px' }}>
-              {Array.from(new Set([...(tags || []).map((t) => t.name), ...(selectedTags || [])])).map((tagName) => {
-                const isSelected = (selectedTags || []).includes(tagName);
-                return (
-                  <button
-                    key={tagName}
-                    type="button"
-                    onClick={() => toggleTag(tagName)}
-                    style={{
-                      fontSize: '11px',
-                      fontFamily: 'var(--font-mono)',
-                      padding: '2px 7px',
-                      borderRadius: 'var(--radius-sm)',
-                      background: isSelected ? 'var(--accent)' : 'var(--surface)',
-                      color: isSelected ? '#030712' : 'var(--text-secondary)',
-                      border: isSelected ? '1px solid var(--accent)' : '1px solid var(--border)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {tagName}
-                  </button>
-                );
-              })}
-            </div>
-            <div style={{ display: 'flex', gap: '6px' }}>
-              <input
-                type="text"
-                value={newTagInput}
-                onChange={(e) => setNewTagInput(e.target.value)}
-                placeholder="Add custom tag (e.g. tools, react)..."
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddCustomTag();
-                  }
-                }}
-                style={{
-                  flex: 1,
-                  padding: '6px 10px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                  fontSize: '12px',
-                  outline: 'none',
-                }}
-              />
-              <button
-                type="button"
-                onClick={handleAddCustomTag}
-                style={{
-                  padding: '6px 12px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'var(--surface)',
-                  border: '1px solid var(--border)',
-                  fontSize: '12px',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                Add
-              </button>
-            </div>
-          </div>
+                      <option value="">No Collection</option>
+                      {collectionOptions.map(({ collection: c, depth }) => (
+                        <option key={c.id} value={c.id}>
+                          {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(c.icon)}${c.name}`}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                )}
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                      Flags & Vault
+                    </label>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setIsPinned(!isPinned)}
+                        style={{
+                          flex: 1,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '4px',
+                          padding: '7px',
+                          borderRadius: 'var(--radius-sm)',
+                          border: '1px solid var(--border)',
+                          background: isPinned ? 'var(--amber-dim)' : 'var(--surface)',
+                          color: isPinned ? 'var(--amber)' : 'var(--text-muted)',
+                          fontSize: '11.5px',
+                          fontWeight: 500,
+                        }}
+                      >
+                        <Pin size={12} fill={isPinned ? 'var(--amber)' : 'none'} />
+                        <span>Pin</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsFavorite(!isFavorite)}
+                        style={{
+                          flex: 1,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '4px',
+                          padding: '7px',
+                          borderRadius: 'var(--radius-sm)',
+                          border: '1px solid var(--border)',
+                          background: isFavorite ? 'var(--rose-dim)' : 'var(--surface)',
+                          color: isFavorite ? 'var(--rose)' : 'var(--text-muted)',
+                          fontSize: '11.5px',
+                          fontWeight: 500,
+                        }}
+                      >
+                        <Star size={12} fill={isFavorite ? 'var(--rose)' : 'none'} />
+                        <span>Fav</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isVaultToggleLocked}
+                        onClick={() => {
+                          if (!isVaultUnlocked && !isVault) return;
+                          setIsVault(!isVault);
+                        }}
+                        title={
+                          isVaultToggleLocked
+                            ? 'Unlock Private Vault first to store Vault items'
+                            : 'Store in Private Vault'
+                        }
+                        style={{
+                          flex: 1,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '4px',
+                          padding: '7px',
+                          borderRadius: 'var(--radius-sm)',
+                          border: isVault ? '1px solid var(--amber)' : '1px solid var(--border)',
+                          background: isVault ? 'var(--amber-dim)' : 'var(--surface)',
+                          color: isVault ? 'var(--amber)' : 'var(--text-muted)',
+                          fontSize: '11.5px',
+                          fontWeight: 600,
+                          opacity: isVaultToggleLocked ? 0.5 : 1,
+                          cursor: isVaultToggleLocked ? 'not-allowed' : 'pointer',
+                        }}
+                      >
+                        <Lock size={12} />
+                        <span>Vault</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                    Tags
+                  </label>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '8px' }}>
+                    {Array.from(new Set([...(tags || []).map((t) => t.name), ...(selectedTags || [])])).map((tagName) => {
+                      const isSelected = (selectedTags || []).includes(tagName);
+                      return (
+                        <button
+                          key={tagName}
+                          type="button"
+                          onClick={() => toggleTag(tagName)}
+                          style={{
+                            fontSize: '11px',
+                            fontFamily: 'var(--font-mono)',
+                            padding: '2px 7px',
+                            borderRadius: 'var(--radius-sm)',
+                            background: isSelected ? 'var(--accent)' : 'var(--surface)',
+                            color: isSelected ? '#030712' : 'var(--text-secondary)',
+                            border: isSelected ? '1px solid var(--accent)' : '1px solid var(--border)',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {tagName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <input
+                      type="text"
+                      value={newTagInput}
+                      onChange={(e) => setNewTagInput(e.target.value)}
+                      placeholder="Add custom tag (e.g. tools, react)..."
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddCustomTag();
+                        }
+                      }}
+                      style={{
+                        flex: 1,
+                        padding: '6px 10px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        fontSize: '12px',
+                        outline: 'none',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomTag}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--surface)',
+                        border: '1px solid var(--border)',
+                        fontSize: '12px',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
               </div>
-            );
-          })()}
+            )}
+          </div>
 
           {/* Footer Actions */}
           <div
@@ -981,8 +1452,9 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
               justifyContent: 'flex-end',
               gap: '8px',
               marginTop: '4px',
-              paddingTop: '14px',
+              paddingTop: '12px',
               borderTop: '1px solid var(--border)',
+              flexShrink: 0,
             }}
           >
             <button
@@ -999,6 +1471,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
             </button>
             <button
               type="submit"
+              disabled={isCompressingImage}
               style={{
                 padding: '7px 18px',
                 borderRadius: 'var(--radius-sm)',
@@ -1006,9 +1479,10 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                 color: '#030712',
                 fontSize: '13px',
                 fontWeight: 600,
+                opacity: isCompressingImage ? 0.6 : 1,
               }}
             >
-              {bookmarkToEdit ? 'Save Changes' : 'Save Bookmark'}
+              {bookmarkToEdit ? 'Save Changes' : 'Save'}
             </button>
           </div>
         </form>

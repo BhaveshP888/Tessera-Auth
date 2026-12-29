@@ -4,7 +4,11 @@ import dns from 'node:dns';
 import net from 'node:net';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { parseHtmlMetadata, type BackfillPageMetadata } from '@tessera/core';
+import {
+  deriveFilenameOrNoteTitle,
+  parseHtmlMetadata,
+  type BackfillPageMetadata,
+} from '@tessera/core';
 
 const UNFURL_TIMEOUT_MS = 5_000;
 const UNFURL_MAX_BYTES = 512 * 1024;
@@ -350,16 +354,56 @@ export function registerUnfurlRoutes(app: FastifyInstance, deps: UnfurlRouteDeps
       if (response.statusCode < 200 || response.statusCode >= 300) {
         return reply.status(502).send({ error: `Upstream returned ${response.statusCode}` });
       }
+      if (response.contentType.includes('application/pdf')) {
+        const originFavicon = (() => {
+          try {
+            return new URL('/favicon.ico', response.finalUrl).toString();
+          } catch {
+            return '';
+          }
+        })();
+        return {
+          detectedKind: 'pdf' as const,
+          contentType: 'application/pdf',
+          metadata: {
+            url: response.finalUrl,
+            title: deriveFilenameOrNoteTitle({ kind: 'pdf', url: response.finalUrl }),
+            description: '',
+            faviconUrl: originFavicon,
+            previewImageUrl: '',
+          },
+        };
+      }
+      if (response.contentType.startsWith('image/')) {
+        const originFavicon = (() => {
+          try {
+            return new URL('/favicon.ico', response.finalUrl).toString();
+          } catch {
+            return '';
+          }
+        })();
+        return {
+          detectedKind: 'image' as const,
+          contentType: response.contentType.split(';')[0]?.trim() || 'image/*',
+          metadata: {
+            url: response.finalUrl,
+            title: deriveFilenameOrNoteTitle({ kind: 'image', url: response.finalUrl }),
+            description: '',
+            faviconUrl: originFavicon,
+            previewImageUrl: response.finalUrl,
+          },
+        };
+      }
       if (
         response.contentType &&
         !response.contentType.includes('text/html') &&
         !response.contentType.includes('application/xhtml+xml')
       ) {
-        return reply.status(415).send({ error: 'Target URL did not return HTML' });
+        return reply.status(415).send({ error: 'Target URL did not return HTML, PDF, or image' });
       }
 
       const metadata: BackfillPageMetadata = parseHtmlMetadata(response.html, response.finalUrl);
-      return { metadata };
+      return { metadata, detectedKind: 'link' as const };
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'Preview fetch failed';
       // Never echo the target URL or upstream stack details back in errors or logs.

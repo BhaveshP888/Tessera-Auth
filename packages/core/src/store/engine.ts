@@ -41,6 +41,7 @@ import {
   serializeVaultRecoveryKit,
   unwrapPasskeyVaultKey,
 } from '../crypto/index.js';
+import { isSafeEmbeddedImageDataUri } from '../bookmarks/media-type.js';
 import { VaultSessionManager } from '../crypto/vault-session.js';
 import {
   captureReaderContent,
@@ -2936,9 +2937,12 @@ export class LocalStoreEngine {
     if (normalizedUrl && !/^https?:\/\//i.test(normalizedUrl)) {
       normalizedUrl = `https://${normalizedUrl}`;
     }
+    const safeEmbeddedImage = isSafeEmbeddedImageDataUri(input.embeddedImage);
+    const kind = input.kind;
 
-    const defaultFavicon = isVaultItem ? '' : getOriginFaviconUrl(normalizedUrl);
-    const storedFavicon = sanitizeFaviconUrl(input.faviconUrl, normalizedUrl);
+    const defaultFavicon =
+      isVaultItem || !normalizedUrl || kind === 'note' ? '' : getOriginFaviconUrl(normalizedUrl);
+    const storedFavicon = normalizedUrl ? sanitizeFaviconUrl(input.faviconUrl, normalizedUrl) : '';
 
     const now = new Date().toISOString();
     const rawCreatedAt = (input as { createdAt?: unknown }).createdAt;
@@ -2950,7 +2954,7 @@ export class LocalStoreEngine {
     const bookmark: Bookmark = {
       id,
       url: normalizedUrl,
-      title: input.title || normalizedUrl,
+      title: input.title || normalizedUrl || (kind === 'image' ? 'Saved Image' : 'Untitled Note'),
       description: input.description || '',
       notes: input.notes || '',
       faviconUrl: storedFavicon || defaultFavicon,
@@ -2969,6 +2973,11 @@ export class LocalStoreEngine {
       ...(input.highlights ? { highlights: input.highlights } : {}),
       ...(input.archiveSnapshot ? { archiveSnapshot: input.archiveSnapshot } : {}),
       ...(input.linkHealth ? { linkHealth: input.linkHealth } : {}),
+      ...(kind ? { kind } : {}),
+      ...(input.textFormat ? { textFormat: input.textFormat } : {}),
+      ...(input.noteBody !== undefined ? { noteBody: input.noteBody } : {}),
+      ...(safeEmbeddedImage ? { embeddedImage: safeEmbeddedImage } : {}),
+      ...(input.mimeType ? { mimeType: input.mimeType } : {}),
     };
 
     // Auto-register any new tags
@@ -3034,15 +3043,22 @@ export class LocalStoreEngine {
     }
 
     const nextUrl = input.url !== undefined ? input.url : existing.url;
-    const nextFavicon = sanitizeFaviconUrl(
-      input.faviconUrl !== undefined ? input.faviconUrl : existing.faviconUrl,
-      nextUrl,
-    );
+    const nextFavicon = nextUrl
+      ? sanitizeFaviconUrl(
+          input.faviconUrl !== undefined ? input.faviconUrl : existing.faviconUrl,
+          nextUrl,
+        )
+      : '';
+    const nextEmbedded =
+      input.embeddedImage !== undefined
+        ? isSafeEmbeddedImageDataUri(input.embeddedImage) || undefined
+        : existing.embeddedImage;
 
     const updated: Bookmark = {
       ...existing,
       ...input,
       faviconUrl: nextFavicon,
+      ...(nextEmbedded !== undefined ? { embeddedImage: nextEmbedded } : {}),
     };
 
     const key =
@@ -3066,7 +3082,11 @@ export class LocalStoreEngine {
         });
 
     let bookmarkWithEnvelope: Bookmark = updatedBookmark;
-    if (updated.isVault && this.vaultSession.isUnlocked() && updated.url) {
+    if (
+      updated.isVault &&
+      this.vaultSession.isUnlocked() &&
+      (updated.url || updated.noteBody || updated.embeddedImage)
+    ) {
       const sealed = this.vaultSession.seal(updatedBookmark);
       bookmarkWithEnvelope = {
         ...updatedBookmark,

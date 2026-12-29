@@ -157,12 +157,29 @@ export const EncryptedBlobRefSchema = z.object({
 });
 export type EncryptedBlobRef = z.infer<typeof EncryptedBlobRefSchema>;
 
+export const BookmarkKindSchema = z.enum(['link', 'image', 'pdf', 'note']);
+export type BookmarkKind = z.infer<typeof BookmarkKindSchema>;
+
+export const NoteTextFormatSchema = z.enum(['plain', 'markdown']);
+export type NoteTextFormat = z.infer<typeof NoteTextFormatSchema>;
+
+export const MAX_EMBEDDED_IMAGE_DATA_URI_LENGTH = 400_000;
+
+export const SafeEmbeddedImageDataUriSchema = z
+  .string()
+  .max(MAX_EMBEDDED_IMAGE_DATA_URI_LENGTH)
+  .regex(
+    /^data:image\/(?:webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/,
+    'Embedded image must be a base64 raster data URI (webp, jpeg, png, or gif)',
+  );
+
 /**
- * Core Bookmark entity schema.
+ * Core Bookmark entity object schema (without cross-field refinements so
+ * Create/Update schemas can safely derive omit/partial shapes).
  */
-export const BookmarkSchema = z.object({
+const BookmarkObjectSchema = z.object({
   id: z.string().min(1),
-  url: HttpUrlSchema,
+  url: OptionalHttpUrlSchema.default(''),
   title: z.string().min(1).max(512),
   description: z.string().max(4096).default(''),
   notes: z.string().max(65536).default(''),
@@ -186,19 +203,51 @@ export const BookmarkSchema = z.object({
   linkHealth: LinkHealthSchema.optional(),
   readerBlob: EncryptedBlobRefSchema.optional(),
   archiveBlob: EncryptedBlobRefSchema.optional(),
+  /** Optional rich bookmark subtype; omitted defaults to 'link' for full backward compatibility. */
+  kind: BookmarkKindSchema.optional(),
+  /** Note rendering format when kind === 'note'. */
+  textFormat: NoteTextFormatSchema.optional(),
+  /** Plain text or Markdown body when kind === 'note' (encrypted inside the sync delta). */
+  noteBody: z.string().max(65_536).optional(),
+  /** Compressed raster data URI for clipboard-pasted/uploaded images (E2EE inside sync delta). */
+  embeddedImage: SafeEmbeddedImageDataUriSchema.optional(),
+  /** Optional MIME type hint (e.g., image/webp, application/pdf). */
+  mimeType: z.string().max(128).optional(),
+});
+
+/**
+ * Core Bookmark entity schema with kind-aware URL validation.
+ */
+export const BookmarkSchema = BookmarkObjectSchema.superRefine((bookmark, ctx) => {
+  const kind = bookmark.kind ?? 'link';
+  if ((kind === 'link' || kind === 'pdf') && !bookmark.url) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['url'],
+      message: 'URL is required for link and PDF bookmarks',
+    });
+  }
+  if (kind === 'image' && !bookmark.url && !bookmark.embeddedImage) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['url'],
+      message: 'Image bookmarks require an image URL or pasted image',
+    });
+  }
 });
 export type Bookmark = z.infer<typeof BookmarkSchema>;
 
 /**
  * Payload schema for creating a new bookmark.
  */
-export const CreateBookmarkInputSchema = BookmarkSchema.omit({
+export const CreateBookmarkInputSchema = BookmarkObjectSchema.omit({
   id: true,
   createdAt: true,
   updatedAt: true,
   deletedAt: true,
   versionClock: true,
 }).partial({
+  url: true,
   description: true,
   notes: true,
   faviconUrl: true,
@@ -213,6 +262,11 @@ export const CreateBookmarkInputSchema = BookmarkSchema.omit({
   highlights: true,
   archiveSnapshot: true,
   linkHealth: true,
+  kind: true,
+  textFormat: true,
+  noteBody: true,
+  embeddedImage: true,
+  mimeType: true,
 });
 export type CreateBookmarkInput = z.infer<typeof CreateBookmarkInputSchema>;
 

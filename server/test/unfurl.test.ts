@@ -127,4 +127,54 @@ describe('Stateless /api/unfurl preview proxy', () => {
     expect(publicSingle.addr).toBe('93.184.216.34');
     expect(publicSingle.family).toBe(4);
   });
+
+  test('returns detectedKind for application/pdf and image/* without requiring HTML body', async () => {
+    const pdfApp = await createAuthedTestApp(async (url) => ({
+      finalUrl: url,
+      contentType: 'application/pdf',
+      statusCode: 200,
+      html: '',
+    }));
+    const pdfRes = await pdfApp.app.inject({
+      method: 'POST',
+      url: '/api/unfurl',
+      headers: { Authorization: `Bearer ${pdfApp.token}` },
+      payload: { url: 'https://example.com/papers/zero-knowledge.pdf' },
+    });
+    expect(pdfRes.statusCode).toBe(200);
+    const pdfBody = pdfRes.json() as {
+      detectedKind: string;
+      contentType: string;
+      metadata: { title: string; previewImageUrl: string };
+    };
+    expect(pdfBody.detectedKind).toBe('pdf');
+    expect(pdfBody.contentType).toBe('application/pdf');
+    expect(pdfBody.metadata.title).toBe('zero knowledge');
+    expect(pdfBody.metadata.previewImageUrl).toBe('');
+    await pdfApp.app.close();
+
+    const imgApp = await createAuthedTestApp(async (url) => ({
+      finalUrl: url,
+      contentType: 'image/webp; charset=binary',
+      statusCode: 200,
+      html: '',
+    }));
+    const imgRes = await imgApp.app.inject({
+      method: 'POST',
+      url: '/api/unfurl',
+      headers: { Authorization: `Bearer ${imgApp.token}` },
+      payload: { url: 'https://example.com/assets/diagram.webp' },
+    });
+    expect(imgRes.statusCode).toBe(200);
+    const imgBody = imgRes.json() as {
+      detectedKind: string;
+      contentType: string;
+      metadata: { title: string; previewImageUrl: string };
+    };
+    expect(imgBody.detectedKind).toBe('image');
+    expect(imgBody.contentType).toBe('image/webp');
+    expect(imgBody.metadata.title).toBe('diagram');
+    expect(imgBody.metadata.previewImageUrl).toBe('https://example.com/assets/diagram.webp');
+    await imgApp.app.close();
+  });
 });

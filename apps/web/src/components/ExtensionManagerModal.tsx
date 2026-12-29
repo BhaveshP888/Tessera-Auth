@@ -271,12 +271,15 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
         }
 
         for (const item of parsedItems) {
-          const comparableUrl = normalizeComparableUrl(item.url);
-          if (seenUrls.has(comparableUrl)) {
-            skippedCount++;
-            continue;
+          const itemUrl = item.url ?? '';
+          const comparableUrl = itemUrl ? normalizeComparableUrl(itemUrl) : '';
+          if (comparableUrl) {
+            if (seenUrls.has(comparableUrl)) {
+              skippedCount++;
+              continue;
+            }
+            seenUrls.add(comparableUrl);
           }
-          seenUrls.add(comparableUrl);
 
           const folderPath =
             item.collectionPath && item.collectionPath.length > 0
@@ -291,7 +294,7 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
           }
 
           onAddBookmark({
-            url: item.url,
+            url: itemUrl,
             title: item.title,
             description: item.description || '',
             notes: item.notes || '',

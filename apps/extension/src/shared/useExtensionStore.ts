@@ -875,7 +875,7 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
       return { success: false, error: VAULT_LOCKED_SAVE_ERROR };
     }
 
-    const safeUrl = validateHttpUrl(input.url);
+    const safeUrl = validateHttpUrl(input.url ?? '');
     if (!safeUrl) {
       return { success: false, error: INVALID_BOOKMARK_URL_ERROR };
     }

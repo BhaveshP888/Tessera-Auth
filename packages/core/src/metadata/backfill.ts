@@ -139,8 +139,11 @@ export function getMissingMetadataFields(bookmark: Bookmark): BackfillCandidateS
  */
 export function bookmarkNeedsMetadataBackfill(bookmark: Bookmark): boolean {
   if (bookmark.deletedAt) return false;
+  if (bookmark.kind === 'note' || bookmark.embeddedImage) return false;
   const safeUrl = validateSafeHttpUrl(bookmark.url);
   if (!safeUrl || isPrivateOrLocalHost(safeUrl)) return false;
+  if (bookmark.kind === 'image' && bookmark.previewImageUrl.trim()) return false;
+  if (bookmark.kind === 'pdf') return false;
 
   const missing = getMissingMetadataFields(bookmark);
   return missing.missingDescription || missing.missingPreview || missing.missingFavicon;

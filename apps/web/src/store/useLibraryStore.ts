@@ -18,6 +18,7 @@ import {
   fuzzyRankItems,
   base64ToUint8Array,
   getCollectionDescendantIds,
+  getEffectiveBookmarkKind,
   type GistConfig,
   type FullBackupPayload,
   type VaultUnlockResult,
@@ -97,6 +98,9 @@ export interface BookmarkFilters {
   missingPreview: boolean;
   untagged: boolean;
   uncategorized: boolean;
+  onlyNotes: boolean;
+  onlyImages: boolean;
+  onlyPdfs: boolean;
 }
 
 export const DEFAULT_BOOKMARK_FILTERS: BookmarkFilters = {
@@ -107,6 +111,9 @@ export const DEFAULT_BOOKMARK_FILTERS: BookmarkFilters = {
   missingPreview: false,
   untagged: false,
   uncategorized: false,
+  onlyNotes: false,
+  onlyImages: false,
+  onlyPdfs: false,
 };
 
 const getAllEngineBookmarks = (target: LocalStoreEngine): Bookmark[] => [
@@ -1180,10 +1187,18 @@ export const useFilteredBookmarks = (): Bookmark[] => {
       if (activeFilters.pinned && !b.isPinned) return false;
       if (activeFilters.favorites && !b.isFavorite) return false;
       if (activeFilters.hasNotes && !b.notes?.trim()) return false;
-      if (activeFilters.hasPreview && !b.previewImageUrl?.trim()) return false;
-      if (activeFilters.missingPreview && b.previewImageUrl?.trim()) return false;
+      if (activeFilters.hasPreview && !b.previewImageUrl?.trim() && !b.embeddedImage) return false;
+      if (activeFilters.missingPreview && (b.previewImageUrl?.trim() || b.embeddedImage)) return false;
       if (activeFilters.untagged && (b.tags?.length ?? 0) > 0) return false;
       if (activeFilters.uncategorized && Boolean(b.collectionId)) return false;
+      if (activeFilters.onlyNotes || activeFilters.onlyImages || activeFilters.onlyPdfs) {
+        const k = getEffectiveBookmarkKind(b);
+        const matchesKind =
+          (activeFilters.onlyNotes && k === 'note') ||
+          (activeFilters.onlyImages && k === 'image') ||
+          (activeFilters.onlyPdfs && k === 'pdf');
+        if (!matchesKind) return false;
+      }
 
       if (collectionScope && (!b.collectionId || !collectionScope.has(b.collectionId))) {
         return false;
@@ -1237,7 +1252,7 @@ export const useFilteredBookmarks = (): Bookmark[] => {
       filtered,
       searchQuery,
       (b) =>
-        `${b.title || ''} ${b.url || ''} ${b.description || ''} ${(b.tags || []).join(' ')} ${b.notes || ''}`,
+        `${b.title || ''} ${b.url || ''} ${b.description || ''} ${(b.tags || []).join(' ')} ${b.notes || ''} ${b.noteBody || ''}`,
       0.1,
     ).map((r) => r.item);
   }, [

@@ -6,18 +6,23 @@ import {
   Check,
   Copy,
   ExternalLink,
+  FileText,
   Globe,
+  Image as ImageIcon,
   Lock,
   Pencil,
   Pin,
   RotateCcw,
   Star,
+  StickyNote,
   Trash2,
 } from 'lucide-react';
 import type { Bookmark, Collection } from '@tessera/schemas';
 import {
   getCollectionColor,
+  getEffectiveBookmarkKind,
   isPrivateOrLocalHost,
+  isSafeEmbeddedImageDataUri,
   safeHttpUrl,
   sanitizeFaviconUrl,
 } from '@tessera/core';
@@ -127,25 +132,44 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
   onSelectTag,
 }) => {
   const showPreviewImages = useUIStore((s) => s.showPreviewImages);
+  const openViewerModal = useUIStore((s) => s.openViewerModal);
   const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
   const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const domain = getDomain(bookmark.url);
+  const kind = getEffectiveBookmarkKind(bookmark);
+  const isRichViewable = kind === 'note' || kind === 'image' || kind === 'pdf';
+  const safeEmbedded = isSafeEmbeddedImageDataUri(bookmark.embeddedImage);
+  const domain =
+    kind === 'note'
+      ? bookmark.textFormat === 'markdown'
+        ? 'Markdown note'
+        : 'Text note'
+      : getDomain(bookmark.url) || (safeEmbedded ? 'E2EE Image' : '');
   const collection = collections.find((c) => c.id === bookmark.collectionId);
   const isVaultItem = Boolean(bookmark.isVault);
-  const favicon = isVaultItem
-    ? ''
-    : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) || getFallbackFavicon(bookmark.url);
+  const favicon =
+    isVaultItem || kind === 'note' || !bookmark.url
+      ? ''
+      : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) || getFallbackFavicon(bookmark.url);
   const showFavicon = Boolean(
     favicon && failedFaviconUrl !== favicon && !failedViewFaviconUrls.has(favicon),
   );
-  const previewUrl = resolveSafePreview(bookmark.previewImageUrl, showPreviewImages, isVaultItem);
+  const previewUrl =
+    safeEmbedded && (!isVaultItem || showPreviewImages)
+      ? safeEmbedded
+      : resolveSafePreview(
+          bookmark.previewImageUrl || (kind === 'image' ? bookmark.url : undefined),
+          showPreviewImages,
+          isVaultItem,
+        );
   const showPreview = Boolean(previewUrl && failedPreviewUrl !== previewUrl);
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    void navigator.clipboard?.writeText(bookmark.url);
+    const val = kind === 'note' ? bookmark.noteBody || bookmark.notes || '' : bookmark.url;
+    if (!val) return;
+    void navigator.clipboard?.writeText(val);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   };
@@ -174,10 +198,18 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
     >
       {/* Visual 16:9 Cover Frame */}
       <a
-        href={safeHttpUrl(bookmark.url) || '#'}
-        target="_blank"
-        rel="noopener noreferrer"
+        href={isRichViewable ? undefined : safeHttpUrl(bookmark.url) || '#'}
+        target={isRichViewable ? undefined : '_blank'}
+        rel={isRichViewable ? undefined : 'noopener noreferrer'}
         draggable={false}
+        onClick={
+          isRichViewable
+            ? (e) => {
+                e.preventDefault();
+                openViewerModal(bookmark);
+              }
+            : undefined
+        }
         style={{
           position: 'relative',
           display: 'flex',
@@ -189,6 +221,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
           borderBottom: '1px solid var(--border)',
           overflow: 'hidden',
           textDecoration: 'none',
+          cursor: 'pointer',
         }}
       >
         {showPreview ? (
@@ -200,8 +233,10 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
             draggable={false}
             referrerPolicy="no-referrer"
             onError={() => {
-              failedViewPreviewUrls.add(previewUrl);
-              setFailedPreviewUrl(previewUrl);
+              if (!safeEmbedded) {
+                failedViewPreviewUrls.add(previewUrl);
+                setFailedPreviewUrl(previewUrl);
+              }
             }}
             style={{
               width: '100%',
@@ -223,7 +258,13 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
               textAlign: 'center',
             }}
           >
-            {showFavicon ? (
+            {kind === 'note' ? (
+              <StickyNote size={24} style={{ color: 'var(--amber)', opacity: 0.85 }} />
+            ) : kind === 'pdf' ? (
+              <FileText size={24} style={{ color: '#f87171', opacity: 0.85 }} />
+            ) : kind === 'image' ? (
+              <ImageIcon size={24} style={{ color: 'var(--accent)', opacity: 0.85 }} />
+            ) : showFavicon ? (
               <img
                 src={favicon}
                 alt=""
@@ -250,7 +291,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
                 whiteSpace: 'nowrap',
               }}
             >
-              {domain}
+              {kind === 'pdf' ? 'PDF Document' : kind === 'note' ? (bookmark.textFormat === 'markdown' ? 'Markdown Note' : 'Text Note') : domain}
             </span>
           </div>
         )}
@@ -409,6 +450,26 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
           </span>
         </div>
 
+        {isRichViewable ? (
+          <button
+            type="button"
+            onClick={() => openViewerModal(bookmark)}
+            style={{
+              fontSize: '13.5px',
+              fontWeight: 600,
+              lineHeight: 1.35,
+              color: 'var(--text-primary)',
+              textAlign: 'left',
+              cursor: 'pointer',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+            }}
+          >
+            {bookmark.title}
+          </button>
+        ) : (
         <a
           href={safeHttpUrl(bookmark.url) || '#'}
           target="_blank"
@@ -427,6 +488,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
         >
           {bookmark.title}
         </a>
+        )}
 
         {bookmark.description?.trim() && (
           <p
@@ -622,6 +684,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
   onSelectTag,
 }) => {
   const [failedFavicons, setFailedFavicons] = useState<Set<string>>(() => new Set());
+  const openViewerModal = useUIStore((s) => s.openViewerModal);
   const isMobile = useIsMobile();
   const collectionMap = useMemo(
     () => new Map(collections.map((c) => [c.id, c])),
@@ -770,16 +833,35 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
           {/* Mobile Stacked Rows */}
           {bookmarks.map((bookmark, index) => {
             const isSelected = selectedIds.has(bookmark.id);
-            const domain = getDomain(bookmark.url);
-            const favicon = bookmark.isVault
-              ? ''
-              : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) ||
-                getFallbackFavicon(bookmark.url);
+            const kind = getEffectiveBookmarkKind(bookmark);
+            const isRichViewable = kind === 'note' || kind === 'image' || kind === 'pdf';
+            const safeEmbedded = isSafeEmbeddedImageDataUri(bookmark.embeddedImage);
+            const domain =
+              kind === 'note'
+                ? bookmark.textFormat === 'markdown'
+                  ? 'Markdown note'
+                  : 'Text note'
+                : getDomain(bookmark.url) || (safeEmbedded ? 'E2EE Image' : '');
+            const favicon =
+              bookmark.isVault || kind === 'note' || !bookmark.url
+                ? ''
+                : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) ||
+                  getFallbackFavicon(bookmark.url);
             const showFavicon = Boolean(
               favicon &&
                 !failedFavicons.has(favicon) &&
                 !failedViewFaviconUrls.has(favicon),
             );
+            const badgeLabel =
+              kind === 'note'
+                ? bookmark.textFormat === 'markdown'
+                  ? 'MD'
+                  : 'NOTE'
+                : kind === 'image'
+                  ? 'IMG'
+                  : kind === 'pdf'
+                    ? 'PDF'
+                    : null;
             const collection = bookmark.collectionId
               ? collectionMap.get(bookmark.collectionId)
               : undefined;
@@ -857,6 +939,12 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                         }}
                         style={{ width: '15px', height: '15px', borderRadius: '3px', display: 'block' }}
                       />
+                    ) : kind === 'note' ? (
+                      <StickyNote size={12} style={{ color: 'var(--amber)' }} />
+                    ) : kind === 'pdf' ? (
+                      <FileText size={12} style={{ color: '#f87171' }} />
+                    ) : kind === 'image' ? (
+                      <ImageIcon size={12} style={{ color: 'var(--accent)' }} />
                     ) : (
                       <Globe size={12} style={{ color: 'var(--text-muted)' }} />
                     )}
@@ -873,6 +961,28 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                           style={{ color: 'var(--accent)', flexShrink: 0 }}
                         />
                       )}
+                      {isRichViewable ? (
+                        <button
+                          type="button"
+                          onClick={() => openViewerModal(bookmark)}
+                          style={{
+                            fontSize: '13px',
+                            fontWeight: 500,
+                            color: 'var(--text-primary)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            fontFamily: 'inherit',
+                          }}
+                        >
+                          {bookmark.title}
+                        </button>
+                      ) : (
                       <a
                         href={safeHttpUrl(bookmark.url) || '#'}
                         target="_blank"
@@ -889,6 +999,24 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                       >
                         {bookmark.title}
                       </a>
+                      )}
+                      {badgeLabel && (
+                        <span
+                          style={{
+                            fontSize: '9.5px',
+                            fontFamily: 'var(--font-mono)',
+                            fontWeight: 600,
+                            padding: '1px 4px',
+                            borderRadius: '4px',
+                            border: '1px solid var(--border)',
+                            background: 'var(--bg-secondary)',
+                            color: kind === 'pdf' ? '#f87171' : kind === 'note' ? 'var(--amber)' : 'var(--accent-text)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {badgeLabel}
+                        </span>
+                      )}
                     </div>
                     <div
                       style={{
@@ -1185,16 +1313,36 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
         <tbody>
           {bookmarks.map((bookmark, index) => {
             const isSelected = selectedIds.has(bookmark.id);
-            const domain = getDomain(bookmark.url);
-            const favicon = bookmark.isVault
-              ? ''
-              : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) ||
-                getFallbackFavicon(bookmark.url);
+            const kind = getEffectiveBookmarkKind(bookmark);
+            const isRichViewable = kind === 'note' || kind === 'image' || kind === 'pdf';
+            const safeEmbedded = isSafeEmbeddedImageDataUri(bookmark.embeddedImage);
+            const domain =
+              kind === 'note'
+                ? bookmark.textFormat === 'markdown'
+                  ? 'Markdown note'
+                  : 'Text note'
+                : getDomain(bookmark.url) || (safeEmbedded ? 'E2EE Image' : '');
+            const favicon =
+              bookmark.isVault || kind === 'note' || !bookmark.url
+                ? ''
+                : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url) ||
+                  getFallbackFavicon(bookmark.url);
             const showFavicon = Boolean(
               favicon &&
                 !failedFavicons.has(favicon) &&
                 !failedViewFaviconUrls.has(favicon),
             );
+            const badgeLabel =
+              kind === 'note'
+                ? bookmark.textFormat === 'markdown'
+                  ? 'MD'
+                  : 'NOTE'
+                : kind === 'image'
+                  ? 'IMG'
+                  : kind === 'pdf'
+                    ? 'PDF'
+                    : null;
+            const openableUrl = safeHttpUrl(bookmark.url);
             const collection = bookmark.collectionId
               ? collectionMap.get(bookmark.collectionId)
               : undefined;
@@ -1268,6 +1416,12 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                           }}
                           style={{ width: '15px', height: '15px', borderRadius: '3px', display: 'block' }}
                         />
+                      ) : kind === 'note' ? (
+                        <StickyNote size={12} style={{ color: 'var(--amber)' }} />
+                      ) : kind === 'pdf' ? (
+                        <FileText size={12} style={{ color: '#f87171' }} />
+                      ) : kind === 'image' ? (
+                        <ImageIcon size={12} style={{ color: 'var(--accent)' }} />
                       ) : (
                         <Globe size={12} style={{ color: 'var(--text-muted)' }} />
                       )}
@@ -1282,8 +1436,31 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                         style={{ color: 'var(--accent)', flexShrink: 0 }}
                       />
                     )}
+                    {isRichViewable ? (
+                      <button
+                        type="button"
+                        onClick={() => openViewerModal(bookmark)}
+                        style={{
+                          fontSize: '12.5px',
+                          fontWeight: 500,
+                          color: 'var(--text-primary)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          background: 'transparent',
+                          border: 'none',
+                          padding: 0,
+                          fontFamily: 'inherit',
+                        }}
+                        title={bookmark.title}
+                      >
+                        {bookmark.title}
+                      </button>
+                    ) : (
                     <a
-                      href={safeHttpUrl(bookmark.url) || '#'}
+                      href={openableUrl || '#'}
                       target="_blank"
                       rel="noopener noreferrer"
                       style={{
@@ -1299,6 +1476,24 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                     >
                       {bookmark.title}
                     </a>
+                    )}
+                    {badgeLabel && (
+                      <span
+                        style={{
+                          fontSize: '9.5px',
+                          fontFamily: 'var(--font-mono)',
+                          fontWeight: 600,
+                          padding: '1px 4px',
+                          borderRadius: '4px',
+                          border: '1px solid var(--border)',
+                          background: 'var(--bg-secondary)',
+                          color: kind === 'pdf' ? '#f87171' : kind === 'note' ? 'var(--amber)' : 'var(--accent-text)',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {badgeLabel}
+                      </span>
+                    )}
                   </div>
                 </td>
                 <td
@@ -1406,16 +1601,18 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                       </>
                     ) : (
                       <>
-                        <a
-                          href={safeHttpUrl(bookmark.url) || '#'}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="Open link"
-                          aria-label={`Open ${bookmark.title}`}
-                          style={iconActionStyle}
-                        >
-                          <ExternalLink size={12} />
-                        </a>
+                        {openableUrl && (
+                          <a
+                            href={openableUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Open link"
+                            aria-label={`Open ${bookmark.title}`}
+                            style={iconActionStyle}
+                          >
+                            <ExternalLink size={12} />
+                          </a>
+                        )}
                         <button
                           type="button"
                           onClick={() => onToggleFavorite(bookmark.id)}

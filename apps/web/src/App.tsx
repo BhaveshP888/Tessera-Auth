@@ -28,6 +28,7 @@ const AuthModal = lazy(() => import('./components/AuthModal.js').then((m) => ({ 
 const TwoFactorSettingsModal = lazy(() => import('./components/TwoFactorSettingsModal.js').then((m) => ({ default: m.TwoFactorSettingsModal })));
 const CreateMosaicModal = lazy(() => import('./components/CreateMosaicModal.js').then((m) => ({ default: m.CreateMosaicModal })));
 const AddToMosaicModal = lazy(() => import('./components/AddToMosaicModal.js').then((m) => ({ default: m.AddToMosaicModal })));
+const ItemViewerModal = lazy(() => import('./components/ItemViewerModal.js').then((m) => ({ default: m.ItemViewerModal })));
 
 export const App: React.FC = () => {
   const activeSection = useLibraryStore((s) => s.activeSection);
@@ -534,6 +535,7 @@ export const App: React.FC = () => {
         {activeModal === '2fa-settings' && <TwoFactorSettingsModal />}
         {activeModal === 'create-mosaic' && <CreateMosaicModal />}
         {activeModal === 'add-to-mosaic' && <AddToMosaicModal />}
+        {activeModal === 'viewer' && <ItemViewerModal />}
       </Suspense>
 
       {/* Undo toast for soft-deleted bookmarks */}

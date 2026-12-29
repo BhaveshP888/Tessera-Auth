@@ -15,6 +15,7 @@ import {
   Check,
   CheckSquare,
   Copy,
+  FileText,
   FolderX,
   Image as ImageIcon,
   ImageOff,
@@ -100,6 +101,9 @@ const FILTER_OPTIONS: ReadonlyArray<{
   { key: 'missingPreview', label: 'Missing preview', renderIcon: () => <ImageOff size={12} /> },
   { key: 'untagged', label: 'Untagged', renderIcon: () => <Tag size={12} /> },
   { key: 'uncategorized', label: 'No collection', renderIcon: () => <FolderX size={12} /> },
+  { key: 'onlyNotes', label: 'Notes', renderIcon: () => <StickyNote size={12} /> },
+  { key: 'onlyImages', label: 'Images', renderIcon: () => <ImageIcon size={12} /> },
+  { key: 'onlyPdfs', label: 'PDFs', renderIcon: () => <FileText size={12} /> },
 ];
 
 export const BookmarkList: React.FC<BookmarkListProps> = (props) => {

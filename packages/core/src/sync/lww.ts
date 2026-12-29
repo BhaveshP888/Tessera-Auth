@@ -33,6 +33,11 @@ export const MERGEABLE_BOOKMARK_FIELDS = [
   'linkHealth',
   'readerBlob',
   'archiveBlob',
+  'kind',
+  'textFormat',
+  'noteBody',
+  'embeddedImage',
+  'mimeType',
 ] as const satisfies ReadonlyArray<keyof Bookmark>;
 
 export type MergeableBookmarkField = (typeof MERGEABLE_BOOKMARK_FIELDS)[number];

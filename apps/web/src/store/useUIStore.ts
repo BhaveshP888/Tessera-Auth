@@ -25,7 +25,8 @@ export type ModalType =
   | 'refresh-previews'
   | 'duplicates'
   | 'create-mosaic'
-  | 'add-to-mosaic';
+  | 'add-to-mosaic'
+  | 'viewer';
 
 export interface ShareDraft {
   url: string;
@@ -76,6 +77,7 @@ export interface UIState {
   viewLayout: ViewLayout;
   activeModal: ModalType | null;
   editingBookmark: Bookmark | null;
+  viewingBookmark: Bookmark | null;
   mosaicSourceCollectionId: string | null;
   mosaicSourceBookmarkIds: string[];
   shareDraft: ShareDraft | null;
@@ -91,6 +93,7 @@ export interface UIState {
   setViewLayout: (layout: ViewLayout) => void;
   openModal: (modal: ModalType) => void;
   openAddBookmarkModal: (bookmark?: Bookmark | null) => void;
+  openViewerModal: (bookmark: Bookmark) => void;
   openCreateMosaicModal: (collectionId?: string | null, bookmarkIds?: string[]) => void;
   openAddToMosaicModal: (bookmarkIds: string[]) => void;
   closeModal: () => void;
@@ -116,6 +119,7 @@ export const useUIStore = create<UIState>()((set) => ({
   viewLayout: getInitialViewLayout(),
   activeModal: null,
   editingBookmark: null,
+  viewingBookmark: null,
   mosaicSourceCollectionId: null,
   mosaicSourceBookmarkIds: [],
   shareDraft: null,
@@ -138,6 +142,8 @@ export const useUIStore = create<UIState>()((set) => ({
   openModal: (activeModal) => set({ activeModal, editingBookmark: null }),
   openAddBookmarkModal: (bookmark = null) =>
     set({ activeModal: 'add', editingBookmark: bookmark }),
+  openViewerModal: (bookmark) =>
+    set({ activeModal: 'viewer', viewingBookmark: bookmark, editingBookmark: null }),
   openCreateMosaicModal: (collectionId = null, bookmarkIds = []) =>
     set({
       activeModal: 'create-mosaic',
@@ -154,6 +160,7 @@ export const useUIStore = create<UIState>()((set) => ({
     set({
       activeModal: null,
       editingBookmark: null,
+      viewingBookmark: null,
       mosaicSourceCollectionId: null,
       mosaicSourceBookmarkIds: [],
     }),

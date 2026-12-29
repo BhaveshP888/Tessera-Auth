@@ -11,11 +11,16 @@ import {
   Pencil,
   RotateCcw,
   Globe,
+  FileText,
+  Image as ImageIcon,
+  StickyNote,
 } from 'lucide-react';
 import type { Bookmark, Collection } from '@tessera/schemas';
 import {
   getCollectionColor,
+  getEffectiveBookmarkKind,
   isPrivateOrLocalHost,
+  isSafeEmbeddedImageDataUri,
   safeHttpUrl,
   sanitizeFaviconUrl,
 } from '@tessera/core';
@@ -96,6 +101,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   const storePurge = useLibraryStore((s) => s.purgeBookmark);
   const storeSetSelectedTag = useLibraryStore((s) => s.setSelectedTag);
   const storeOpenAddBookmarkModal = useUIStore((s) => s.openAddBookmarkModal);
+  const openViewerModal = useUIStore((s) => s.openViewerModal);
   const showPreviewImages = useUIStore((s) => s.showPreviewImages);
 
   const { bookmark, isCompact = false, isSelected = false, onToggleSelect } = props;
@@ -126,18 +132,24 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
     }
   };
 
+  const kind = getEffectiveBookmarkKind(bookmark);
+  const isRichViewable = kind === 'note' || kind === 'image' || kind === 'pdf';
+  const safeEmbeddedImage = isSafeEmbeddedImageDataUri(bookmark.embeddedImage);
+
   const handleCopy = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    navigator.clipboard.writeText(bookmark.url);
+    const copyValue = kind === 'note' ? bookmark.noteBody || bookmark.notes || '' : bookmark.url;
+    if (!copyValue) return;
+    navigator.clipboard.writeText(copyValue);
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
 
-  const domain = getHostname(bookmark.url);
+  const domain = kind === 'note' ? (bookmark.textFormat === 'markdown' ? 'Markdown note' : 'Text note') : getHostname(bookmark.url) || (safeEmbeddedImage ? 'E2EE Image' : '');
   const isVaultItem = Boolean(bookmark.isVault);
   const safeHref = safeHttpUrl(bookmark.url) || '#';
-  const storedFavicon = isVaultItem ? '' : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url);
-  const favicon = isVaultItem ? '' : storedFavicon || getFallbackFavicon(bookmark.url);
+  const storedFavicon = isVaultItem || kind === 'note' ? '' : sanitizeFaviconUrl(bookmark.faviconUrl, bookmark.url);
+  const favicon = isVaultItem || kind === 'note' || !bookmark.url ? '' : storedFavicon || getFallbackFavicon(bookmark.url);
   const showFavicon = Boolean(
     favicon && failedFaviconUrl !== favicon && !failedFaviconUrls.has(favicon),
   );
@@ -148,16 +160,17 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
     }
   };
   const safePreviewImage = (() => {
+    if (safeEmbeddedImage && (!isVaultItem || showPreviewImages)) return safeEmbeddedImage;
     if (!showPreviewImages || isVaultItem) return '';
-    const raw = (bookmark.previewImageUrl || '').trim();
-    if (!raw || failedPreviewUrl === raw || failedPreviewUrls.has(raw)) return '';
+    const candidate = (bookmark.previewImageUrl || (kind === 'image' ? bookmark.url : '')).trim();
+    if (!candidate || failedPreviewUrl === candidate || failedPreviewUrls.has(candidate)) return '';
     try {
-      const parsed = new URL(raw);
+      const parsed = new URL(candidate);
       const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
       if (parsed.protocol !== 'https:' && (isHttpsPage || parsed.protocol !== 'http:')) {
         return '';
       }
-      if (isPrivateOrLocalHost(raw)) return '';
+      if (isPrivateOrLocalHost(candidate)) return '';
       const normalized = parsed.toString();
       if (failedPreviewUrl === normalized || failedPreviewUrls.has(normalized)) return '';
       return normalized;
@@ -165,6 +178,19 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
       return '';
     }
   })();
+
+  const kindBadgeLabel =
+    kind === 'note'
+      ? bookmark.textFormat === 'markdown'
+        ? 'MD'
+        : 'NOTE'
+      : kind === 'pdf'
+        ? 'PDF'
+        : kind === 'image'
+          ? safeEmbeddedImage
+            ? 'IMG · E2EE'
+            : 'IMAGE'
+          : null;
 
   // Compact Row Layout
   if (isCompact) {
@@ -224,7 +250,13 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                 flexShrink: 0,
               }}
             >
-              {showFavicon ? (
+              {kind === 'note' ? (
+                <StickyNote size={13} aria-hidden="true" style={{ color: 'var(--amber)' }} />
+              ) : kind === 'pdf' ? (
+                <FileText size={13} aria-hidden="true" style={{ color: '#f87171' }} />
+              ) : kind === 'image' && !showFavicon ? (
+                <ImageIcon size={13} aria-hidden="true" style={{ color: 'var(--accent)' }} />
+              ) : showFavicon ? (
                 <img
                   src={favicon}
                   alt=""
@@ -259,6 +291,47 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               )}
               {bookmark.isVault && <Lock size={12} style={{ color: 'var(--amber)', flexShrink: 0 }} />}
               {bookmark.isPinned && <Pin size={12} fill="var(--amber)" style={{ color: 'var(--amber)', flexShrink: 0 }} />}
+              {kindBadgeLabel && (
+                <span
+                  style={{
+                    fontSize: '9px',
+                    fontFamily: 'var(--font-mono)',
+                    padding: '1px 5px',
+                    borderRadius: '3px',
+                    background: kind === 'pdf' ? 'rgba(248, 113, 113, 0.14)' : kind === 'note' ? 'var(--amber-dim)' : 'var(--accent-dim)',
+                    color: kind === 'pdf' ? '#f87171' : kind === 'note' ? 'var(--amber)' : 'var(--accent-text)',
+                    fontWeight: 600,
+                    flexShrink: 0,
+                  }}
+                >
+                  {kindBadgeLabel}
+                </span>
+              )}
+              {isRichViewable ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openViewerModal(bookmark);
+                  }}
+                  className="bookmark-compact-title"
+                  style={{
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    color: 'var(--text-primary)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    minWidth: 0,
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                  }}
+                  onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--accent)')}
+                  onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
+                >
+                  {bookmark.title}
+                </button>
+              ) : (
               <a
                 href={safeHref}
                 target="_blank"
@@ -280,6 +353,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               >
                 {bookmark.title}
               </a>
+              )}
               <span
                 className="hide-on-mobile"
                 style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', flexShrink: 0 }}
@@ -588,6 +662,22 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               VAULT
             </span>
           )}
+          {kindBadgeLabel && (
+            <span
+              style={{
+                fontSize: '9px',
+                fontFamily: 'var(--font-mono)',
+                padding: '1px 5px',
+                borderRadius: '3px',
+                background: kind === 'pdf' ? 'rgba(248, 113, 113, 0.14)' : kind === 'note' ? 'var(--amber-dim)' : 'var(--accent-dim)',
+                color: kind === 'pdf' ? '#f87171' : kind === 'note' ? 'var(--amber)' : 'var(--accent-text)',
+                fontWeight: 600,
+                flexShrink: 0,
+              }}
+            >
+              {kindBadgeLabel}
+            </span>
+          )}
         </div>
 
           {/* Action icons */}
@@ -741,59 +831,143 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
         </div>
       </div>
 
-      {/* Title & External Link */}
+      {/* Title & External Link / Rich Viewer */}
       <div>
         {safePreviewImage && (
+          isRichViewable ? (
+            <button
+              type="button"
+              onClick={() => openViewerModal(bookmark)}
+              style={{
+                display: 'block',
+                width: '100%',
+                marginBottom: '10px',
+                padding: 0,
+                borderRadius: 'var(--radius-sm)',
+                overflow: 'hidden',
+                border: '1px solid var(--border)',
+                cursor: 'pointer',
+                background: 'var(--bg)',
+              }}
+            >
+              <img
+                src={safePreviewImage}
+                alt={bookmark.title}
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onError={() => {
+                  if (!safeEmbeddedImage) {
+                    failedPreviewUrls.add(safePreviewImage);
+                    setFailedPreviewUrl(safePreviewImage);
+                  }
+                }}
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  aspectRatio: kind === 'image' ? 'auto' : '16 / 9',
+                  maxHeight: kind === 'image' ? '260px' : '160px',
+                  objectFit: 'cover',
+                  background: 'var(--bg)',
+                }}
+              />
+            </button>
+          ) : (
+            <a
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              draggable={false}
+              style={{ display: 'block', marginBottom: '10px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--border)' }}
+            >
+              <img
+                src={safePreviewImage}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+                referrerPolicy="no-referrer"
+                onError={() => {
+                  failedPreviewUrls.add(safePreviewImage);
+                  setFailedPreviewUrl(safePreviewImage);
+                }}
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  aspectRatio: '16 / 9',
+                  maxHeight: '160px',
+                  objectFit: 'cover',
+                  background: 'var(--bg)',
+                }}
+              />
+            </a>
+          )
+        )}
+        {isRichViewable ? (
+          <button
+            type="button"
+            onClick={() => openViewerModal(bookmark)}
+            style={{
+              fontSize: '14px',
+              fontWeight: 600,
+              color: 'var(--text-primary)',
+              lineHeight: 1.35,
+              display: 'inline-flex',
+              alignItems: 'baseline',
+              gap: '5px',
+              textAlign: 'left',
+              cursor: 'pointer',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--accent)')}
+            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
+          >
+            <span>{bookmark.title}</span>
+          </button>
+        ) : (
           <a
             href={safeHref}
             target="_blank"
             rel="noopener noreferrer"
             draggable={false}
-            style={{ display: 'block', marginBottom: '10px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--border)' }}
+            style={{
+              fontSize: '14px',
+              fontWeight: 600,
+              color: 'var(--text-primary)',
+              textDecoration: 'none',
+              lineHeight: 1.35,
+              display: 'inline-flex',
+              alignItems: 'baseline',
+              gap: '5px',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--accent)')}
+            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
           >
-            <img
-              src={safePreviewImage}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              draggable={false}
-              referrerPolicy="no-referrer"
-              onError={() => {
-                failedPreviewUrls.add(safePreviewImage);
-                setFailedPreviewUrl(safePreviewImage);
-              }}
-              style={{
-                display: 'block',
-                width: '100%',
-                aspectRatio: '16 / 9',
-                maxHeight: '160px',
-                objectFit: 'cover',
-                background: 'var(--bg)',
-              }}
-            />
+            <span>{bookmark.title}</span>
+            <ExternalLink size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
           </a>
         )}
-        <a
-          href={safeHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          draggable={false}
-          style={{
-            fontSize: '14px',
-            fontWeight: 600,
-            color: 'var(--text-primary)',
-            textDecoration: 'none',
-            lineHeight: 1.35,
-            display: 'inline-flex',
-            alignItems: 'baseline',
-            gap: '5px',
-          }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--accent)')}
-          onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
-        >
-          <span>{bookmark.title}</span>
-          <ExternalLink size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-        </a>
+
+        {kind === 'note' && bookmark.noteBody?.trim() && (
+          <div
+            onClick={() => openViewerModal(bookmark)}
+            style={{
+              fontSize: '12px',
+              color: 'var(--text-secondary)',
+              lineHeight: 1.5,
+              marginTop: '6px',
+              display: '-webkit-box',
+              WebkitLineClamp: 4,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+              whiteSpace: 'pre-wrap',
+              fontFamily: bookmark.textFormat === 'markdown' ? 'var(--font-mono)' : 'var(--font-sans)',
+              cursor: 'pointer',
+            }}
+          >
+            {bookmark.noteBody}
+          </div>
+        )}
 
         {bookmark.description && (
           <p

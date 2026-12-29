@@ -19,6 +19,8 @@ export interface HybridMetadataOptions {
 
 export type HybridMetadataResult = BackfillFetchResult & {
   source?: 'direct' | 'proxy';
+  detectedKind?: 'link' | 'image' | 'pdf';
+  contentType?: string;
 };
 
 function createTimeoutLinkedSignal(
@@ -80,7 +82,7 @@ export async function fetchMetadataViaProxy(
   serverUrl: string,
   authToken: string,
   options: { timeoutMs?: number; signal?: AbortSignal; fetchFn?: typeof fetch } = {},
-): Promise<BackfillFetchResult> {
+): Promise<HybridMetadataResult> {
   const baseUrl = serverUrl.trim().replace(/\/+$/, '');
   if (!baseUrl || !authToken || isPrivateOrLocalHost(rawUrl)) {
     return { status: 'skipped', reason: 'Proxy skipped' };
@@ -111,12 +113,27 @@ export async function fetchMetadataViaProxy(
       };
     }
 
-    const body = (await res.json().catch(() => null)) as { metadata?: unknown } | null;
+    const body = (await res.json().catch(() => null)) as {
+      metadata?: unknown;
+      detectedKind?: unknown;
+      contentType?: unknown;
+    } | null;
     const metadata = validateProxyMetadata(body?.metadata, rawUrl);
     if (!metadata) {
       return { status: 'failed', reason: 'Invalid proxy metadata response' };
     }
-    return { status: 'ok', metadata };
+    const detectedKind =
+      body?.detectedKind === 'pdf' || body?.detectedKind === 'image' || body?.detectedKind === 'link'
+        ? body.detectedKind
+        : undefined;
+    const contentType = typeof body?.contentType === 'string' ? body.contentType : undefined;
+    return {
+      status: 'ok',
+      metadata,
+      source: 'proxy',
+      ...(detectedKind ? { detectedKind } : {}),
+      ...(contentType ? { contentType } : {}),
+    };
   } catch (err: unknown) {
     if (options.signal?.aborted) {
       return { status: 'skipped', reason: 'Cancelled' };
@@ -196,5 +213,11 @@ export async function fetchMetadataHybrid(
   if (merged.description || merged.previewImageUrl || merged.faviconUrl) {
     defaultMetadataCache.setHit(rawUrl, merged);
   }
-  return { status: 'ok', metadata: merged, source: 'proxy' };
+  return {
+    status: 'ok',
+    metadata: merged,
+    source: 'proxy',
+    ...(proxied.detectedKind ? { detectedKind: proxied.detectedKind } : {}),
+    ...(proxied.contentType ? { contentType: proxied.contentType } : {}),
+  };
 }
