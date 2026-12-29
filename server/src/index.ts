@@ -37,6 +37,13 @@ const start = async () => {
   let isShuttingDown = false;
 
   try {
+    process.on('unhandledRejection', (reason: unknown) => {
+      console.error('[Tessera UnhandledRejection]', reason instanceof Error ? reason.stack ?? reason.message : reason);
+    });
+    process.on('uncaughtException', (err: Error) => {
+      console.error('[Tessera UncaughtException]', err.stack ?? err.message);
+    });
+
     const app = await buildServer({ db, cache, blobStorage });
     await app.listen({ port: PORT, host: HOST });
     console.info(`Tessera Sync Relay server listening at http://${HOST}:${PORT}`);
