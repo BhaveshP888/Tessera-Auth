@@ -13,6 +13,7 @@ import {
   ChevronRight,
   Trash2,
   Share2,
+  MoreHorizontal,
   X,
 } from 'lucide-react';
 import type { Bookmark, Collection, Tag } from '@tessera/schemas';
@@ -169,8 +170,27 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const [editingCollection, setEditingCollection] = useState<Collection | null>(null);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [createModalParentId, setCreateModalParentId] = useState<string | null>(null);
+  const [openCollectionMenuId, setOpenCollectionMenuId] = useState<string | null>(null);
   const [activeDropKey, setActiveDropKey] = useState<string | null>(null);
   const [pendingDrop, setPendingDrop] = useState<PendingBookmarkDrop | null>(null);
+
+  useEffect(() => {
+    if (!openCollectionMenuId) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-collection-menu]')) return;
+      setOpenCollectionMenuId(null);
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenCollectionMenuId(null);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [openCollectionMenuId]);
 
   useEffect(() => {
     if (!pendingDrop) return;
@@ -718,51 +738,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              openCreateMosaicModal(col.id);
-              closeOnMobile();
-            }}
-            title={`Share "${col.name}" as Mosaic`}
-            aria-label={`Share "${col.name}" as Mosaic`}
-            style={{
-              padding: '3px',
-              color: 'var(--text-muted)',
-              borderRadius: 'var(--radius-sm)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
-            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
-          >
-            <Share2 size={11} />
-          </button>
-
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setEditingCollection(col);
-            }}
-            title={`Edit "${col.name}"`}
-            aria-label={`Edit "${col.name}"`}
-            style={{
-              padding: '3px',
-              color: 'var(--text-muted)',
-              borderRadius: 'var(--radius-sm)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
-            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
-          >
-            <Pencil size={11} />
-          </button>
-
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
+              setOpenCollectionMenuId(null);
               openNewCollectionForm(col.id);
             }}
             title={`New subcollection in "${col.name}"`}
@@ -778,39 +754,154 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
             onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
           >
-            <Plus size={11} />
+            <Plus size={12} />
           </button>
 
-          {onDeleteCollection && (
+          <div data-collection-menu style={{ position: 'relative', flexShrink: 0 }}>
             <button
+              type="button"
+              aria-label={`More options for "${col.name}"`}
+              aria-haspopup="menu"
+              aria-expanded={openCollectionMenuId === col.id}
               onClick={(e) => {
                 e.stopPropagation();
-                if (
-                  window.confirm(
-                    `Delete collection "${col.name}"? Subcollections move up one level and bookmarks remain in your library.`,
-                  )
-                ) {
-                  onDeleteCollection(col.id);
-                  if (selectedCollectionId === col.id) {
-                    onSelectCollection(null);
-                  }
-                }
+                setOpenCollectionMenuId((prev) => (prev === col.id ? null : col.id));
               }}
-              title={`Delete "${col.name}"`}
               style={{
-                padding: '4px',
-                color: 'var(--text-muted)',
+                padding: '3px',
+                color:
+                  openCollectionMenuId === col.id ? 'var(--text-primary)' : 'var(--text-muted)',
+                background:
+                  openCollectionMenuId === col.id ? 'var(--surface-hover)' : 'transparent',
                 borderRadius: 'var(--radius-sm)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
+                cursor: 'pointer',
               }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--rose)')}
-              onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
+              onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
+              onMouseLeave={(e) => {
+                if (openCollectionMenuId !== col.id) {
+                  e.currentTarget.style.color = 'var(--text-muted)';
+                }
+              }}
             >
-              <Trash2 size={12} />
+              <MoreHorizontal size={13} />
             </button>
-          )}
+
+            {openCollectionMenuId === col.id && (
+              <div
+                role="menu"
+                className="animate-fade"
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 4px)',
+                  right: 0,
+                  minWidth: '164px',
+                  background: 'var(--surface-elevated)',
+                  border: '1px solid var(--border-hover)',
+                  borderRadius: 'var(--radius-md)',
+                  boxShadow: 'var(--shadow-lg)',
+                  padding: '4px',
+                  zIndex: 50,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '1px',
+                }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenCollectionMenuId(null);
+                    openCreateMosaicModal(col.id);
+                    closeOnMobile();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '6px 9px',
+                    borderRadius: 'var(--radius-sm)',
+                    color: 'var(--text-primary)',
+                    fontSize: '12px',
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                  }}
+                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
+                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                >
+                  <Share2 size={12} style={{ color: 'var(--text-muted)' }} />
+                  <span>Share as Mosaic</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenCollectionMenuId(null);
+                    setEditingCollection(col);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '6px 9px',
+                    borderRadius: 'var(--radius-sm)',
+                    color: 'var(--text-primary)',
+                    fontSize: '12px',
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                  }}
+                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
+                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                >
+                  <Pencil size={12} style={{ color: 'var(--text-muted)' }} />
+                  <span>Edit</span>
+                </button>
+
+                {onDeleteCollection && (
+                  <>
+                    <div style={{ height: '1px', background: 'var(--border)', margin: '3px 4px' }} />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenCollectionMenuId(null);
+                        if (
+                          window.confirm(
+                            `Delete collection "${col.name}"? Subcollections move up one level and bookmarks remain in your library.`,
+                          )
+                        ) {
+                          onDeleteCollection(col.id);
+                          if (selectedCollectionId === col.id) {
+                            onSelectCollection(null);
+                          }
+                        }
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '6px 9px',
+                        borderRadius: 'var(--radius-sm)',
+                        color: 'var(--rose)',
+                        fontSize: '12px',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                      }}
+                      onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
+                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                    >
+                      <Trash2 size={12} />
+                      <span>Delete</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         {isAddingCollection && newColParentId === col.id && renderAddCollectionForm(col.id)}

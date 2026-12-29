@@ -463,6 +463,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
             flexDirection: 'column',
             gap: '12px',
             overflowY: 'auto',
+            minHeight: 0,
             flex: 1,
           }}
         >
@@ -642,6 +643,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                   borderRadius: 'var(--radius-sm)',
                   background: isAdvancedOpen ? 'transparent' : 'var(--bg-secondary)',
                   overflow: 'hidden',
+                  flexShrink: 0,
                 }}
               >
                 <button
