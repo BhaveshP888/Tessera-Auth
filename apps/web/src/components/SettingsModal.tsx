@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Palette,
-  Download,
+  Database,
   RefreshCw,
   Keyboard,
   LayoutGrid,
@@ -12,6 +12,8 @@ import {
   Shield,
   Check,
   Trash2,
+  Search,
+  Info,
 } from 'lucide-react';
 import { TESSERA_THEMES } from '../styles/themes.js';
 import {
@@ -22,17 +24,31 @@ import {
 import { useUIStore } from '../store/useUIStore.js';
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { DEMO_BOOKMARK_PREFIX } from '../store/demo-data.js';
+import { ExtensionManagerModal } from './ExtensionManagerModal.js';
 
-type SettingsTab = 'appearance' | 'data' | 'sync' | 'shortcuts';
+type SettingsTab = 'appearance' | 'sync' | 'data' | 'shortcuts' | 'about';
+
+const sectionLabelStyle: React.CSSProperties = {
+  fontSize: '10.5px',
+  fontWeight: 700,
+  letterSpacing: '0.08em',
+  textTransform: 'uppercase',
+  color: 'var(--text-muted)',
+  marginBottom: '8px',
+};
 
 const cardStyle: React.CSSProperties = {
-  padding: '14px',
   borderRadius: 'var(--radius-md)',
   background: 'var(--surface)',
   border: '1px solid var(--border)',
+  overflow: 'hidden',
+};
+
+const cardBodyStyle: React.CSSProperties = {
+  padding: '14px 16px',
   display: 'flex',
   flexDirection: 'column',
-  gap: '10px',
+  gap: '12px',
 };
 
 const secondaryBtnStyle: React.CSSProperties = {
@@ -49,6 +65,50 @@ const secondaryBtnStyle: React.CSSProperties = {
   fontWeight: 500,
   cursor: 'pointer',
 };
+
+const TAB_META: Array<{
+  id: SettingsTab;
+  label: string;
+  subtitle: string;
+  icon: React.ReactNode;
+  keywords: string;
+}> = [
+  {
+    id: 'appearance',
+    label: 'Appearance',
+    subtitle: 'Themes, typography, layout, and card display preferences.',
+    icon: <Palette size={15} />,
+    keywords: 'theme font monospace layout grid gallery list table preview images dark light',
+  },
+  {
+    id: 'sync',
+    label: 'Sync & Devices',
+    subtitle: 'Zero-knowledge relay server, resync controls, and device identity.',
+    icon: <RefreshCw size={15} />,
+    keywords: 'sync server relay device resync demo bookmarks',
+  },
+  {
+    id: 'data',
+    label: 'Data & Storage',
+    subtitle: 'Backups, browser HTML/CSV imports, Markdown export, and local audit log.',
+    icon: <Database size={15} />,
+    keywords: 'data storage backup json restore import export html csv markdown raindrop pocket extension audit log',
+  },
+  {
+    id: 'shortcuts',
+    label: 'Shortcuts',
+    subtitle: 'Keyboard shortcuts for faster navigation and search.',
+    icon: <Keyboard size={15} />,
+    keywords: 'keyboard shortcuts hotkeys command palette search escape',
+  },
+  {
+    id: 'about',
+    label: 'About',
+    subtitle: 'Application details and end-to-end encryption architecture.',
+    icon: <Info size={15} />,
+    keywords: 'about version e2ee encryption privacy',
+  },
+];
 
 export const SettingsModal: React.FC = () => {
   const isOpen = useUIStore((s) => s.activeModal === 'settings');
@@ -70,35 +130,62 @@ export const SettingsModal: React.FC = () => {
   const performSync = useLibraryStore((s) => s.performSync);
   const isSyncing = useLibraryStore((s) => s.isSyncing);
   const deviceId = useLibraryStore((s) => s.deviceId);
+  const bookmarkCount = useLibraryStore((s) => s.bookmarks.length);
+  const collectionCount = useLibraryStore((s) => s.collections.length);
+  const tagCount = useLibraryStore((s) => s.tags.length);
   const hasDemoBookmarks = useLibraryStore((s) =>
     s.bookmarks.some((b) => b.id.startsWith(DEMO_BOOKMARK_PREFIX)),
   );
   const clearDemoData = useLibraryStore((s) => s.clearDemoData);
 
   const [tab, setTab] = useState<SettingsTab>('appearance');
+  const [searchQuery, setSearchQuery] = useState('');
   const [serverDraft, setServerDraft] = useState(syncServerUrl);
   const [savedServerNote, setSavedServerNote] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setServerDraft(syncServerUrl);
     setSavedServerNote('');
+    setSearchQuery('');
     preloadAllFontPreviews();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeModal();
+      if (e.key === 'Escape') {
+        closeModal();
+      } else if (
+        e.key === '/' &&
+        document.activeElement?.tagName !== 'INPUT' &&
+        document.activeElement?.tagName !== 'TEXTAREA'
+      ) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, syncServerUrl, closeModal]);
 
+  const filteredTabs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return TAB_META;
+    return TAB_META.filter(
+      (t) =>
+        t.label.toLowerCase().includes(q) ||
+        t.subtitle.toLowerCase().includes(q) ||
+        t.keywords.includes(q),
+    );
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (filteredTabs.length > 0 && !filteredTabs.some((t) => t.id === tab)) {
+      setTab(filteredTabs[0]!.id);
+    }
+  }, [filteredTabs, tab]);
+
   if (!isOpen) return null;
 
-  const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
-    { id: 'appearance', label: 'Appearance', icon: <Palette size={13} /> },
-    { id: 'data', label: 'Import / Export', icon: <Download size={13} /> },
-    { id: 'sync', label: 'Sync & Server', icon: <RefreshCw size={13} /> },
-    { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard size={13} /> },
-  ];
+  const activeMeta = TAB_META.find((t) => t.id === tab) ?? TAB_META[0]!;
 
   return (
     <div
@@ -111,7 +198,7 @@ export const SettingsModal: React.FC = () => {
         inset: 0,
         zIndex: 1000,
         background: 'rgba(0, 0, 0, 0.72)',
-        backdropFilter: 'blur(4px)',
+        backdropFilter: 'blur(6px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -123,10 +210,10 @@ export const SettingsModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',
-          maxWidth: '580px',
-          maxHeight: '86vh',
+          maxWidth: '920px',
+          height: 'min(680px, 88vh)',
           display: 'flex',
-          flexDirection: 'column',
+          flexDirection: 'row',
           borderRadius: 'var(--radius-lg)',
           background: 'var(--bg-secondary)',
           border: '1px solid var(--border-hover)',
@@ -134,478 +221,726 @@ export const SettingsModal: React.FC = () => {
           overflow: 'hidden',
         }}
       >
-        <div
+        {/* Left Navigation Sidebar */}
+        <aside
           style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '16px 20px',
-            borderBottom: '1px solid var(--border)',
-          }}
-        >
-          <div>
-            <h2 style={{ fontSize: '15.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
-              Settings
-            </h2>
-            <p style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-              Appearance, themes, imports/exports, and local preferences
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={closeModal}
-            aria-label="Close Settings"
-            style={{ padding: '5px', color: 'var(--text-muted)' }}
-          >
-            <X size={17} />
-          </button>
-        </div>
-
-        <div
-          style={{
-            display: 'flex',
-            gap: '4px',
-            padding: '8px 20px',
-            borderBottom: '1px solid var(--border)',
-            overflowX: 'auto',
-          }}
-        >
-          {tabs.map((t) => {
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '6px 11px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: active ? 'var(--surface-active)' : 'transparent',
-                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  fontSize: '12px',
-                  fontWeight: active ? 600 : 500,
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {t.icon}
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div
-          style={{
-            padding: '18px 20px',
-            overflowY: 'auto',
+            width: '232px',
+            flexShrink: 0,
+            background: 'var(--bg)',
+            borderRight: '1px solid var(--border)',
             display: 'flex',
             flexDirection: 'column',
+            padding: '18px 12px 14px',
             gap: '14px',
           }}
         >
-          {tab === 'appearance' && (
-            <>
-              <div style={cardStyle}>
-                <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Theme</div>
-                <div
+          <h2
+            style={{
+              fontSize: '18px',
+              fontWeight: 700,
+              color: 'var(--text-primary)',
+              padding: '0 8px',
+              letterSpacing: '-0.02em',
+            }}
+          >
+            Settings
+          </h2>
+
+          <div
+            style={{
+              position: 'relative',
+              display: 'flex',
+              alignItems: 'center',
+            }}
+          >
+            <Search
+              size={14}
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                left: '10px',
+                color: 'var(--text-muted)',
+                pointerEvents: 'none',
+              }}
+            />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search settings"
+              aria-label="Search settings"
+              style={{
+                width: '100%',
+                padding: '7px 28px 7px 31px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--surface)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+                fontSize: '12.5px',
+                outline: 'none',
+              }}
+            />
+            <span
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                right: '8px',
+                fontSize: '10.5px',
+                color: 'var(--text-muted)',
+                padding: '1px 5px',
+                borderRadius: '4px',
+                border: '1px solid var(--border)',
+                background: 'var(--bg-secondary)',
+                pointerEvents: 'none',
+              }}
+            >
+              /
+            </span>
+          </div>
+
+          <nav
+            aria-label="Settings sections"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '2px',
+              flex: 1,
+              overflowY: 'auto',
+            }}
+          >
+            {filteredTabs.map((t) => {
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setTab(t.id)}
                   style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                    gap: '8px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    width: '100%',
+                    padding: '9px 11px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: active ? 'var(--surface-active)' : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    fontSize: '13px',
+                    fontWeight: active ? 600 : 500,
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                    transition: 'background 120ms ease, color 120ms ease',
                   }}
                 >
-                  {TESSERA_THEMES.map((option) => {
-                    const selected = theme === option.id;
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        onClick={() => setTheme(option.id)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '10px',
-                          padding: '9px 10px',
-                          borderRadius: 'var(--radius-sm)',
-                          background: selected ? 'var(--surface-active)' : 'var(--bg-secondary)',
-                          border: `1px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <div
-                          aria-hidden="true"
-                          style={{
-                            width: '28px',
-                            height: '28px',
-                            borderRadius: '6px',
-                            background: option.previewBg,
-                            border: '1px solid rgba(128,128,128,0.28)',
-                            display: 'flex',
-                            alignItems: 'flex-end',
-                            justifyContent: 'flex-end',
-                            padding: '4px',
-                            flexShrink: 0,
-                          }}
-                        >
-                          <span
-                            style={{
-                              width: '10px',
-                              height: '10px',
-                              borderRadius: '50%',
-                              background: option.previewAccent,
-                            }}
-                          />
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                            {option.name}
-                          </div>
-                          <div
-                            style={{
-                              fontSize: '10.5px',
-                              color: 'var(--text-muted)',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {option.description}
-                          </div>
-                        </div>
-                        {selected && <Check size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
-                      </button>
-                    );
-                  })}
-                </div>
+                  <span style={{ color: active ? 'var(--accent)' : 'var(--text-muted)', display: 'flex' }}>
+                    {t.icon}
+                  </span>
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+            {filteredTabs.length === 0 && (
+              <div style={{ padding: '12px 10px', fontSize: '12px', color: 'var(--text-muted)' }}>
+                No matching sections.
               </div>
+            )}
+          </nav>
 
-              <div style={cardStyle}>
-                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px' }}>
-                  <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Font</div>
-                  <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
-                    Self-hosted & offline-ready
-                  </div>
-                </div>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                    gap: '8px',
-                  }}
-                >
-                  {TESSERA_UI_FONTS.map((option) => {
-                    const selected = uiFont === option.id;
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        onClick={() => setUiFont(option.id)}
+          <div
+            style={{
+              padding: '8px 10px 0',
+              borderTop: '1px solid var(--border)',
+              fontSize: '11px',
+              color: 'var(--text-muted)',
+              fontFamily: 'var(--font-mono)',
+            }}
+          >
+            Tessera Web · E2EE
+          </div>
+        </aside>
+
+        {/* Right Content Pane */}
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+          }}
+        >
+          <header
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'space-between',
+              gap: '12px',
+              padding: '18px 24px 14px',
+              borderBottom: '1px solid var(--border)',
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <h3 style={{ fontSize: '16.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                {activeMeta.label}
+              </h3>
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                {activeMeta.subtitle}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={closeModal}
+              aria-label="Close Settings"
+              style={{ padding: '5px', color: 'var(--text-muted)', cursor: 'pointer', flexShrink: 0 }}
+            >
+              <X size={18} />
+            </button>
+          </header>
+
+          <div
+            style={{
+              flex: 1,
+              overflowY: 'auto',
+              padding: '20px 24px 28px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '22px',
+            }}
+          >
+            {tab === 'appearance' && (
+              <>
+                <section>
+                  <div style={sectionLabelStyle}>Theme</div>
+                  <div style={cardStyle}>
+                    <div style={cardBodyStyle}>
+                      <div
                         style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
                           gap: '8px',
-                          padding: '9px 10px',
-                          borderRadius: 'var(--radius-sm)',
-                          background: selected ? 'var(--surface-active)' : 'var(--bg-secondary)',
-                          border: `1px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
-                          textAlign: 'left',
-                          cursor: 'pointer',
                         }}
                       >
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div
-                            style={{
-                              fontSize: '13px',
-                              fontWeight: 600,
-                              color: 'var(--text-primary)',
-                              fontFamily: option.cssFamily,
-                            }}
-                          >
-                            {option.name}
-                          </div>
-                          <div
-                            style={{
-                              fontSize: '10.5px',
-                              color: 'var(--text-muted)',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {option.description}
-                          </div>
+                        {TESSERA_THEMES.map((option) => {
+                          const selected = theme === option.id;
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              onClick={() => setTheme(option.id)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '10px',
+                                padding: '9px 10px',
+                                borderRadius: 'var(--radius-sm)',
+                                background: selected ? 'var(--surface-active)' : 'var(--bg-secondary)',
+                                border: `1px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
+                                textAlign: 'left',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <div
+                                aria-hidden="true"
+                                style={{
+                                  width: '28px',
+                                  height: '28px',
+                                  borderRadius: '6px',
+                                  background: option.previewBg,
+                                  border: '1px solid rgba(128,128,128,0.28)',
+                                  display: 'flex',
+                                  alignItems: 'flex-end',
+                                  justifyContent: 'flex-end',
+                                  padding: '4px',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    width: '10px',
+                                    height: '10px',
+                                    borderRadius: '50%',
+                                    background: option.previewAccent,
+                                  }}
+                                />
+                              </div>
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                                  {option.name}
+                                </div>
+                                <div
+                                  style={{
+                                    fontSize: '10.5px',
+                                    color: 'var(--text-muted)',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {option.description}
+                                </div>
+                              </div>
+                              {selected && <Check size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section>
+                  <div style={sectionLabelStyle}>Typography</div>
+                  <div style={cardStyle}>
+                    <div style={cardBodyStyle}>
+                      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px' }}>
+                        <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Interface Font</div>
+                        <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                          Self-hosted & offline-ready
                         </div>
-                        {selected && <Check size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div
-                  style={{
-                    height: '1px',
-                    background: 'var(--border)',
-                    margin: '2px 0',
-                  }}
-                />
-
-                <div style={{ fontSize: '12px', fontWeight: 600 }}>Monospace Font</div>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                    gap: '6px',
-                  }}
-                >
-                  {TESSERA_MONO_FONTS.map((option) => {
-                    const selected = monoFont === option.id;
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        onClick={() => setMonoFont(option.id)}
+                      </div>
+                      <div
                         style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          alignItems: 'flex-start',
-                          gap: '2px',
-                          padding: '8px 9px',
-                          borderRadius: 'var(--radius-sm)',
-                          background: selected ? 'var(--surface-active)' : 'var(--bg-secondary)',
-                          border: `1px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
-                          textAlign: 'left',
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                          gap: '8px',
+                        }}
+                      >
+                        {TESSERA_UI_FONTS.map((option) => {
+                          const selected = uiFont === option.id;
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              onClick={() => setUiFont(option.id)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '8px',
+                                padding: '9px 10px',
+                                borderRadius: 'var(--radius-sm)',
+                                background: selected ? 'var(--surface-active)' : 'var(--bg-secondary)',
+                                border: `1px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
+                                textAlign: 'left',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div
+                                  style={{
+                                    fontSize: '13px',
+                                    fontWeight: 600,
+                                    color: 'var(--text-primary)',
+                                    fontFamily: option.cssFamily,
+                                  }}
+                                >
+                                  {option.name}
+                                </div>
+                                <div
+                                  style={{
+                                    fontSize: '10.5px',
+                                    color: 'var(--text-muted)',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {option.description}
+                                </div>
+                              </div>
+                              {selected && <Check size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div style={{ height: '1px', background: 'var(--border)' }} />
+
+                      <div style={{ fontSize: '12px', fontWeight: 600 }}>Monospace Font</div>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                          gap: '6px',
+                        }}
+                      >
+                        {TESSERA_MONO_FONTS.map((option) => {
+                          const selected = monoFont === option.id;
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              onClick={() => setMonoFont(option.id)}
+                              style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'flex-start',
+                                gap: '2px',
+                                padding: '8px 9px',
+                                borderRadius: 'var(--radius-sm)',
+                                background: selected ? 'var(--surface-active)' : 'var(--bg-secondary)',
+                                border: `1px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
+                                textAlign: 'left',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  fontSize: '11.5px',
+                                  fontWeight: 600,
+                                  color: 'var(--text-primary)',
+                                  fontFamily: option.cssFamily,
+                                }}
+                              >
+                                {option.name}
+                              </span>
+                              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                                {option.id === 'system-mono' ? '0 KB' : 'bundled'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section>
+                  <div style={sectionLabelStyle}>Layout & Display</div>
+                  <div style={cardStyle}>
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px',
+                        borderBottom: '1px solid var(--border)',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>Default Layout</div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          Choose how bookmarks are displayed across views.
+                        </div>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '6px' }}>
+                        {(
+                          [
+                            { id: 'grid', label: 'Grid', icon: <LayoutGrid size={13} /> },
+                            { id: 'gallery', label: 'Gallery', icon: <ImageIcon size={13} /> },
+                            { id: 'list', label: 'List', icon: <ListIcon size={13} /> },
+                            { id: 'table', label: 'Table', icon: <Table2 size={13} /> },
+                          ] as const
+                        ).map((mode) => (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            aria-pressed={viewLayout === mode.id}
+                            onClick={() => setViewLayout(mode.id)}
+                            style={{
+                              ...secondaryBtnStyle,
+                              background: viewLayout === mode.id ? 'var(--accent)' : 'var(--bg-secondary)',
+                              color: viewLayout === mode.id ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {mode.icon}
+                            <span>{mode.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '16px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>Preview Images</div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          Show Open Graph cover images on bookmark cards.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={showPreviewImages}
+                        aria-label="Toggle preview images"
+                        onClick={() => setShowPreviewImages(!showPreviewImages)}
+                        style={{
+                          width: '40px',
+                          height: '22px',
+                          borderRadius: '999px',
+                          background: showPreviewImages ? 'var(--accent)' : 'var(--bg-secondary)',
+                          border: `1px solid ${showPreviewImages ? 'var(--accent)' : 'var(--border-hover)'}`,
+                          position: 'relative',
+                          flexShrink: 0,
                           cursor: 'pointer',
+                          transition: 'background 150ms ease, border-color 150ms ease',
                         }}
                       >
                         <span
+                          aria-hidden="true"
                           style={{
-                            fontSize: '11.5px',
-                            fontWeight: 600,
+                            position: 'absolute',
+                            top: '2px',
+                            left: showPreviewImages ? '20px' : '2px',
+                            width: '16px',
+                            height: '16px',
+                            borderRadius: '50%',
+                            background: showPreviewImages ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                            transition: 'left 150ms ease',
+                          }}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              </>
+            )}
+
+            {tab === 'sync' && (
+              <>
+                <section>
+                  <div style={sectionLabelStyle}>Zero-Knowledge Relay</div>
+                  <div style={cardStyle}>
+                    <div style={cardBodyStyle}>
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>Relay Server URL</div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          Endpoint used to store and pull end-to-end encrypted sync deltas.
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <input
+                          type="url"
+                          value={serverDraft}
+                          onChange={(e) => setServerDraft(e.target.value)}
+                          placeholder="https://tessera-auth.onrender.com"
+                          style={{
+                            flex: 1,
+                            padding: '7px 10px',
+                            borderRadius: 'var(--radius-sm)',
+                            background: 'var(--bg-secondary)',
+                            border: '1px solid var(--border)',
                             color: 'var(--text-primary)',
-                            fontFamily: option.cssFamily,
+                            fontSize: '12px',
+                            fontFamily: 'var(--font-mono)',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          style={secondaryBtnStyle}
+                          onClick={() => {
+                            setSyncServerUrl(serverDraft.trim());
+                            setSavedServerNote('Saved relay URL.');
                           }}
                         >
-                          {option.name}
-                        </span>
-                        <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                          {option.id === 'system-mono' ? '0 KB' : 'bundled'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div style={cardStyle}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div>
-                    <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Default Layout</div>
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Choose how bookmarks are displayed across views
+                          Save
+                        </button>
+                      </div>
+                      {savedServerNote && (
+                        <div style={{ fontSize: '11px', color: 'var(--green)' }}>{savedServerNote}</div>
+                      )}
                     </div>
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '6px' }}>
-                    {(
-                      [
-                        { id: 'grid', label: 'Grid', icon: <LayoutGrid size={13} /> },
-                        { id: 'gallery', label: 'Gallery', icon: <ImageIcon size={13} /> },
-                        { id: 'list', label: 'List', icon: <ListIcon size={13} /> },
-                        { id: 'table', label: 'Table', icon: <Table2 size={13} /> },
-                      ] as const
-                    ).map((mode) => (
+                </section>
+
+                <section>
+                  <div style={sectionLabelStyle}>Actions & Device</div>
+                  <div style={cardStyle}>
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                        borderBottom: '1px solid var(--border)',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>Force Full Resync</div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          Re-push all local bookmarks, collections, and tags to the relay.
+                        </div>
+                      </div>
                       <button
-                        key={mode.id}
                         type="button"
-                        aria-pressed={viewLayout === mode.id}
-                        onClick={() => setViewLayout(mode.id)}
+                        style={secondaryBtnStyle}
+                        disabled={isSyncing}
+                        onClick={() => void performSync(true)}
+                      >
+                        <RefreshCw size={12} />
+                        <span>{isSyncing ? 'Syncing...' : 'Resync'}</span>
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                        borderBottom: hasDemoBookmarks ? '1px solid var(--border)' : undefined,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>Device ID</div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          Identifier stamped into Hybrid Logical Clocks on this browser.
+                        </div>
+                      </div>
+                      <span
                         style={{
-                          ...secondaryBtnStyle,
-                          background: viewLayout === mode.id ? 'var(--accent)' : 'var(--bg-secondary)',
-                          color: viewLayout === mode.id ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: '12px',
+                          color: 'var(--text-secondary)',
                         }}
                       >
-                        {mode.icon}
-                        <span>{mode.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                        <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: 'var(--green)' }} />
+                        <span>{deviceId}</span>
+                      </span>
+                    </div>
 
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    paddingTop: '10px',
-                    borderTop: '1px solid var(--border)',
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Preview Images</div>
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Show Open Graph cover images on bookmark cards
+                    {hasDemoBookmarks && (
+                      <div
+                        style={{
+                          padding: '14px 16px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '12px',
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: '13px', fontWeight: 600 }}>Demo Bookmarks</div>
+                          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                            Remove sample bookmarks without affecting your real library.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          style={{ ...secondaryBtnStyle, color: '#f87171' }}
+                          onClick={clearDemoData}
+                        >
+                          <Trash2 size={12} />
+                          <span>Clear</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </>
+            )}
+
+            {tab === 'data' && (
+              <>
+                <section>
+                  <div style={sectionLabelStyle}>Backups, Import & Export</div>
+                  <ExtensionManagerModal embedded />
+                </section>
+
+                <section>
+                  <div style={sectionLabelStyle}>Security & Audit</div>
+                  <div style={cardStyle}>
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>Local Audit Log</div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          Inspect sync, backup, export, and key-management events on this device.
+                        </div>
+                      </div>
+                      <button type="button" style={secondaryBtnStyle} onClick={() => openModal('audit')}>
+                        <Shield size={13} />
+                        <span>Open Log</span>
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={showPreviewImages}
-                    onClick={() => setShowPreviewImages(!showPreviewImages)}
+                </section>
+              </>
+            )}
+
+            {tab === 'shortcuts' && (
+              <section>
+                <div style={sectionLabelStyle}>Navigation</div>
+                <div style={cardStyle}>
+                  {[
+                    { key: '/', desc: 'Focus bookmark search (or settings search)' },
+                    { key: '⌘K / Ctrl+K', desc: 'Open Command Palette' },
+                    { key: 'Esc', desc: 'Close active modal or dialog' },
+                  ].map((s, idx, arr) => (
+                    <div
+                      key={s.key}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '13px 16px',
+                        borderBottom: idx < arr.length - 1 ? '1px solid var(--border)' : undefined,
+                        fontSize: '12.5px',
+                      }}
+                    >
+                      <span style={{ color: 'var(--text-secondary)' }}>{s.desc}</span>
+                      <kbd>{s.key}</kbd>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {tab === 'about' && (
+              <section>
+                <div style={sectionLabelStyle}>Library Summary</div>
+                <div style={cardStyle}>
+                  <div
                     style={{
-                      ...secondaryBtnStyle,
-                      background: showPreviewImages ? 'var(--accent)' : 'var(--bg-secondary)',
-                      color: showPreviewImages ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                      padding: '14px 16px',
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                      gap: '12px',
                     }}
                   >
-                    {showPreviewImages ? 'Shown' : 'Hidden'}
-                  </button>
+                    <div>
+                      <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {bookmarkCount}
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Bookmarks</div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {collectionCount}
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Collections</div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {tagCount}
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Tags</div>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </>
-          )}
-
-          {tab === 'data' && (
-            <div style={cardStyle}>
-              <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Import & Export Bookmarks</div>
-              <p style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
-                Import nested HTML bookmarks (Chrome, Firefox, Safari, Arc, Edge), Raindrop.io CSV, or Pocket exports — or export your library to HTML or Markdown.
-              </p>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  style={{
-                    ...secondaryBtnStyle,
-                    background: 'var(--accent)',
-                    color: 'var(--accent-contrast)',
-                  }}
-                  onClick={() => openModal('extension')}
-                >
-                  <Download size={13} />
-                  <span>Open Importer / Exporter</span>
-                </button>
-                <button type="button" style={secondaryBtnStyle} onClick={() => openModal('audit')}>
-                  <Shield size={13} />
-                  <span>View Local Audit Log</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {tab === 'sync' && (
-            <div style={cardStyle}>
-              <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Zero-Knowledge Sync Relay</div>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <input
-                  type="url"
-                  value={serverDraft}
-                  onChange={(e) => setServerDraft(e.target.value)}
-                  placeholder="https://tessera-auth.onrender.com"
-                  style={{
-                    flex: 1,
-                    padding: '7px 10px',
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'var(--bg-secondary)',
-                    border: '1px solid var(--border)',
-                    color: 'var(--text-primary)',
-                    fontSize: '12px',
-                    fontFamily: 'var(--font-mono)',
-                  }}
-                />
-                <button
-                  type="button"
-                  style={secondaryBtnStyle}
-                  onClick={() => {
-                    setSyncServerUrl(serverDraft.trim());
-                    setSavedServerNote('Saved relay URL.');
-                  }}
-                >
-                  Save
-                </button>
-              </div>
-              {savedServerNote && (
-                <div style={{ fontSize: '11px', color: 'var(--green)' }}>{savedServerNote}</div>
-              )}
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', paddingTop: '6px' }}>
-                <button
-                  type="button"
-                  style={secondaryBtnStyle}
-                  disabled={isSyncing}
-                  onClick={() => void performSync(true)}
-                >
-                  <RefreshCw size={12} />
-                  <span>{isSyncing ? 'Syncing...' : 'Force Full Resync'}</span>
-                </button>
-                {hasDemoBookmarks && (
-                  <button
-                    type="button"
-                    style={{ ...secondaryBtnStyle, color: '#f87171' }}
-                    onClick={clearDemoData}
-                  >
-                    <Trash2 size={12} />
-                    <span>Clear Demo Bookmarks</span>
-                  </button>
-                )}
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '8px',
-                  paddingTop: '10px',
-                  marginTop: '4px',
-                  borderTop: '1px solid var(--border)',
-                  fontSize: '11.5px',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                <span>Device ID</span>
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontFamily: 'var(--font-mono)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--green)' }} />
-                  <span>{deviceId}</span>
-                </span>
-              </div>
-            </div>
-          )}
-
-          {tab === 'shortcuts' && (
-            <div style={cardStyle}>
-              <div style={{ fontSize: '12.5px', fontWeight: 600 }}>Keyboard Shortcuts</div>
-              {[
-                { key: '/', desc: 'Focus bookmark search' },
-                { key: '⌘K / Ctrl+K', desc: 'Open Command Palette' },
-                { key: 'Esc', desc: 'Close active modal or dialog' },
-              ].map((s) => (
-                <div
-                  key={s.key}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '6px 0',
-                    borderBottom: '1px solid var(--border)',
-                    fontSize: '12px',
-                  }}
-                >
-                  <span style={{ color: 'var(--text-secondary)' }}>{s.desc}</span>
-                  <kbd>{s.key}</kbd>
-                </div>
-              ))}
-            </div>
-          )}
+              </section>
+            )}
+          </div>
         </div>
       </div>
     </div>

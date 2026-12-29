@@ -14,6 +14,7 @@ import { useUIStore } from '../store/useUIStore.js';
 export interface ExtensionManagerModalProps {
   isOpen?: boolean;
   onClose?: () => void;
+  embedded?: boolean;
   installedExtensions?: ExtensionManifest[];
   bookmarks?: Bookmark[];
   tags?: Tag[];
@@ -50,7 +51,7 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
   const exportFullBackup = useLibraryStore((s) => s.exportFullBackup);
   const restoreFullBackup = useLibraryStore((s) => s.restoreFullBackup);
 
-  const isOpen = props.isOpen !== undefined ? props.isOpen : storeIsOpen;
+  const isOpen = props.embedded ? true : props.isOpen !== undefined ? props.isOpen : storeIsOpen;
   const onClose = props.onClose || storeCloseModal;
   const installedExtensions = props.installedExtensions || storeInstalledExtensions;
   const bookmarks = props.bookmarks || storeBookmarks;
@@ -365,64 +366,22 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
     }
   };
 
-  return (
+  const content = (
     <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(5, 9, 18, 0.75)',
-        backdropFilter: 'blur(6px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 50,
-        padding: '20px',
-      }}
-      onClick={onClose}
+      style={
+        props.embedded
+          ? { display: 'flex', flexDirection: 'column', gap: '14px' }
+          : {
+              padding: '20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+              overflowY: 'auto',
+              flex: 1,
+            }
+      }
     >
-      <div
-        className="animate-modal"
-        style={{
-          background: 'var(--surface-elevated)',
-          border: '1px solid var(--border-hover)',
-          borderRadius: 'var(--radius-lg)',
-          width: '100%',
-          maxWidth: '680px',
-          maxHeight: '85vh',
-          display: 'flex',
-          flexDirection: 'column',
-          boxShadow: 'var(--shadow-lg)',
-          overflow: 'hidden',
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '16px 20px',
-            borderBottom: '1px solid var(--border)',
-            flexShrink: 0,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Puzzle size={16} style={{ color: 'var(--accent)' }} />
-            <div>
-              <h3 style={{ fontSize: '14.5px', fontWeight: 600 }}>Extension Manager</h3>
-              <p style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                Native plugins with zero server data leakage
-              </p>
-            </div>
-          </div>
-          <button onClick={onClose} style={{ color: 'var(--text-muted)', padding: '4px' }}>
-            <X size={16} />
-          </button>
-        </div>
-
-        <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto', flex: 1 }}>
-          {/* Primary Full-Fidelity Tessera Backup Card */}
+      {/* Primary Full-Fidelity Tessera Backup Card */}
           <div
             style={{
               padding: '14px 16px',
@@ -725,7 +684,69 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
               {executionOutput}
             </div>
           )}
+    </div>
+  );
+
+  if (props.embedded) {
+    return content;
+  }
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        backgroundColor: 'rgba(5, 9, 18, 0.75)',
+        backdropFilter: 'blur(6px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 50,
+        padding: '20px',
+      }}
+      onClick={onClose}
+    >
+      <div
+        className="animate-modal"
+        style={{
+          background: 'var(--surface-elevated)',
+          border: '1px solid var(--border-hover)',
+          borderRadius: 'var(--radius-lg)',
+          width: '100%',
+          maxWidth: '680px',
+          maxHeight: '85vh',
+          display: 'flex',
+          flexDirection: 'column',
+          boxShadow: 'var(--shadow-lg)',
+          overflow: 'hidden',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '16px 20px',
+            borderBottom: '1px solid var(--border)',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Puzzle size={16} style={{ color: 'var(--accent)' }} />
+            <div>
+              <h3 style={{ fontSize: '14.5px', fontWeight: 600 }}>Data & Storage</h3>
+              <p style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                Backup, restore, and native import/export plugins
+              </p>
+            </div>
+          </div>
+          <button onClick={onClose} style={{ color: 'var(--text-muted)', padding: '4px' }}>
+            <X size={16} />
+          </button>
         </div>
+        {content}
       </div>
     </div>
   );
