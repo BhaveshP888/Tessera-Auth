@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Copy, Check, ExternalLink, Trash2, Plus, RefreshCw, Lock, Globe } from 'lucide-react';
+import { Copy, Check, ExternalLink, Trash2, Plus, RefreshCw, Lock, Globe, Pencil } from 'lucide-react';
 import { buildMosaicUrl, unsealMosaicOwnerMeta } from '@tessera/core';
 import type { MosaicListItem, MosaicVisibility } from '@tessera/schemas';
 import { getEngine, useLibraryStore } from '../store/useLibraryStore.js';
@@ -7,10 +7,12 @@ import { useAuthStore } from '../store/useAuthStore.js';
 import { useUIStore } from '../store/useUIStore.js';
 import { listMyMosaics, revokeMosaicApi, updateMosaicApi } from '../mosaics/api.js';
 import { getMosaicOwnerMetaKey } from '../mosaics/owner-key.js';
+import { EditMosaicModal, type EditMosaicTarget } from './EditMosaicModal.js';
 
 interface HydratedMosaicItem {
   raw: MosaicListItem;
   title: string;
+  shareKey: string | null;
   shareUrl: string | null;
   blockCount: number | null;
   isAnonymous: boolean | null;
@@ -39,6 +41,7 @@ export const MyMosaicsPanel: React.FC = () => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [editingTarget, setEditingTarget] = useState<EditMosaicTarget | null>(null);
 
   const loadMosaics = useCallback(async () => {
     const token = getEngine().getAuthToken();
@@ -66,6 +69,7 @@ export const MyMosaicsPanel: React.FC = () => {
             : 'active';
 
         let title = isRevoked ? 'Revoked Mosaic' : 'Untitled Mosaic';
+        let shareKey: string | null = null;
         let shareUrl: string | null = null;
         let blockCount: number | null = null;
         let isAnonymous: boolean | null = null;
@@ -79,6 +83,7 @@ export const MyMosaicsPanel: React.FC = () => {
           );
           if (meta.success) {
             title = meta.data.title;
+            shareKey = meta.data.shareKey;
             blockCount = meta.data.blockCount;
             isAnonymous = meta.data.isAnonymous;
             if (status === 'active') {
@@ -87,7 +92,7 @@ export const MyMosaicsPanel: React.FC = () => {
           }
         }
 
-        return { raw, title, shareUrl, blockCount, isAnonymous, status };
+        return { raw, title, shareKey, shareUrl, blockCount, isAnonymous, status };
       });
       setItems(hydrated);
     } finally {
@@ -319,6 +324,34 @@ export const MyMosaicsPanel: React.FC = () => {
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {item.status === 'active' && item.shareKey && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingTarget({
+                        id: item.raw.id,
+                        shareKey: item.shareKey!,
+                        initialTitle: item.title,
+                        initialVisibility: item.raw.visibility,
+                      })
+                    }
+                    title="Edit Mosaic"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '5px 9px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface-active)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-primary)',
+                      fontSize: '11.5px',
+                    }}
+                  >
+                    <Pencil size={12} />
+                    Edit
+                  </button>
+                )}
                 {item.status === 'active' && (
                   <button
                     type="button"
@@ -412,6 +445,14 @@ export const MyMosaicsPanel: React.FC = () => {
             </div>
           ))}
         </div>
+      )}
+
+      {editingTarget && (
+        <EditMosaicModal
+          target={editingTarget}
+          onClose={() => setEditingTarget(null)}
+          onSaved={() => void loadMosaics()}
+        />
       )}
     </div>
   );
