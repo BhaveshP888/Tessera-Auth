@@ -2,9 +2,11 @@ import { Pool } from 'pg';
 import type { SyncDelta } from '@tessera/schemas';
 import type {
   ApplyCheckpointResult,
+  CreateMosaicDbResult,
   CreatePendingBlobResult,
   DbDevice,
   DbEmailOtp,
+  DbMosaic,
   DbSession,
   DbUser,
   DbUserBlob,
@@ -1134,9 +1136,178 @@ export class PostgresDatabase implements ITesseraDatabase {
     ]);
   }
 
+  public async createMosaic(params: {
+    id: string;
+    userId: string;
+    ciphertext: string;
+    nonce: string;
+    ownerMetaCiphertext: string;
+    ownerMetaNonce: string;
+    byteLength: number;
+    expiresAt: string | null;
+    maxActivePerUser: number;
+  }): Promise<CreateMosaicDbResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const userRes = await client.query(
+        `SELECT id FROM users WHERE id = $1 FOR UPDATE`,
+        [params.userId],
+      );
+      if (userRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'user_not_found' };
+      }
+
+      const activeRes = await client.query(
+        `
+          SELECT COUNT(*)::int AS active_count
+          FROM mosaics
+          WHERE user_id = $1
+            AND revoked_at IS NULL
+            AND (expires_at IS NULL OR expires_at > NOW())
+        `,
+        [params.userId],
+      );
+      const activeCount = Number(activeRes.rows[0]?.['active_count'] ?? 0);
+      if (activeCount >= params.maxActivePerUser) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'limit_exceeded' };
+      }
+
+      const existing = await client.query(`SELECT 1 FROM mosaics WHERE id = $1`, [params.id]);
+      if (existing.rows.length > 0) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'id_conflict' };
+      }
+
+      const inserted = await client.query(
+        `
+          INSERT INTO mosaics (
+            id, user_id, ciphertext, nonce,
+            owner_meta_ciphertext, owner_meta_nonce,
+            byte_length, expires_at
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          RETURNING *
+        `,
+        [
+          params.id,
+          params.userId,
+          params.ciphertext,
+          params.nonce,
+          params.ownerMetaCiphertext,
+          params.ownerMetaNonce,
+          params.byteLength,
+          params.expiresAt,
+        ],
+      );
+      await client.query('COMMIT');
+      const r = inserted.rows[0]!;
+      return {
+        ok: true,
+        mosaic: {
+          id: String(r['id']),
+          user_id: String(r['user_id']),
+          ciphertext: r['ciphertext'] != null ? String(r['ciphertext']) : null,
+          nonce: r['nonce'] != null ? String(r['nonce']) : null,
+          owner_meta_ciphertext:
+            r['owner_meta_ciphertext'] != null ? String(r['owner_meta_ciphertext']) : null,
+          owner_meta_nonce:
+            r['owner_meta_nonce'] != null ? String(r['owner_meta_nonce']) : null,
+          byte_length: Number(r['byte_length']),
+          blob_key: r['blob_key'] != null ? String(r['blob_key']) : null,
+          expires_at: r['expires_at'] != null ? toIsoString(r['expires_at']) : null,
+          revoked_at: r['revoked_at'] != null ? toIsoString(r['revoked_at']) : null,
+          created_at: toIsoString(r['created_at']),
+        },
+      };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async listMosaicsForUser(userId: string, limit = 100): Promise<DbMosaic[]> {
+    const safeLimit = Math.max(1, Math.min(limit, 200));
+    const res = await this.pool.query(
+      `
+        SELECT id, user_id, owner_meta_ciphertext, owner_meta_nonce,
+               byte_length, blob_key, expires_at, revoked_at, created_at
+        FROM mosaics
+        WHERE user_id = $1
+        ORDER BY created_at DESC
+        LIMIT $2
+      `,
+      [userId, safeLimit],
+    );
+    return res.rows.map((r) => ({
+      id: String(r['id']),
+      user_id: String(r['user_id']),
+      ciphertext: null,
+      nonce: null,
+      owner_meta_ciphertext:
+        r['owner_meta_ciphertext'] != null ? String(r['owner_meta_ciphertext']) : null,
+      owner_meta_nonce:
+        r['owner_meta_nonce'] != null ? String(r['owner_meta_nonce']) : null,
+      byte_length: Number(r['byte_length']),
+      blob_key: r['blob_key'] != null ? String(r['blob_key']) : null,
+      expires_at: r['expires_at'] != null ? toIsoString(r['expires_at']) : null,
+      revoked_at: r['revoked_at'] != null ? toIsoString(r['revoked_at']) : null,
+      created_at: toIsoString(r['created_at']),
+    }));
+  }
+
+  public async getMosaicById(id: string): Promise<DbMosaic | null> {
+    const res = await this.pool.query(`SELECT * FROM mosaics WHERE id = $1`, [id]);
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      id: String(r['id']),
+      user_id: String(r['user_id']),
+      ciphertext: r['ciphertext'] != null ? String(r['ciphertext']) : null,
+      nonce: r['nonce'] != null ? String(r['nonce']) : null,
+      owner_meta_ciphertext:
+        r['owner_meta_ciphertext'] != null ? String(r['owner_meta_ciphertext']) : null,
+      owner_meta_nonce:
+        r['owner_meta_nonce'] != null ? String(r['owner_meta_nonce']) : null,
+      byte_length: Number(r['byte_length']),
+      blob_key: r['blob_key'] != null ? String(r['blob_key']) : null,
+      expires_at: r['expires_at'] != null ? toIsoString(r['expires_at']) : null,
+      revoked_at: r['revoked_at'] != null ? toIsoString(r['revoked_at']) : null,
+      created_at: toIsoString(r['created_at']),
+    };
+  }
+
+  public async revokeMosaic(
+    userId: string,
+    id: string,
+  ): Promise<{ revoked: boolean; blobKey: string | null }> {
+    const res = await this.pool.query(
+      `
+        UPDATE mosaics
+        SET ciphertext = NULL,
+            nonce = NULL,
+            owner_meta_ciphertext = NULL,
+            owner_meta_nonce = NULL,
+            revoked_at = COALESCE(revoked_at, NOW())
+        WHERE id = $1 AND user_id = $2
+        RETURNING blob_key
+      `,
+      [id, userId],
+    );
+    if (res.rows.length === 0) {
+      return { revoked: false, blobKey: null };
+    }
+    const blobKey = res.rows[0]?.['blob_key'];
+    return { revoked: true, blobKey: blobKey != null ? String(blobKey) : null };
+  }
+
   public async wipeAllData(): Promise<void> {
     await this.pool.query(
-      `TRUNCATE TABLE email_verifications, user_blobs, sync_changelog, user_sync_state, devices, session_token_history, sessions, users CASCADE`,
+      `TRUNCATE TABLE email_verifications, mosaics, user_blobs, sync_changelog, user_sync_state, devices, session_token_history, sessions, users CASCADE`,
     );
   }
 

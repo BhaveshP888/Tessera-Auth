@@ -25,6 +25,7 @@ const VaultSettingsModal = lazy(() => import('./components/VaultSettingsModal.js
 const CommandPalette = lazy(() => import('./components/CommandPalette.js').then((m) => ({ default: m.CommandPalette })));
 const AuthModal = lazy(() => import('./components/AuthModal.js').then((m) => ({ default: m.AuthModal })));
 const TwoFactorSettingsModal = lazy(() => import('./components/TwoFactorSettingsModal.js').then((m) => ({ default: m.TwoFactorSettingsModal })));
+const CreateMosaicModal = lazy(() => import('./components/CreateMosaicModal.js').then((m) => ({ default: m.CreateMosaicModal })));
 
 export const App: React.FC = () => {
   const activeSection = useLibraryStore((s) => s.activeSection);
@@ -477,6 +478,7 @@ export const App: React.FC = () => {
         {activeModal === 'vault-settings' && <VaultSettingsModal />}
         {activeModal === 'auth' && <AuthModal />}
         {activeModal === '2fa-settings' && <TwoFactorSettingsModal />}
+        {activeModal === 'create-mosaic' && <CreateMosaicModal />}
       </Suspense>
 
       {/* Undo toast for soft-deleted bookmarks */}

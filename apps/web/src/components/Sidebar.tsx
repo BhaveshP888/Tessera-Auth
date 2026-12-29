@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   Trash2,
+  Share2,
   X,
 } from 'lucide-react';
 import type { Collection, Tag } from '@tessera/schemas';
@@ -97,6 +98,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const storeIsSidebarOpen = useUIStore((s) => s.isSidebarOpen);
   const storeSetSidebarOpen = useUIStore((s) => s.setSidebarOpen);
   const storeOpenModal = useUIStore((s) => s.openModal);
+  const openCreateMosaicModal = useUIStore((s) => s.openCreateMosaicModal);
   const isMobile = useIsMobile();
 
   const closeOnMobile = () => {
@@ -353,6 +355,29 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
               {bookmarkCount}
             </span>
           )}
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              openCreateMosaicModal(col.id);
+              closeOnMobile();
+            }}
+            title={`Share "${col.name}" as Mosaic`}
+            aria-label={`Share "${col.name}" as Mosaic`}
+            style={{
+              padding: '3px',
+              color: 'var(--text-muted)',
+              borderRadius: 'var(--radius-sm)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
+            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
+          >
+            <Share2 size={11} />
+          </button>
 
           <button
             type="button"

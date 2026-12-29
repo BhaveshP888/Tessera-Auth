@@ -13,6 +13,7 @@ import {
   Check,
   Trash2,
   Search,
+  Share2,
   Info,
 } from 'lucide-react';
 import { TESSERA_THEMES } from '../styles/themes.js';
@@ -25,8 +26,9 @@ import { useUIStore } from '../store/useUIStore.js';
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { DEMO_BOOKMARK_PREFIX } from '../store/demo-data.js';
 import { ExtensionManagerModal } from './ExtensionManagerModal.js';
+import { MyMosaicsPanel } from './MyMosaicsPanel.js';
 
-type SettingsTab = 'appearance' | 'sync' | 'data' | 'shortcuts' | 'about';
+type SettingsTab = 'appearance' | 'sync' | 'data' | 'mosaics' | 'shortcuts' | 'about';
 
 const sectionLabelStyle: React.CSSProperties = {
   fontSize: '10.5px',
@@ -93,6 +95,13 @@ const TAB_META: Array<{
     subtitle: 'Backups, browser HTML/CSV imports, Markdown export, and local audit log.',
     icon: <Database size={15} />,
     keywords: 'data storage backup json restore import export html csv markdown raindrop pocket extension audit log',
+  },
+  {
+    id: 'mosaics',
+    label: 'My Mosaics',
+    subtitle: 'Unlisted end-to-end encrypted pages you have shared.',
+    icon: <Share2 size={15} />,
+    keywords: 'mosaic share unlisted public link anonymous revoke expire',
   },
   {
     id: 'shortcuts',
@@ -876,6 +885,13 @@ export const SettingsModal: React.FC = () => {
                   </div>
                 </section>
               </>
+            )}
+
+            {tab === 'mosaics' && (
+              <section>
+                <div style={sectionLabelStyle}>Shared Mosaics</div>
+                <MyMosaicsPanel />
+              </section>
             )}
 
             {tab === 'shortcuts' && (

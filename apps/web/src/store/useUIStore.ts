@@ -23,7 +23,8 @@ export type ModalType =
   | 'manage-account'
   | 'settings'
   | 'refresh-previews'
-  | 'duplicates';
+  | 'duplicates'
+  | 'create-mosaic';
 
 export interface ShareDraft {
   url: string;
@@ -64,6 +65,7 @@ export interface UIState {
   viewLayout: ViewLayout;
   activeModal: ModalType | null;
   editingBookmark: Bookmark | null;
+  mosaicSourceCollectionId: string | null;
   shareDraft: ShareDraft | null;
   theme: TesseraThemeId;
   uiFont: TesseraUiFontId;
@@ -76,6 +78,7 @@ export interface UIState {
   setViewLayout: (layout: ViewLayout) => void;
   openModal: (modal: ModalType) => void;
   openAddBookmarkModal: (bookmark?: Bookmark | null) => void;
+  openCreateMosaicModal: (collectionId?: string | null) => void;
   closeModal: () => void;
   setShareDraft: (draft: ShareDraft | null) => void;
   setTheme: (theme: TesseraThemeId) => void;
@@ -98,6 +101,7 @@ export const useUIStore = create<UIState>()((set) => ({
   viewLayout: getInitialViewLayout(),
   activeModal: null,
   editingBookmark: null,
+  mosaicSourceCollectionId: null,
   shareDraft: null,
   theme: initialTheme,
   uiFont: initialUiFont,
@@ -117,7 +121,10 @@ export const useUIStore = create<UIState>()((set) => ({
   openModal: (activeModal) => set({ activeModal, editingBookmark: null }),
   openAddBookmarkModal: (bookmark = null) =>
     set({ activeModal: 'add', editingBookmark: bookmark }),
-  closeModal: () => set({ activeModal: null, editingBookmark: null }),
+  openCreateMosaicModal: (collectionId = null) =>
+    set({ activeModal: 'create-mosaic', mosaicSourceCollectionId: collectionId }),
+  closeModal: () =>
+    set({ activeModal: null, editingBookmark: null, mosaicSourceCollectionId: null }),
   setShareDraft: (shareDraft) => set({ shareDraft }),
   setTheme: (theme) => {
     applyTheme(theme);

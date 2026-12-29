@@ -17,6 +17,7 @@ import { createDatabase, type ITesseraDatabase } from './db/index.js';
 import { createCacheStore, type ICacheStore } from './cache/redis.js';
 import { createBlobStorage, type IBlobStorage } from './storage/r2.js';
 import { registerAuthRoutes } from './auth/routes.js';
+import { registerMosaicRoutes } from './mosaics/routes.js';
 import { verifyActiveAccessToken } from './auth/session.js';
 import {
   InMemorySyncNotifier,
@@ -749,6 +750,15 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   // Extension Registry
   app.get('/api/registry/extensions', async () => {
     return { extensions: extensionRegistry.listExtensions() };
+  });
+
+  // Unlisted E2EE Mosaics (create/list/revoke authenticated; public GET returns ciphertext only)
+  registerMosaicRoutes(app, {
+    db,
+    cache,
+    blobStorage,
+    getAuthenticatedUser: getAuthenticatedUserFromHeader,
+    enforceUserRateLimit,
   });
 
   return app;

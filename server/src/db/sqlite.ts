@@ -6,9 +6,11 @@ import os from 'node:os';
 import type { SyncDelta } from '@tessera/schemas';
 import type {
   ApplyCheckpointResult,
+  CreateMosaicDbResult,
   CreatePendingBlobResult,
   DbDevice,
   DbEmailOtp,
+  DbMosaic,
   DbSession,
   DbUser,
   DbUserBlob,
@@ -248,6 +250,26 @@ export class TesseraDatabase implements ITesseraDatabase {
             deleted_at TEXT
           );
         `);
+
+        await this.client.execute(`
+          CREATE TABLE IF NOT EXISTS mosaics (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            ciphertext TEXT,
+            nonce TEXT,
+            owner_meta_ciphertext TEXT,
+            owner_meta_nonce TEXT,
+            byte_length INTEGER NOT NULL,
+            blob_key TEXT,
+            expires_at TEXT,
+            revoked_at TEXT,
+            created_at TEXT NOT NULL
+          );
+        `);
+
+        await this.client.execute(
+          `CREATE INDEX IF NOT EXISTS idx_mosaics_user_created ON mosaics(user_id, created_at DESC);`,
+        );
       })();
     }
     return this.initPromise;
@@ -267,7 +289,7 @@ export class TesseraDatabase implements ITesseraDatabase {
     try {
       await this.initTables();
       const res = await this.client.execute({
-        sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?, ?, ?, ?, ?, ?, ?)`,
+        sql: `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           'users',
           'sessions',
@@ -277,9 +299,10 @@ export class TesseraDatabase implements ITesseraDatabase {
           'sync_changelog',
           'email_verifications',
           'user_blobs',
+          'mosaics',
         ],
       });
-      return res.rows.length >= 8;
+      return res.rows.length >= 9;
     } catch {
       return false;
     }
@@ -1277,11 +1300,190 @@ export class TesseraDatabase implements ITesseraDatabase {
     });
   }
 
+  public async createMosaic(params: {
+    id: string;
+    userId: string;
+    ciphertext: string;
+    nonce: string;
+    ownerMetaCiphertext: string;
+    ownerMetaNonce: string;
+    byteLength: number;
+    expiresAt: string | null;
+    maxActivePerUser: number;
+  }): Promise<CreateMosaicDbResult> {
+    await this.initTables();
+    const nowIso = new Date().toISOString();
+    const tx = await this.client.transaction('write');
+    try {
+      const userRes = await tx.execute({
+        sql: `SELECT id FROM users WHERE id = ?`,
+        args: [params.userId],
+      });
+      if (userRes.rows.length === 0) {
+        await tx.rollback();
+        return { ok: false, reason: 'user_not_found' };
+      }
+
+      const activeRes = await tx.execute({
+        sql: `
+          SELECT COUNT(*) AS active_count
+          FROM mosaics
+          WHERE user_id = ?
+            AND revoked_at IS NULL
+            AND (expires_at IS NULL OR expires_at > ?)
+        `,
+        args: [params.userId, nowIso],
+      });
+      const activeCount = Number(activeRes.rows[0]?.['active_count'] ?? 0);
+      if (activeCount >= params.maxActivePerUser) {
+        await tx.rollback();
+        return { ok: false, reason: 'limit_exceeded' };
+      }
+
+      const existing = await tx.execute({
+        sql: `SELECT 1 FROM mosaics WHERE id = ?`,
+        args: [params.id],
+      });
+      if (existing.rows.length > 0) {
+        await tx.rollback();
+        return { ok: false, reason: 'id_conflict' };
+      }
+
+      await tx.execute({
+        sql: `
+          INSERT INTO mosaics (
+            id, user_id, ciphertext, nonce,
+            owner_meta_ciphertext, owner_meta_nonce,
+            byte_length, blob_key, expires_at, revoked_at, created_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?)
+        `,
+        args: [
+          params.id,
+          params.userId,
+          params.ciphertext,
+          params.nonce,
+          params.ownerMetaCiphertext,
+          params.ownerMetaNonce,
+          params.byteLength,
+          params.expiresAt,
+          nowIso,
+        ],
+      });
+      await tx.commit();
+
+      return {
+        ok: true,
+        mosaic: {
+          id: params.id,
+          user_id: params.userId,
+          ciphertext: params.ciphertext,
+          nonce: params.nonce,
+          owner_meta_ciphertext: params.ownerMetaCiphertext,
+          owner_meta_nonce: params.ownerMetaNonce,
+          byte_length: params.byteLength,
+          blob_key: null,
+          expires_at: params.expiresAt,
+          revoked_at: null,
+          created_at: nowIso,
+        },
+      };
+    } catch (err) {
+      await tx.rollback().catch(() => undefined);
+      throw err;
+    }
+  }
+
+  public async listMosaicsForUser(userId: string, limit = 100): Promise<DbMosaic[]> {
+    await this.initTables();
+    const safeLimit = Math.max(1, Math.min(limit, 200));
+    const res = await this.client.execute({
+      sql: `
+        SELECT id, user_id, owner_meta_ciphertext, owner_meta_nonce,
+               byte_length, blob_key, expires_at, revoked_at, created_at
+        FROM mosaics
+        WHERE user_id = ?
+        ORDER BY created_at DESC
+        LIMIT ?
+      `,
+      args: [userId, safeLimit],
+    });
+    return res.rows.map((r) => ({
+      id: String(r['id']),
+      user_id: String(r['user_id']),
+      ciphertext: null,
+      nonce: null,
+      owner_meta_ciphertext:
+        r['owner_meta_ciphertext'] != null ? String(r['owner_meta_ciphertext']) : null,
+      owner_meta_nonce:
+        r['owner_meta_nonce'] != null ? String(r['owner_meta_nonce']) : null,
+      byte_length: Number(r['byte_length']),
+      blob_key: r['blob_key'] != null ? String(r['blob_key']) : null,
+      expires_at: r['expires_at'] != null ? String(r['expires_at']) : null,
+      revoked_at: r['revoked_at'] != null ? String(r['revoked_at']) : null,
+      created_at: String(r['created_at']),
+    }));
+  }
+
+  public async getMosaicById(id: string): Promise<DbMosaic | null> {
+    await this.initTables();
+    const res = await this.client.execute({
+      sql: `SELECT * FROM mosaics WHERE id = ?`,
+      args: [id],
+    });
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      id: String(r['id']),
+      user_id: String(r['user_id']),
+      ciphertext: r['ciphertext'] != null ? String(r['ciphertext']) : null,
+      nonce: r['nonce'] != null ? String(r['nonce']) : null,
+      owner_meta_ciphertext:
+        r['owner_meta_ciphertext'] != null ? String(r['owner_meta_ciphertext']) : null,
+      owner_meta_nonce:
+        r['owner_meta_nonce'] != null ? String(r['owner_meta_nonce']) : null,
+      byte_length: Number(r['byte_length']),
+      blob_key: r['blob_key'] != null ? String(r['blob_key']) : null,
+      expires_at: r['expires_at'] != null ? String(r['expires_at']) : null,
+      revoked_at: r['revoked_at'] != null ? String(r['revoked_at']) : null,
+      created_at: String(r['created_at']),
+    };
+  }
+
+  public async revokeMosaic(
+    userId: string,
+    id: string,
+  ): Promise<{ revoked: boolean; blobKey: string | null }> {
+    await this.initTables();
+    const existing = await this.client.execute({
+      sql: `SELECT blob_key FROM mosaics WHERE id = ? AND user_id = ?`,
+      args: [id, userId],
+    });
+    if (existing.rows.length === 0) {
+      return { revoked: false, blobKey: null };
+    }
+    const blobKey = existing.rows[0]?.['blob_key'];
+    await this.client.execute({
+      sql: `
+        UPDATE mosaics
+        SET ciphertext = NULL,
+            nonce = NULL,
+            owner_meta_ciphertext = NULL,
+            owner_meta_nonce = NULL,
+            revoked_at = COALESCE(revoked_at, ?)
+        WHERE id = ? AND user_id = ?
+      `,
+      args: [new Date().toISOString(), id, userId],
+    });
+    return { revoked: true, blobKey: blobKey != null ? String(blobKey) : null };
+  }
+
   public async wipeAllData(): Promise<void> {
     await this.initTables();
     await this.client.batch(
       [
         'DELETE FROM email_verifications;',
+        'DELETE FROM mosaics;',
         'DELETE FROM user_blobs;',
         'DELETE FROM sync_changelog;',
         'DELETE FROM user_sync_state;',

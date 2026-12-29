@@ -68,6 +68,24 @@ export interface DbUserBlob {
   deleted_at: string | null;
 }
 
+export interface DbMosaic {
+  id: string;
+  user_id: string;
+  ciphertext: string | null;
+  nonce: string | null;
+  owner_meta_ciphertext: string | null;
+  owner_meta_nonce: string | null;
+  byte_length: number;
+  blob_key: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export type CreateMosaicDbResult =
+  | { ok: true; mosaic: DbMosaic }
+  | { ok: false; reason: 'id_conflict' | 'limit_exceeded' | 'user_not_found' };
+
 export type CreatePendingBlobResult =
   | { ok: true }
   | {
@@ -241,6 +259,25 @@ export interface ITesseraDatabase {
   getEmailOtp(email: string): Promise<DbEmailOtp | null>;
   incrementOtpAttempts(email: string): Promise<number>;
   deleteEmailOtp(email: string): Promise<void>;
+
+  // Mosaics (Unlisted E2EE shareable snapshots)
+  createMosaic(params: {
+    id: string;
+    userId: string;
+    ciphertext: string;
+    nonce: string;
+    ownerMetaCiphertext: string;
+    ownerMetaNonce: string;
+    byteLength: number;
+    expiresAt: string | null;
+    maxActivePerUser: number;
+  }): Promise<CreateMosaicDbResult>;
+  listMosaicsForUser(userId: string, limit?: number): Promise<DbMosaic[]>;
+  getMosaicById(id: string): Promise<DbMosaic | null>;
+  revokeMosaic(
+    userId: string,
+    id: string,
+  ): Promise<{ revoked: boolean; blobKey: string | null }>;
 
   wipeAllData(): Promise<void>;
   close(): Promise<void> | void;

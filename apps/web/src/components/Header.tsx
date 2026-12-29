@@ -18,6 +18,7 @@ import {
   MoreHorizontal,
   Settings,
   Wrench,
+  Share2,
   X,
 } from 'lucide-react';
 import { useLibraryStore } from '../store/useLibraryStore.js';
@@ -483,6 +484,34 @@ export const Header: React.FC<HeaderProps> = (props) => {
                   gap: '2px',
                 }}
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsToolsMenuOpen(false);
+                    useUIStore.getState().openCreateMosaicModal(null);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '7px 9px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'transparent',
+                    border: 'none',
+                    color: 'var(--text-primary)',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    width: '100%',
+                    textAlign: 'left',
+                  }}
+                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
+                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                >
+                  <Share2 size={13} style={{ color: 'var(--text-muted)' }} />
+                  <span>New Mosaic</span>
+                </button>
+
                 <button
                   type="button"
                   role="menuitem"
