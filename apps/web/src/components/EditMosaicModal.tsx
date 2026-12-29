@@ -1,32 +1,30 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { X, Lock, Globe, RefreshCw, Copy, Check, ExternalLink } from 'lucide-react';
 import {
-  X,
-  Plus,
-  ArrowUp,
-  ArrowDown,
-  Trash2,
-  Link as LinkIcon,
-  FileText,
-  Lock,
-  Globe,
-  RefreshCw,
-} from 'lucide-react';
-import {
+  buildMosaicUrl,
+  normalizeMosaicLayout,
   resealMosaicWithKey,
   sealMosaicOwnerMeta,
   unsealMosaic,
 } from '@tessera/core';
-import {
-  isSafeMosaicUrl,
-  type MosaicBlock,
-  type MosaicExpiryOption,
-  type MosaicPayloadV1,
-  type MosaicVisibility,
+import type {
+  MosaicExpiryOption,
+  MosaicLayout,
+  MosaicPayloadV1,
+  MosaicVisibility,
 } from '@tessera/schemas';
 import { getEngine, useLibraryStore } from '../store/useLibraryStore.js';
 import { useAuthStore } from '../store/useAuthStore.js';
 import { fetchPublicMosaic, updateMosaicApi } from '../mosaics/api.js';
 import { getMosaicOwnerMetaKey } from '../mosaics/owner-key.js';
+import { MosaicContentEditor } from './mosaic-editor/MosaicContentEditor.js';
+import { MosaicDesignEditor } from './mosaic-editor/MosaicDesignEditor.js';
+import {
+  buildPayloadFromDraft,
+  buildPreviewPayload,
+  payloadToDraftSections,
+  type MosaicDraftSection,
+} from './mosaic-editor/types.js';
 
 export interface EditMosaicTarget {
   id: string;
@@ -41,19 +39,7 @@ export interface EditMosaicModalProps {
   onSaved: () => void;
 }
 
-interface DraftBlock {
-  id: string;
-  type: 'link' | 'markdown';
-  url: string;
-  title: string;
-  note: string;
-  body: string;
-}
-
-const makeId = (): string =>
-  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID().slice(0, 12)
-    : Math.random().toString(36).slice(2, 14);
+type EditTab = 'content' | 'design' | 'sharing';
 
 const fieldStyle: React.CSSProperties = {
   width: '100%',
@@ -66,16 +52,6 @@ const fieldStyle: React.CSSProperties = {
   outline: 'none',
 };
 
-const iconBtnStyle: React.CSSProperties = {
-  padding: '4px',
-  borderRadius: 'var(--radius-sm)',
-  color: 'var(--text-muted)',
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  cursor: 'pointer',
-};
-
 export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
   target,
   onClose,
@@ -84,20 +60,32 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
   const syncServerUrl = useLibraryStore((s) => s.syncServerUrl);
   const user = useAuthStore((s) => s.user);
 
+  const [tab, setTab] = useState<EditTab>('content');
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
 
-  const [createdAt, setCreatedAt] = useState('');
+  const [createdAt, setCreatedAt] = useState(() => new Date().toISOString());
   const [title, setTitle] = useState(target.initialTitle);
+  const [kicker, setKicker] = useState('');
   const [intro, setIntro] = useState('');
-  const [blocks, setBlocks] = useState<DraftBlock[]>([]);
+  const [footerNote, setFooterNote] = useState('');
+  const [theme, setTheme] = useState('tessera');
+  const [accent, setAccent] = useState('violet');
+  const [defaultLayout, setDefaultLayout] = useState<MosaicLayout>('list');
+  const [sections, setSections] = useState<MosaicDraftSection[]>([]);
   const [showAuthorName, setShowAuthorName] = useState(false);
   const [displayName, setDisplayName] = useState(() =>
     user?.username ? `@${user.username}` : '',
   );
   const [visibility, setVisibility] = useState<MosaicVisibility>(target.initialVisibility);
   const [expiryChange, setExpiryChange] = useState<'keep' | MosaicExpiryOption>('keep');
+
+  const shareUrl = useMemo(
+    () => buildMosaicUrl(window.location.origin, target.id, target.shareKey),
+    [target.id, target.shareKey],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -122,37 +110,23 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
           setError(unsealed.error);
           return;
         }
-        setCreatedAt(unsealed.data.createdAt);
-        setTitle(unsealed.data.title);
-        setIntro(unsealed.data.intro ?? '');
+        const data = unsealed.data;
+        setCreatedAt(data.createdAt);
+        setTitle(data.title);
+        setKicker(data.kicker ?? '');
+        setIntro(data.intro ?? '');
+        setFooterNote(data.footerNote ?? '');
+        setTheme(data.look?.theme ?? 'tessera');
+        setAccent(data.look?.accent ?? 'violet');
+        setDefaultLayout(normalizeMosaicLayout(data.layout));
         setVisibility(fetched.data.visibility);
-        if (unsealed.data.authorDisplayName) {
+        setSections(payloadToDraftSections(data));
+        if (data.authorDisplayName) {
           setShowAuthorName(true);
-          setDisplayName(unsealed.data.authorDisplayName);
+          setDisplayName(data.authorDisplayName);
         } else {
           setShowAuthorName(false);
         }
-        setBlocks(
-          unsealed.data.blocks.map((b) =>
-            b.type === 'link'
-              ? {
-                  id: b.id,
-                  type: 'link',
-                  url: b.url,
-                  title: b.title,
-                  note: b.note ?? '',
-                  body: '',
-                }
-              : {
-                  id: b.id,
-                  type: 'markdown',
-                  url: '',
-                  title: '',
-                  note: '',
-                  body: b.body,
-                },
-          ),
-        );
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -163,40 +137,42 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
     };
   }, [target.id, target.shareKey, syncServerUrl]);
 
-  const updateBlock = (id: string, patch: Partial<DraftBlock>) => {
-    setBlocks((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
-  };
+  const authorDisplayName =
+    showAuthorName && displayName.trim() ? displayName.trim().slice(0, 64) : undefined;
 
-  const moveBlock = (idx: number, delta: -1 | 1) => {
-    setBlocks((prev) => {
-      const dest = idx + delta;
-      if (dest < 0 || dest >= prev.length) return prev;
-      const next = [...prev];
-      const current = next[idx];
-      const swap = next[dest];
-      if (!current || !swap) return prev;
-      next[idx] = swap;
-      next[dest] = current;
-      return next;
-    });
-  };
-
-  const removeBlock = (id: string) => {
-    setBlocks((prev) => prev.filter((b) => b.id !== id));
-  };
-
-  const addBlock = (type: 'link' | 'markdown') => {
-    setBlocks((prev) => [
-      ...prev,
-      { id: makeId(), type, url: '', title: '', note: '', body: '' },
-    ]);
-  };
+  const previewPayload = useMemo<MosaicPayloadV1>(
+    () =>
+      buildPreviewPayload({
+        title,
+        kicker,
+        intro,
+        footerNote,
+        defaultLayout,
+        theme,
+        accent,
+        authorDisplayName,
+        createdAt,
+        sections,
+      }),
+    [title, kicker, intro, footerNote, defaultLayout, theme, accent, authorDisplayName, createdAt, sections],
+  );
 
   const handleSave = async () => {
     setError('');
-    const trimmedTitle = title.trim();
-    if (!trimmedTitle) {
-      setError('Give your Mosaic a title.');
+    const built = buildPayloadFromDraft({
+      title,
+      kicker,
+      intro,
+      footerNote,
+      defaultLayout,
+      theme,
+      accent,
+      authorDisplayName,
+      createdAt,
+      sections,
+    });
+    if (!built.success) {
+      setError(built.error);
       return;
     }
 
@@ -207,48 +183,7 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
       return;
     }
 
-    const cleanBlocks: MosaicBlock[] = [];
-    for (const block of blocks) {
-      if (block.type === 'link') {
-        const url = block.url.trim();
-        const blockTitle = block.title.trim();
-        if (!url && !blockTitle) continue;
-        if (!isSafeMosaicUrl(url)) {
-          setError(`Invalid link URL: "${url || '(empty)'}". Use http:// or https://.`);
-          return;
-        }
-        cleanBlocks.push({
-          id: block.id,
-          type: 'link',
-          url,
-          title: blockTitle || url,
-          ...(block.note.trim() ? { note: block.note.trim() } : {}),
-        });
-      } else {
-        const body = block.body.trim();
-        if (!body) continue;
-        cleanBlocks.push({ id: block.id, type: 'markdown', body });
-      }
-    }
-
-    if (cleanBlocks.length === 0) {
-      setError('Keep at least one link or Markdown tile.');
-      return;
-    }
-
-    const authorDisplayName =
-      showAuthorName && displayName.trim() ? displayName.trim().slice(0, 64) : undefined;
-
-    const payload: MosaicPayloadV1 = {
-      version: 1,
-      title: trimmedTitle,
-      ...(intro.trim() ? { intro: intro.trim() } : {}),
-      ...(authorDisplayName ? { authorDisplayName } : {}),
-      createdAt: createdAt || new Date().toISOString(),
-      blocks: cleanBlocks,
-    };
-
-    const resealed = resealMosaicWithKey(target.id, target.shareKey, payload);
+    const resealed = resealMosaicWithKey(target.id, target.shareKey, built.payload);
     if (!resealed.success) {
       setError(resealed.error);
       return;
@@ -259,10 +194,10 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
       const ownerKey = getMosaicOwnerMetaKey(masterKeyBase64);
       const ownerMeta = sealMosaicOwnerMeta(ownerKey, target.id, {
         version: 1,
-        title: trimmedTitle,
+        title: built.payload.title,
         shareKey: target.shareKey,
         isAnonymous: !authorDisplayName,
-        blockCount: cleanBlocks.length,
+        blockCount: built.payload.blocks.length,
       });
 
       const res = await updateMosaicApi(syncServerUrl, token, target.id, {
@@ -273,7 +208,6 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
         visibility,
         ...(expiryChange !== 'keep' ? { expiry: expiryChange } : {}),
       });
-
       if (!res.success) {
         setError(res.error);
         return;
@@ -285,6 +219,16 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to save Mosaic.');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setError('Could not copy automatically.');
     }
   };
 
@@ -311,8 +255,8 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
         aria-label="Edit Mosaic"
         style={{
           width: '100%',
-          maxWidth: '640px',
-          maxHeight: '88vh',
+          maxWidth: tab === 'design' ? '820px' : '680px',
+          maxHeight: '90vh',
           display: 'flex',
           flexDirection: 'column',
           borderRadius: 'var(--radius-lg)',
@@ -322,13 +266,12 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
           overflow: 'hidden',
         }}
       >
-        {/* Header */}
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '16px 20px',
+            padding: '14px 20px',
             borderBottom: '1px solid var(--border)',
           }}
         >
@@ -340,12 +283,54 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
               Updates in place — the share link stays the same.
             </div>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" style={iconBtnStyle}>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            style={{ padding: '4px', color: 'var(--text-muted)', cursor: 'pointer' }}
+          >
             <X size={16} />
           </button>
         </div>
 
-        {/* Body */}
+        <div
+          style={{
+            display: 'flex',
+            gap: '4px',
+            padding: '8px 20px 0 20px',
+            borderBottom: '1px solid var(--border)',
+            background: 'var(--bg-secondary)',
+          }}
+        >
+          {(
+            [
+              { id: 'content', label: 'Content' },
+              { id: 'design', label: 'Design' },
+              { id: 'sharing', label: 'Sharing' },
+            ] as const
+          ).map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                style={{
+                  padding: '7px 14px',
+                  fontSize: '12.5px',
+                  fontWeight: active ? 650 : 500,
+                  color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                  borderBottom: `2px solid ${active ? 'var(--accent)' : 'transparent'}`,
+                  marginBottom: '-1px',
+                  cursor: 'pointer',
+                }}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
         <div
           style={{
             flex: 1,
@@ -363,17 +348,17 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: '8px',
-                padding: '40px 16px',
+                padding: '48px 16px',
                 color: 'var(--text-muted)',
                 fontSize: '13px',
               }}
             >
               <RefreshCw size={14} /> Decrypting Mosaic...
             </div>
-          ) : (
+          ) : tab === 'content' ? (
             <>
               <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '5px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
                   Title
                 </label>
                 <input
@@ -386,7 +371,7 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '5px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
                   Intro <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>(optional Markdown)</span>
                 </label>
                 <textarea
@@ -399,10 +384,93 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
                 />
               </div>
 
-              {/* Visibility & Attribution */}
+              <MosaicContentEditor
+                sections={sections}
+                onChange={setSections}
+                defaultLayout={defaultLayout}
+              />
+            </>
+          ) : tab === 'design' ? (
+            <MosaicDesignEditor
+              theme={theme}
+              accent={accent}
+              layout={defaultLayout}
+              kicker={kicker}
+              footerNote={footerNote}
+              onChangeTheme={(nextTheme, nextAccent) => {
+                setTheme(nextTheme);
+                setAccent(nextAccent);
+              }}
+              onChangeAccent={setAccent}
+              onChangeLayout={setDefaultLayout}
+              onChangeKicker={setKicker}
+              onChangeFooterNote={setFooterNote}
+              previewPayload={previewPayload}
+              openPreviewUrl={shareUrl}
+            />
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div
                 style={{
                   padding: '12px 14px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <input
+                    type="text"
+                    readOnly
+                    value={shareUrl}
+                    aria-label="Mosaic URL"
+                    style={{ ...fieldStyle, fontFamily: 'var(--font-mono)', fontSize: '12px' }}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy()}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '6px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface-active)',
+                      border: '1px solid var(--border)',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {copied ? <Check size={13} /> : <Copy size={13} />}
+                    {copied ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <a
+                  href={shareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    fontSize: '12px',
+                    color: 'var(--text-secondary)',
+                    textDecoration: 'underline',
+                    textUnderlineOffset: '2px',
+                  }}
+                >
+                  <ExternalLink size={12} /> Open live Mosaic
+                </a>
+              </div>
+
+              <div
+                style={{
+                  padding: '14px',
                   borderRadius: 'var(--radius-sm)',
                   background: 'var(--bg-secondary)',
                   border: '1px solid var(--border)',
@@ -416,11 +484,10 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
                     type="button"
                     onClick={() => setVisibility('private')}
                     style={{
-                      padding: '8px 10px',
+                      padding: '9px 10px',
                       borderRadius: 'var(--radius-sm)',
-                      border: `1px solid ${visibility === 'private' ? 'var(--accent)' : 'var(--border)'}`,
+                      border: `1.5px solid ${visibility === 'private' ? 'var(--accent)' : 'var(--border)'}`,
                       background: visibility === 'private' ? 'var(--surface-active)' : 'var(--surface)',
-                      color: 'var(--text-primary)',
                       fontSize: '12px',
                       fontWeight: 600,
                       display: 'inline-flex',
@@ -436,11 +503,10 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
                     type="button"
                     onClick={() => setVisibility('public')}
                     style={{
-                      padding: '8px 10px',
+                      padding: '9px 10px',
                       borderRadius: 'var(--radius-sm)',
-                      border: `1px solid ${visibility === 'public' ? 'var(--accent)' : 'var(--border)'}`,
+                      border: `1.5px solid ${visibility === 'public' ? 'var(--accent)' : 'var(--border)'}`,
                       background: visibility === 'public' ? 'var(--surface-active)' : 'var(--surface)',
-                      color: 'var(--text-primary)',
                       fontSize: '12px',
                       fontWeight: 600,
                       display: 'inline-flex',
@@ -495,151 +561,10 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
                   </select>
                 </div>
               </div>
-
-              {/* Tiles */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Tiles ({blocks.length})</span>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button
-                      type="button"
-                      onClick={() => addBlock('link')}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        fontSize: '11.5px',
-                        padding: '4px 8px',
-                        borderRadius: 'var(--radius-sm)',
-                        background: 'var(--surface-active)',
-                        border: '1px solid var(--border)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      <Plus size={12} /> Link
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => addBlock('markdown')}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        fontSize: '11.5px',
-                        padding: '4px 8px',
-                        borderRadius: 'var(--radius-sm)',
-                        background: 'var(--surface-active)',
-                        border: '1px solid var(--border)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      <Plus size={12} /> Markdown
-                    </button>
-                  </div>
-                </div>
-
-                {blocks.map((block, idx) => (
-                  <div
-                    key={block.id}
-                    style={{
-                      padding: '10px 12px',
-                      borderRadius: 'var(--radius-sm)',
-                      background: 'var(--bg-secondary)',
-                      border: '1px solid var(--border)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '7px',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px',
-                          fontSize: '11px',
-                          fontFamily: 'var(--font-mono)',
-                          color: 'var(--text-muted)',
-                          textTransform: 'uppercase',
-                        }}
-                      >
-                        {block.type === 'link' ? <LinkIcon size={11} /> : <FileText size={11} />}
-                        {block.type} #{idx + 1}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveBlock(idx, -1)}
-                          aria-label="Move up"
-                          style={{ ...iconBtnStyle, opacity: idx === 0 ? 0.35 : 1 }}
-                        >
-                          <ArrowUp size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === blocks.length - 1}
-                          onClick={() => moveBlock(idx, 1)}
-                          aria-label="Move down"
-                          style={{ ...iconBtnStyle, opacity: idx === blocks.length - 1 ? 0.35 : 1 }}
-                        >
-                          <ArrowDown size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeBlock(block.id)}
-                          aria-label="Remove tile"
-                          style={iconBtnStyle}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </div>
-
-                    {block.type === 'link' ? (
-                      <>
-                        <input
-                          type="text"
-                          value={block.title}
-                          maxLength={240}
-                          onChange={(e) => updateBlock(block.id, { title: e.target.value })}
-                          placeholder="Title"
-                          style={fieldStyle}
-                        />
-                        <input
-                          type="url"
-                          value={block.url}
-                          onChange={(e) => updateBlock(block.id, { url: e.target.value })}
-                          placeholder="https://example.com"
-                          style={{ ...fieldStyle, fontFamily: 'var(--font-mono)', fontSize: '12px' }}
-                        />
-                        <input
-                          type="text"
-                          value={block.note}
-                          maxLength={1000}
-                          onChange={(e) => updateBlock(block.id, { note: e.target.value })}
-                          placeholder="Optional note"
-                          style={fieldStyle}
-                        />
-                      </>
-                    ) : (
-                      <textarea
-                        value={block.body}
-                        maxLength={16000}
-                        rows={3}
-                        onChange={(e) => updateBlock(block.id, { body: e.target.value })}
-                        placeholder="Write Markdown commentary..."
-                        style={{ ...fieldStyle, fontFamily: 'var(--font-mono)', fontSize: '12px', resize: 'vertical' }}
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-            </>
+            </div>
           )}
         </div>
 
-        {/* Always-visible error banner */}
         {error && (
           <div
             role="alert"
@@ -656,14 +581,13 @@ export const EditMosaicModal: React.FC<EditMosaicModalProps> = ({
           </div>
         )}
 
-        {/* Footer */}
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'flex-end',
             gap: '8px',
-            padding: '14px 20px',
+            padding: '13px 20px',
             borderTop: '1px solid var(--border)',
             background: 'var(--bg-secondary)',
           }}

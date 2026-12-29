@@ -530,3 +530,71 @@ kbd {
   min-width: 0;
 }
 
+/* ==========================================================================
+   Mosaic 2.0 Document Layouts & Print Stylesheet
+   ========================================================================== */
+
+.mosaic-list-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mosaic-compact-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mosaic-grid-layout {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.mosaic-grid-featured {
+  grid-column: span 2;
+}
+
+.mosaic-tile {
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.14s ease;
+}
+
+.mosaic-tile:hover {
+  border-color: var(--border-hover);
+  background: var(--surface-hover);
+}
+
+@media (max-width: 640px) {
+  .mosaic-grid-layout {
+    grid-template-columns: 1fr;
+  }
+  .mosaic-grid-featured {
+    grid-column: span 1;
+  }
+}
+
+@media print {
+  .mosaic-viewer-chrome {
+    display: none !important;
+  }
+  .mosaic-document {
+    background: #ffffff !important;
+    color: #111111 !important;
+    --bg: #ffffff !important;
+    --bg-secondary: #f8f8f8 !important;
+    --surface: #ffffff !important;
+    --border: #d4d4d8 !important;
+    --text-primary: #111111 !important;
+    --text-secondary: #3f3f46 !important;
+    --text-muted: #71717a !important;
+  }
+  .mosaic-tile {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .mosaic-section {
+    break-inside: avoid-page;
+  }
+}
+

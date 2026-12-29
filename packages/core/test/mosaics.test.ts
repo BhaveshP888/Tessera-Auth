@@ -2,7 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import {
   buildMosaicUrl,
   deriveRecordKey,
+  flattenEditorSections,
+  formatMosaicOrdinal,
   generateMasterKey,
+  getMosaicMonogramGlyph,
+  groupBlocksIntoSections,
+  hashMosaicHostname,
+  normalizeMosaicLayout,
   parseMosaicUrlPath,
   parseSafeMarkdown,
   sealMosaic,
@@ -10,6 +16,7 @@ import {
   unsealMosaic,
   unsealMosaicOwnerMeta,
 } from '../src/index.js';
+import { MosaicPayloadV1Schema } from '@tessera/schemas';
 
 describe('Mosaics crypto & URL helpers', () => {
   test('round-trips a valid Mosaic payload with fragment key', () => {
@@ -174,5 +181,67 @@ describe('Mosaics safe Markdown parser', () => {
       .join('');
     expect(flatText).toContain('<script>alert(1)</script>');
     expect(flatText).toContain('![tracker](https://evil.test/p.png)');
+  });
+});
+
+describe('Mosaics 2.0 sections, layout, and compatibility', () => {
+  test('groups flat blocks into sections, numbers links only, and allows one featured per section', () => {
+    const grouped = groupBlocksIntoSections({
+      layout: 'list',
+      sections: [
+        { id: 's1', heading: 'Top Tools', layout: 'grid', numbered: true },
+        { id: 's2', heading: 'Reading' },
+      ],
+      blocks: [
+        { id: 'lead', type: 'markdown', body: 'Lead intro' },
+        { id: 'a', type: 'link', url: 'https://a.test', title: 'A', sectionId: 's1', featured: true, badge: 'TOP PICK' },
+        { id: 'md1', type: 'markdown', body: 'Note between links', sectionId: 's1' },
+        { id: 'b', type: 'link', url: 'https://b.test', title: 'B', sectionId: 's1', featured: true },
+        { id: 'c', type: 'link', url: 'https://c.test', title: 'C', sectionId: 's2' },
+      ],
+    });
+
+    expect(grouped).toHaveLength(3);
+    expect(grouped[0]?.id).toBe('__lead__');
+    expect(grouped[1]?.layout).toBe('grid');
+    expect(grouped[1]?.items[0]?.ordinal).toBe(1);
+    expect(grouped[1]?.items[0]?.isFeatured).toBe(true);
+    // Markdown does not consume a number!
+    expect(grouped[1]?.items[1]?.ordinal).toBeNull();
+    expect(grouped[1]?.items[2]?.ordinal).toBe(2);
+    // Only the first featured link per section wins.
+    expect(grouped[1]?.items[2]?.isFeatured).toBe(false);
+    expect(formatMosaicOrdinal(2)).toBe('02');
+    expect(grouped[2]?.layout).toBe('list');
+  });
+
+  test('flattens a single default section without emitting sections metadata', () => {
+    const out = flattenEditorSections([
+      {
+        id: 'sec-1',
+        heading: '',
+        description: '',
+        numbered: false,
+        items: [{ id: '1', type: 'link', sectionId: 'sec-1' }],
+      },
+    ]);
+    expect(out.sections).toBeUndefined();
+    expect(out.blocks[0]?.sectionId).toBeUndefined();
+  });
+
+  test('accepts unknown future theme/accent/layout strings and falls back cleanly', () => {
+    const parsed = MosaicPayloadV1Schema.safeParse({
+      version: 1,
+      title: 'Future Theme',
+      layout: 'bento-ultra',
+      look: { theme: 'solarized-future', accent: 'magenta' },
+      createdAt: '2026-12-29T07:00:00.000Z',
+      blocks: [{ id: '1', type: 'link', url: 'https://example.com', title: 'Ex' }],
+    });
+    expect(parsed.success).toBe(true);
+    expect(normalizeMosaicLayout('bento-ultra')).toBe('list');
+    expect(hashMosaicHostname('github.com')).toBe(hashMosaicHostname('GITHUB.COM'));
+    expect(getMosaicMonogramGlyph('github.com', 'Repo', '🚀')).toBe('🚀');
+    expect(getMosaicMonogramGlyph('github.com', 'Repo')).toBe('G');
   });
 });

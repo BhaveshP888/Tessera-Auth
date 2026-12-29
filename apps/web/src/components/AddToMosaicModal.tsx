@@ -15,7 +15,7 @@ import {
   unsealMosaic,
   unsealMosaicOwnerMeta,
 } from '@tessera/core';
-import { isSafeMosaicUrl, type MosaicBlock } from '@tessera/schemas';
+import { isSafeMosaicUrl, type MosaicBlock, type MosaicSection } from '@tessera/schemas';
 import { useUIStore } from '../store/useUIStore.js';
 import { getEngine, useLibraryStore } from '../store/useLibraryStore.js';
 import { useAuthStore } from '../store/useAuthStore.js';
@@ -32,6 +32,7 @@ interface ActiveMosaicOption {
   shareKey: string;
   isAnonymous: boolean;
   blockCount: number;
+  sections?: MosaicSection[];
 }
 
 const makeId = (): string =>
@@ -63,6 +64,7 @@ export const AddToMosaicModal: React.FC = () => {
   const skippedCount = Math.max(0, sourceBookmarkIds.length - selectedBookmarks.length);
 
   const [mosaics, setMosaics] = useState<ActiveMosaicOption[]>([]);
+  const [sectionChoice, setSectionChoice] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [includeNotes, setIncludeNotes] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -113,6 +115,22 @@ export const AddToMosaicModal: React.FC = () => {
             blockCount: meta.data.blockCount,
           });
         }
+        // Best-effort prefetch section lists for active Mosaics (so the section picker works when present).
+        await Promise.all(
+          active.map(async (item) => {
+            try {
+              const pub = await fetchPublicMosaic(item.id, syncServerUrl, token);
+              if (pub.status !== 'ok') return;
+              const dec = unsealMosaic(item.id, item.shareKey, pub.data.ciphertext, pub.data.nonce);
+              if (dec.success && dec.data.sections && dec.data.sections.length > 0) {
+                item.sections = dec.data.sections;
+              }
+            } catch {
+              // Ignore prefetch errors.
+            }
+          }),
+        );
+        if (cancelled) return;
         setMosaics(active);
       } finally {
         if (!cancelled) setIsLoading(false);
@@ -139,7 +157,7 @@ export const AddToMosaicModal: React.FC = () => {
     setSavingId(target.id);
     setError('');
     try {
-      const fetched = await fetchPublicMosaic(target.id, syncServerUrl);
+      const fetched = await fetchPublicMosaic(target.id, syncServerUrl, token);
       if (fetched.status !== 'ok') {
         setError('Could not load existing Mosaic content. It may have expired or been revoked.');
         return;
@@ -155,6 +173,12 @@ export const AddToMosaicModal: React.FC = () => {
         setError(unsealed.error);
         return;
       }
+
+      const targetSections = unsealed.data.sections ?? [];
+      const chosenSectionId =
+        sectionChoice[target.id] ||
+        targetSections[targetSections.length - 1]?.id ||
+        undefined;
 
       const existingUrls = new Set(
         unsealed.data.blocks
@@ -177,6 +201,7 @@ export const AddToMosaicModal: React.FC = () => {
           url: b.url,
           title: b.title || b.url,
           ...(includeNotes && b.notes?.trim() ? { note: b.notes.trim() } : {}),
+          ...(chosenSectionId ? { sectionId: chosenSectionId } : {}),
         });
       }
 
@@ -494,53 +519,87 @@ export const AddToMosaicModal: React.FC = () => {
                   }}
                 >
                   {mosaics.map((m, idx) => (
-                    <button
+                    <div
                       key={m.id}
-                      type="button"
-                      disabled={savingId !== null || selectedBookmarks.length === 0}
-                      onClick={() => void handleAppendToExisting(m)}
                       style={{
-                        width: '100%',
                         display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '10px',
+                        flexDirection: 'column',
+                        gap: '6px',
                         padding: '11px 14px',
                         background: 'var(--bg-secondary)',
                         borderBottom: idx < mosaics.length - 1 ? '1px solid var(--border)' : undefined,
-                        textAlign: 'left',
-                        cursor: savingId !== null ? 'default' : 'pointer',
-                        opacity: savingId !== null && savingId !== m.id ? 0.5 : 1,
                       }}
                     >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div
-                          style={{
-                            fontSize: '13px',
-                            fontWeight: 600,
-                            color: 'var(--text-primary)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {m.title}
-                        </div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                          {m.blockCount} tiles · {m.isAnonymous ? 'Anonymous' : 'Named'}
-                        </div>
-                      </div>
-                      <span
+                      <button
+                        type="button"
+                        disabled={savingId !== null || selectedBookmarks.length === 0}
+                        onClick={() => void handleAppendToExisting(m)}
                         style={{
-                          fontSize: '11.5px',
-                          fontWeight: 600,
-                          color: 'var(--text-primary)',
-                          flexShrink: 0,
+                          width: '100%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                          textAlign: 'left',
+                          cursor: savingId !== null ? 'default' : 'pointer',
+                          opacity: savingId !== null && savingId !== m.id ? 0.5 : 1,
                         }}
                       >
-                        {savingId === m.id ? 'Adding…' : 'Append'}
-                      </span>
-                    </button>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div
+                            style={{
+                              fontSize: '13px',
+                              fontWeight: 600,
+                              color: 'var(--text-primary)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {m.title}
+                          </div>
+                          <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                            {m.blockCount} tiles · {m.isAnonymous ? 'Anonymous' : 'Named'}
+                            {m.sections && m.sections.length > 0 ? ` · ${m.sections.length} sections` : ''}
+                          </div>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: '11.5px',
+                            fontWeight: 600,
+                            color: 'var(--text-primary)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {savingId === m.id ? 'Adding…' : 'Append'}
+                        </span>
+                      </button>
+
+                      {m.sections && m.sections.length > 1 && (
+                        <select
+                          aria-label={`Target section for ${m.title}`}
+                          value={sectionChoice[m.id] ?? m.sections[m.sections.length - 1]?.id ?? ''}
+                          onChange={(e) =>
+                            setSectionChoice((prev) => ({ ...prev, [m.id]: e.target.value }))
+                          }
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 'var(--radius-sm)',
+                            background: 'var(--surface)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-secondary)',
+                            fontSize: '11.5px',
+                            alignSelf: 'flex-start',
+                          }}
+                        >
+                          {m.sections.map((sec, sIdx) => (
+                            <option key={sec.id} value={sec.id}>
+                              Into: {sec.heading?.trim() || `Section ${sIdx + 1}`}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
                   ))}
                 </div>
               )}
