@@ -5,8 +5,11 @@ import {
   MemoryStorageAdapter,
   RelayHttpTransport,
   SyncEventStream,
+  deriveAuthAndEncryptionKeysWithSaltAsync,
+  buildAuthKdfSaltString,
   generateMasterKey,
   uint8ArrayToBase64,
+  wrapMasterKey,
 } from '../src/index.js';
 
 function makeEngine(options?: {
@@ -259,5 +262,192 @@ describe('Sync Audit Batch B', () => {
     expect(res.success).toBe(true);
     expect(engine.getBookmarks()[0]?.url).toBe('https://secret.example.com');
     expect(engine.getVaultConfig().isConfigured).toBe(true);
+  });
+
+  test('deadLetterDeltas count persists across reload, clears on forceFullPush and logout', async () => {
+    const storage = new MemoryStorageAdapter();
+    const prefix = `test_dl_${crypto.randomUUID().slice(0, 6)}_`;
+    let rejectWith400 = true;
+
+    const makeTransport = (): SyncTransport => ({
+      name: 'TestDeadLetter',
+      async push(payload) {
+        if (rejectWith400) {
+          return { success: false, pushedCount: 0, statusCode: 400, error: 'Schema invalid' };
+        }
+        return {
+          success: true,
+          pushedCount: payload.deltas.length,
+          startSeq: 1,
+          endSeq: payload.deltas.length,
+          latestSeq: payload.deltas.length,
+        };
+      },
+      async pull(payload) {
+        return { success: true, deltas: [], nextCursor: payload.sinceCursor, hasMore: false };
+      },
+    });
+
+    const engine = new LocalStoreEngine({
+      storage,
+      prefix,
+      deviceId: 'dev-dl-1',
+      syncTransport: makeTransport(),
+    });
+    engine.addBookmark({ url: 'https://dead-letter.example.com', title: 'Dead Letter' });
+
+    const first = await engine.sync(false);
+    expect(first.success).toBe(false);
+    expect(engine.getPendingDeltasCount()).toBe(0);
+    expect(engine.getDeadLetterDeltasCount()).toBe(1);
+
+    // Reloaded engine sees persisted deadLetterCount
+    const reloaded = new LocalStoreEngine({
+      storage,
+      prefix,
+      deviceId: 'dev-dl-1',
+      syncTransport: makeTransport(),
+    });
+    expect(reloaded.getDeadLetterDeltasCount()).toBe(1);
+
+    // Normal empty pull keeps deadLetterCount intact
+    const normalPull = await reloaded.sync(false);
+    expect(normalPull.success).toBe(true);
+    expect(reloaded.getDeadLetterDeltasCount()).toBe(1);
+
+    // Successful forceFullPush clears deadLetterCount
+    rejectWith400 = false;
+    const forced = await reloaded.sync(true);
+    expect(forced.success).toBe(true);
+    expect(reloaded.getDeadLetterDeltasCount()).toBe(0);
+
+    // Logout clears any deadLetterDeltas
+    rejectWith400 = true;
+    reloaded.addBookmark({ url: 'https://dead-letter-2.example.com', title: 'Dead Letter 2' });
+    await reloaded.sync(false);
+    expect(reloaded.getDeadLetterDeltasCount()).toBe(1);
+    await reloaded.logoutAccount();
+    expect(reloaded.getDeadLetterDeltasCount()).toBe(0);
+  });
+
+  test('loginAccount surfaces initialSyncError and re-encrypts guest-key pending bookmarks', async () => {
+    const serverKey = generateMasterKey();
+    const kdfSalt = 'aabbccdd00112233445566778899aabb';
+    const { encKey } = await deriveAuthAndEncryptionKeysWithSaltAsync(
+      buildAuthKdfSaltString(kdfSalt, 2),
+      'TestPassword!123',
+      1000,
+    );
+    const wrapped = wrapMasterKey(serverKey, encKey);
+
+    let failSync = true;
+    const pushedDeltas: SyncDelta[] = [];
+
+    const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = String(url);
+      if (urlStr.endsWith('/api/auth/login/params')) {
+        return new Response(JSON.stringify({ kdfSalt, kdfVersion: 2 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (urlStr.endsWith('/api/auth/login')) {
+        return new Response(
+          JSON.stringify({
+            accessToken: 'jwt-123',
+            refreshToken: 'ref-123',
+            wrappedMasterKey: wrapped.wrappedMasterKey,
+            wrappedMasterKeyNonce: wrapped.wrappedMasterKeyNonce,
+            user: {
+              id: 'u-1',
+              email: 'guest@example.com',
+              totpEnabled: false,
+              createdAt: '2026-01-01T00:00:00.000Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (urlStr.endsWith('/api/sync/push')) {
+        if (failSync) {
+          return new Response('boom', { status: 502 });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { deltas: SyncDelta[] };
+        pushedDeltas.push(...body.deltas);
+        return new Response(
+          JSON.stringify({
+            startSeq: 1,
+            endSeq: body.deltas.length,
+            latestSeq: body.deltas.length,
+            accepted: body.deltas.length,
+            duplicates: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (urlStr.endsWith('/api/sync/pull')) {
+        if (failSync) {
+          return new Response('boom', { status: 502 });
+        }
+        return new Response(
+          JSON.stringify({ deltas: [], nextCursor: pushedDeltas.length, hasMore: false }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    // 1. Failing initial sync surfaces initialSyncError instead of swallowing it
+    const failEngine = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      prefix: `test_login_err_${crypto.randomUUID().slice(0, 6)}_`,
+      deviceId: 'dev-login-err',
+      syncServerUrl: 'https://relay.example.com',
+      fetchFn: mockFetch,
+    });
+    const errRes = await failEngine.loginAccount('guest@example.com', 'TestPassword!123', 'Zen', 1000);
+    expect(errRes.success).toBe(true);
+    expect(errRes.initialSyncError).toBeTruthy();
+
+    // 2. Guest bookmarks encrypted under a random pre-login key are re-encrypted under serverKey on login
+    failSync = false;
+    const guestEngine = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      prefix: `test_guest_${crypto.randomUUID().slice(0, 6)}_`,
+      deviceId: 'dev-brave-guest',
+      syncServerUrl: 'https://relay.example.com',
+      fetchFn: mockFetch,
+    });
+    guestEngine.addBookmark({ url: 'https://guest-bm.example.com', title: 'Created Before Login' });
+    const loginRes = await guestEngine.loginAccount('guest@example.com', 'TestPassword!123', 'Brave', 1000);
+    expect(loginRes.success).toBe(true);
+    expect(loginRes.initialSyncError).toBeUndefined();
+    expect(pushedDeltas.length).toBeGreaterThanOrEqual(1);
+
+    // A fresh device with serverKey MUST be able to decrypt the pushed bookmark (no deferredVaultDeltas)
+    const freshDevice = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      prefix: `test_zen_${crypto.randomUUID().slice(0, 6)}_`,
+      deviceId: 'dev-zen-fresh',
+      syncTransport: {
+        name: 'SharedServer',
+        async push() {
+          return { success: true, pushedCount: 0 };
+        },
+        async pull() {
+          return {
+            success: true,
+            deltas: pushedDeltas,
+            nextCursor: pushedDeltas.length,
+            hasMore: false,
+          };
+        },
+      },
+    });
+    freshDevice.setMasterKey(uint8ArrayToBase64(serverKey));
+    const pullRes = await freshDevice.sync(false);
+    expect(pullRes.success).toBe(true);
+    expect(freshDevice.getDeferredDeltasCount()).toBe(0);
+    expect(freshDevice.getBookmarks().map((b) => b.url)).toContain('https://guest-bm.example.com');
   });
 });

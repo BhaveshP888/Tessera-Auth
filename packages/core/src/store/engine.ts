@@ -441,6 +441,7 @@ export class LocalStoreEngine {
   private collections: Collection[] = [];
   private pendingDeltas: SyncDelta[] = [];
   private deferredVaultDeltas: SyncDelta[] = [];
+  private deadLetterCount = 0;
   private syncCursor = 0;
   private lastCompactedSeq = 0;
   private isCompacting = false;
@@ -645,6 +646,8 @@ export class LocalStoreEngine {
     this.collections = this.safeJsonParse<Collection[]>('collections', []);
     this.pendingDeltas = this.safeJsonParse<SyncDelta[]>('pendingDeltas', []);
     this.deferredVaultDeltas = this.safeJsonParse<SyncDelta[]>('deferredVaultDeltas', []);
+    const rawDeadLetters = this.safeJsonParse<SyncDelta[]>('deadLetterDeltas', []);
+    this.deadLetterCount = Array.isArray(rawDeadLetters) ? rawDeadLetters.length : 0;
     this.vaultConfig = this.safeJsonParse<VaultConfig>('vaultConfig', {
       ...DEFAULT_VAULT_CONFIG,
     });
@@ -1572,6 +1575,47 @@ export class LocalStoreEngine {
     return this.pendingDeltas.length;
   }
 
+  public getDeferredDeltasCount(): number {
+    return this.deferredVaultDeltas.length;
+  }
+
+  public getDeadLetterDeltasCount(): number {
+    return this.deadLetterCount;
+  }
+
+  public clearDeadLetterDeltas(): void {
+    this.deadLetterCount = 0;
+    this.storage.removeItem(`${this.prefix}deadLetterDeltas`);
+    this.notify();
+  }
+
+  private async runInitialSync(forceFullPush: boolean): Promise<string | undefined> {
+    try {
+      const syncRes = await this.sync(forceFullPush);
+      if (!syncRes.success && !syncRes.skipped) {
+        return syncRes.error?.trim() || 'Initial sync failed. Changes will retry.';
+      }
+      return undefined;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Initial sync failed. Changes will retry.';
+    }
+  }
+
+  private installLoginMasterKey(newMasterKeyB64: string): boolean {
+    const keyChanged = newMasterKeyB64 !== this.masterKeyBase64;
+    const hadOldKeyPending = keyChanged && this.pendingDeltas.length > 0;
+    this.setMasterKey(newMasterKeyB64);
+    if (hadOldKeyPending) {
+      // Unsent deltas were sealed under the prior (guest/other) Master Key and would
+      // upload undecryptable ciphertext. Drop them and re-encrypt non-demo local data.
+      this.pendingDeltas = [];
+      this.persist('pendingDeltas', this.pendingDeltas);
+      this.clearDemoData();
+      return this.bookmarks.length > 0 || this.collections.length > 0 || this.tags.length > 0;
+    }
+    return false;
+  }
+
   private persistTombstones(): void {
     this.persist('deletedTombstones', this.mutationLog.getTombstones());
     this.persist('deletedTombstoneClocks', this.mutationLog.getTombstoneClocks());
@@ -1727,7 +1771,7 @@ export class LocalStoreEngine {
     otpCode: string,
     deviceName?: string,
     pbkdf2Rounds?: number,
-  ): Promise<{ success: boolean; user?: User; error?: string }> {
+  ): Promise<{ success: boolean; user?: User; initialSyncError?: string; error?: string }> {
     const serverUrl = this.getSyncServerUrl();
     if (!serverUrl) {
       return { success: false, error: 'Sync server URL is not configured' };
@@ -1772,10 +1816,14 @@ export class LocalStoreEngine {
       }
 
       // Initial sync
-      await this.sync(true).catch(() => {});
+      const initialSyncError = await this.runInitialSync(true);
       this.notify();
 
-      return { success: true, user: data.user };
+      return {
+        success: true,
+        user: data.user,
+        ...(initialSyncError ? { initialSyncError } : {}),
+      };
     } catch (err) {
       return { success: false, error: (err as Error).message || 'Registration request failed' };
     }
@@ -1793,6 +1841,7 @@ export class LocalStoreEngine {
     kdfSalt?: string;
     kdfVersion?: 1 | 2;
     user?: User;
+    initialSyncError?: string;
     error?: string;
   }> {
     const serverUrl = this.getSyncServerUrl();
@@ -1850,10 +1899,13 @@ export class LocalStoreEngine {
           error: 'Login response is missing encrypted master key.',
         };
       }
+      let shouldForceReencrypt = false;
       try {
         const unwrapRes = unwrapMasterKey(data.wrappedMasterKey, data.wrappedMasterKeyNonce, encKey);
         if (unwrapRes.masterKey) {
-          this.setMasterKey(uint8ArrayToBase64(unwrapRes.masterKey));
+          shouldForceReencrypt = this.installLoginMasterKey(
+            uint8ArrayToBase64(unwrapRes.masterKey),
+          );
           unwrapRes.masterKey.fill(0);
         } else {
           return { success: false, error: `Failed to decrypt master key: ${unwrapRes.error}` };
@@ -1869,10 +1921,14 @@ export class LocalStoreEngine {
       }
 
       // Initial sync
-      await this.sync(false).catch(() => {});
+      const initialSyncError = await this.runInitialSync(shouldForceReencrypt);
       this.notify();
 
-      return { success: true, user: data.user };
+      return {
+        success: true,
+        user: data.user,
+        ...(initialSyncError ? { initialSyncError } : {}),
+      };
     } catch (err) {
       return { success: false, error: (err as Error).message || 'Login request failed' };
     }
@@ -1885,7 +1941,7 @@ export class LocalStoreEngine {
     password: string,
     pbkdf2Rounds?: number,
     kdfOverride?: { kdfSalt: string; kdfVersion: 1 | 2 },
-  ): Promise<{ success: boolean; user?: User; error?: string }> {
+  ): Promise<{ success: boolean; user?: User; initialSyncError?: string; error?: string }> {
     const serverUrl = this.getSyncServerUrl();
     if (!serverUrl) {
       return { success: false, error: 'Sync server URL is not configured' };
@@ -1928,10 +1984,13 @@ export class LocalStoreEngine {
           error: '2FA verification response is missing encrypted master key.',
         };
       }
+      let shouldForceReencrypt = false;
       try {
         const unwrapRes = unwrapMasterKey(data.wrappedMasterKey, data.wrappedMasterKeyNonce, encKey);
         if (unwrapRes.masterKey) {
-          this.setMasterKey(uint8ArrayToBase64(unwrapRes.masterKey));
+          shouldForceReencrypt = this.installLoginMasterKey(
+            uint8ArrayToBase64(unwrapRes.masterKey),
+          );
           unwrapRes.masterKey.fill(0);
         } else {
           return { success: false, error: `Failed to decrypt master key: ${unwrapRes.error}` };
@@ -1946,10 +2005,14 @@ export class LocalStoreEngine {
         this.storage.setItem(`${this.prefix}refreshToken`, data.refreshToken);
       }
 
-      await this.sync(false).catch(() => {});
+      const initialSyncError = await this.runInitialSync(shouldForceReencrypt);
       this.notify();
 
-      return { success: true, user: data.user };
+      return {
+        success: true,
+        user: data.user,
+        ...(initialSyncError ? { initialSyncError } : {}),
+      };
     } catch (err) {
       return { success: false, error: (err as Error).message || '2FA verification request failed' };
     }
@@ -2538,6 +2601,8 @@ export class LocalStoreEngine {
     this.tags = [];
     this.pendingDeltas = [];
     this.deferredVaultDeltas = [];
+    this.deadLetterCount = 0;
+    this.storage.removeItem(`${this.prefix}deadLetterDeltas`);
     this.mutationLog.setTombstones({});
     this.mutationLog.setTombstoneClocks({});
     this.mutationLog.setPurgedClocks({});
@@ -4294,6 +4359,7 @@ export class LocalStoreEngine {
                   const rejected = chunk.filter((d) => badIds.has(d.id));
                   const nextDead = [...existingDead, ...rejected].slice(-50);
                   this.persist('deadLetterDeltas', nextDead);
+                  this.deadLetterCount = nextDead.length;
                   this.pendingDeltas = this.pendingDeltas.filter((d) => !badIds.has(d.id));
                   pendingDirty = true;
                   syncError = syncError ?? `Skipped ${badIds.size} invalid or oversized sync delta(s)`;
@@ -4499,6 +4565,11 @@ export class LocalStoreEngine {
         if (this.deferredVaultDeltas.length > 0) {
           this.replayDeferredVaultDeltas(true);
         }
+      }
+
+      if (forceFullPush && !syncError && this.deadLetterCount > 0) {
+        this.deadLetterCount = 0;
+        this.storage.removeItem(`${this.prefix}deadLetterDeltas`);
       }
 
       this.isSyncing = false;

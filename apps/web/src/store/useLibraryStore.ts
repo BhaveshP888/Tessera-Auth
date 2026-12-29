@@ -132,6 +132,20 @@ function broadcastTabStateChange(): void {
 
 let syncRateLimitUntil = 0;
 
+function computePersistentSyncWarning(): string | null {
+  const deadCount = engine.getDeadLetterDeltasCount();
+  if (deadCount > 0) {
+    return `${deadCount} change${deadCount === 1 ? '' : 's'} failed to upload and ${deadCount === 1 ? 'was' : 'were'} skipped. Click Force Sync to re-upload.`;
+  }
+  const deferredCount = engine.getDeferredDeltasCount();
+  const canDecryptAll =
+    !engine.getVaultConfig().isConfigured || engine.isVaultUnlocked();
+  if (deferredCount > 0 && engine.getHasCompletedInitialPull() && canDecryptAll) {
+    return `${deferredCount} synced item${deferredCount === 1 ? '' : 's'} could not be decrypted yet. Verify your Master Key or try Force Sync.`;
+  }
+  return null;
+}
+
 function recordSyncOutcome(res: {
   success: boolean;
   skipped?: boolean;
@@ -146,8 +160,9 @@ function recordSyncOutcome(res: {
   }
   if (res.success) {
     syncRateLimitUntil = 0;
-    if (useLibraryStore.getState().syncError !== null) {
-      useLibraryStore.setState({ syncError: null });
+    const persistentWarning = computePersistentSyncWarning();
+    if (useLibraryStore.getState().syncError !== persistentWarning) {
+      useLibraryStore.setState({ syncError: persistentWarning });
     }
     void engine.compactSnapshotIfNeeded().catch(() => {});
     return;
@@ -252,6 +267,8 @@ export interface LibraryState {
   tags: Tag[];
   collections: Collection[];
   pendingDeltasCount: number;
+  deadLetterCount: number;
+  deferredDeltasCount: number;
   masterKeyBase64: string;
   isSyncing: boolean;
   syncError: string | null;
@@ -381,9 +398,11 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   tags: engine.getTags(),
   collections: engine.getCollections(),
   pendingDeltasCount: engine.getPendingDeltasCount(),
+  deadLetterCount: engine.getDeadLetterDeltasCount(),
+  deferredDeltasCount: engine.getDeferredDeltasCount(),
   masterKeyBase64: engine.getMasterKeyBase64(),
   isSyncing: engine.getIsSyncing(),
-  syncError: null,
+  syncError: computePersistentSyncWarning(),
   hasCompletedInitialPull: engine.getHasCompletedInitialPull(),
   storageWriteError: getLastStorageWriteError(),
   syncServerUrl: getInitialServerUrl(),
@@ -868,6 +887,8 @@ engine.subscribe(() => {
     tags: engine.getTags(),
     collections: engine.getCollections(),
     pendingDeltasCount: engine.getPendingDeltasCount(),
+    deadLetterCount: engine.getDeadLetterDeltasCount(),
+    deferredDeltasCount: engine.getDeferredDeltasCount(),
     masterKeyBase64: engine.getMasterKeyBase64(),
     isSyncing: engine.getIsSyncing(),
     hasCompletedInitialPull: engine.getHasCompletedInitialPull(),

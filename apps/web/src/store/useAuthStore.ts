@@ -129,6 +129,8 @@ const syncLibraryStateWithEngine = () => {
     tags: engine.getTags(),
     collections: engine.getCollections(),
     pendingDeltasCount: engine.getPendingDeltasCount(),
+    deadLetterCount: engine.getDeadLetterDeltasCount(),
+    deferredDeltasCount: engine.getDeferredDeltasCount(),
     masterKeyBase64: engine.getMasterKeyBase64(),
     isSyncing: engine.getIsSyncing(),
     hasCompletedInitialPull: engine.getHasCompletedInitialPull(),
@@ -213,6 +215,15 @@ export const useAuthStore = create<AuthState>()((set, get) => {
         });
 
         syncLibraryStateWithEngine();
+        if (result.initialSyncError) {
+          useLibraryStore.setState({ syncError: result.initialSyncError });
+          useLibraryStore.getState().logAudit(
+            'sync_pull',
+            'error',
+            { phase: 'initial_register_sync' },
+            result.initialSyncError,
+          );
+        }
         useLibraryStore.getState().logAudit('auth_register', 'success', {
           email: result.user.email,
         });
@@ -263,6 +274,15 @@ export const useAuthStore = create<AuthState>()((set, get) => {
           });
 
           syncLibraryStateWithEngine();
+          if (result.initialSyncError) {
+            useLibraryStore.setState({ syncError: result.initialSyncError });
+            useLibraryStore.getState().logAudit(
+              'sync_pull',
+              'error',
+              { phase: 'initial_login_sync' },
+              result.initialSyncError,
+            );
+          }
           useLibraryStore.getState().logAudit('auth_login', 'success', {
             email: result.user.email,
           });
@@ -316,6 +336,15 @@ export const useAuthStore = create<AuthState>()((set, get) => {
         });
 
         syncLibraryStateWithEngine();
+        if (result.initialSyncError) {
+          useLibraryStore.setState({ syncError: result.initialSyncError });
+          useLibraryStore.getState().logAudit(
+            'sync_pull',
+            'error',
+            { phase: 'initial_2fa_sync' },
+            result.initialSyncError,
+          );
+        }
         useLibraryStore.getState().logAudit('auth_login', 'success', {
           action: '2fa_verified',
           email: result.user.email,

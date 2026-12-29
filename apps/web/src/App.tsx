@@ -45,6 +45,8 @@ export const App: React.FC = () => {
   const storageWriteError = useLibraryStore((s) => s.storageWriteError);
   const dismissStorageWriteError = useLibraryStore((s) => s.dismissStorageWriteError);
   const syncError = useLibraryStore((s) => s.syncError);
+  const deadLetterCount = useLibraryStore((s) => s.deadLetterCount);
+  const deferredDeltasCount = useLibraryStore((s) => s.deferredDeltasCount);
   const dismissSyncError = useLibraryStore((s) => s.dismissSyncError);
   const performSync = useLibraryStore((s) => s.performSync);
   const isSyncing = useLibraryStore((s) => s.isSyncing);
@@ -167,6 +169,26 @@ export const App: React.FC = () => {
                 <strong>Sync issue:</strong> {syncError}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                {(deadLetterCount > 0 || deferredDeltasCount > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => void performSync(true)}
+                    disabled={isSyncing}
+                    style={{
+                      color: 'inherit',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      padding: '2px 8px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid rgba(245, 158, 11, 0.45)',
+                      background: 'rgba(245, 158, 11, 0.16)',
+                      cursor: isSyncing ? 'default' : 'pointer',
+                      opacity: isSyncing ? 0.6 : 1,
+                    }}
+                  >
+                    {isSyncing ? 'Syncing…' : 'Force Sync'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void performSync()}
@@ -334,7 +356,7 @@ export const App: React.FC = () => {
                       {isViewingVault
                         ? 'Private Vault'
                         : selectedTag
-                          ? `#${selectedTag}`
+                          ? selectedTag
                           : selectedCollectionId
                             ? collections.find((c) => c.id === selectedCollectionId)?.name || 'Collection'
                             : viewFilter === 'trash'
