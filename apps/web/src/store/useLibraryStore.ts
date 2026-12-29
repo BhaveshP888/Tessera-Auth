@@ -130,14 +130,22 @@ function broadcastTabStateChange(): void {
   } catch {}
 }
 
+let syncRateLimitUntil = 0;
+
 function recordSyncOutcome(res: {
   success: boolean;
   skipped?: boolean;
+  statusCode?: number;
+  retryAfterMs?: number;
   reason?: string;
   error?: string;
 }): void {
   if (res.skipped) return;
+  if (res.statusCode === 429) {
+    syncRateLimitUntil = Date.now() + Math.min(120_000, Math.max(15_000, res.retryAfterMs ?? 60_000));
+  }
   if (res.success) {
+    syncRateLimitUntil = 0;
     if (useLibraryStore.getState().syncError !== null) {
       useLibraryStore.setState({ syncError: null });
     }
@@ -170,7 +178,7 @@ function flushScheduledSync(): void {
     .sync()
     .then((res) => {
       recordSyncOutcome(res);
-      if (res.success) {
+      if (res.success && res.pushedCount > 0) {
         notifyExtensionBridge();
         broadcastTabStateChange();
       }
@@ -917,6 +925,7 @@ if (typeof window !== 'undefined') {
 
   const syncIfSignedIn = () => {
     if (!engine.getAuthToken()) return;
+    if (Date.now() < syncRateLimitUntil) return;
     if (engine.getIsSyncing()) {
       pendingFlushAfterCurrentSync = true;
       return;
@@ -926,7 +935,9 @@ if (typeof window !== 'undefined') {
       .sync()
       .then((res) => {
         recordSyncOutcome(res);
-        if (res.success) {
+        // Only ping extension/other tabs when this tab actually pushed new mutations;
+        // broadcasting on empty pulls creates a cross-tab/extension 429 feedback loop.
+        if (res.success && res.pushedCount > 0) {
           notifyExtensionBridge();
           broadcastTabStateChange();
         }
