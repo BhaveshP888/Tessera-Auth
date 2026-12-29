@@ -785,10 +785,26 @@ export const CreateMosaicModal: React.FC = () => {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
                   <span style={{ fontSize: '12px', fontWeight: 600 }}>Tiles ({blocks.length})</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    {hasAnyOriginalNotes && (
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                    {(hasAnyOriginalNotes || sourceCollectionId !== null || sourceBookmarkIds.length > 0) && (
+                      <label
+                        title={
+                          hasAnyOriginalNotes
+                            ? 'Copy saved bookmark notes into tiles'
+                            : 'None of these bookmarks have saved notes'
+                        }
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          fontSize: '11.5px',
+                          color: hasAnyOriginalNotes ? 'var(--text-secondary)' : 'var(--text-muted)',
+                          cursor: hasAnyOriginalNotes ? 'pointer' : 'not-allowed',
+                          opacity: hasAnyOriginalNotes ? 1 : 0.65,
+                        }}
+                      >
                         <input
                           type="checkbox"
+                          disabled={!hasAnyOriginalNotes}
                           checked={includeAllNotes}
                           onChange={(e) => handleToggleAllNotes(e.target.checked)}
                         />
@@ -860,7 +876,31 @@ export const CreateMosaicModal: React.FC = () => {
                         {block.type === 'link' ? <LinkIcon size={11} /> : <FileText size={11} />}
                         {block.type} #{idx + 1}
                       </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        {block.type === 'link' && block.originalNote && (
+                          <label
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '10.5px',
+                              color: 'var(--text-secondary)',
+                              cursor: 'pointer',
+                              marginRight: '4px',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={block.note === block.originalNote}
+                              onChange={(e) =>
+                                updateBlock(block.id, {
+                                  note: e.target.checked ? block.originalNote ?? '' : '',
+                                })
+                              }
+                            />
+                            Keep note
+                          </label>
+                        )}
                         <button
                           type="button"
                           disabled={idx === 0}
