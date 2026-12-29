@@ -255,6 +255,7 @@ export class TesseraDatabase implements ITesseraDatabase {
           CREATE TABLE IF NOT EXISTS mosaics (
             id TEXT PRIMARY KEY,
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            visibility TEXT NOT NULL DEFAULT 'private',
             ciphertext TEXT,
             nonce TEXT,
             owner_meta_ciphertext TEXT,
@@ -266,6 +267,14 @@ export class TesseraDatabase implements ITesseraDatabase {
             created_at TEXT NOT NULL
           );
         `);
+
+        try {
+          await this.client.execute(
+            `ALTER TABLE mosaics ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private';`,
+          );
+        } catch {
+          // Column already exists on fresh tables and migrated DBs.
+        }
 
         await this.client.execute(
           `CREATE INDEX IF NOT EXISTS idx_mosaics_user_created ON mosaics(user_id, created_at DESC);`,
@@ -1303,6 +1312,7 @@ export class TesseraDatabase implements ITesseraDatabase {
   public async createMosaic(params: {
     id: string;
     userId: string;
+    visibility: 'private' | 'public';
     ciphertext: string;
     nonce: string;
     ownerMetaCiphertext: string;
@@ -1352,15 +1362,16 @@ export class TesseraDatabase implements ITesseraDatabase {
       await tx.execute({
         sql: `
           INSERT INTO mosaics (
-            id, user_id, ciphertext, nonce,
+            id, user_id, visibility, ciphertext, nonce,
             owner_meta_ciphertext, owner_meta_nonce,
             byte_length, blob_key, expires_at, revoked_at, created_at
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?)
         `,
         args: [
           params.id,
           params.userId,
+          params.visibility,
           params.ciphertext,
           params.nonce,
           params.ownerMetaCiphertext,
@@ -1377,6 +1388,7 @@ export class TesseraDatabase implements ITesseraDatabase {
         mosaic: {
           id: params.id,
           user_id: params.userId,
+          visibility: params.visibility,
           ciphertext: params.ciphertext,
           nonce: params.nonce,
           owner_meta_ciphertext: params.ownerMetaCiphertext,
@@ -1399,7 +1411,7 @@ export class TesseraDatabase implements ITesseraDatabase {
     const safeLimit = Math.max(1, Math.min(limit, 200));
     const res = await this.client.execute({
       sql: `
-        SELECT id, user_id, owner_meta_ciphertext, owner_meta_nonce,
+        SELECT id, user_id, visibility, owner_meta_ciphertext, owner_meta_nonce,
                byte_length, blob_key, expires_at, revoked_at, created_at
         FROM mosaics
         WHERE user_id = ?
@@ -1411,6 +1423,7 @@ export class TesseraDatabase implements ITesseraDatabase {
     return res.rows.map((r) => ({
       id: String(r['id']),
       user_id: String(r['user_id']),
+      visibility: r['visibility'] === 'public' ? 'public' : 'private',
       ciphertext: null,
       nonce: null,
       owner_meta_ciphertext:
@@ -1436,6 +1449,7 @@ export class TesseraDatabase implements ITesseraDatabase {
     return {
       id: String(r['id']),
       user_id: String(r['user_id']),
+      visibility: r['visibility'] === 'public' ? 'public' : 'private',
       ciphertext: r['ciphertext'] != null ? String(r['ciphertext']) : null,
       nonce: r['nonce'] != null ? String(r['nonce']) : null,
       owner_meta_ciphertext:
@@ -1453,15 +1467,20 @@ export class TesseraDatabase implements ITesseraDatabase {
   public async updateMosaic(params: {
     userId: string;
     id: string;
-    ciphertext: string;
-    nonce: string;
-    ownerMetaCiphertext: string;
-    ownerMetaNonce: string;
-    byteLength: number;
-  }): Promise<{ ok: true; byteLength: number } | { ok: false; reason: 'not_found' | 'gone' }> {
+    ciphertext?: string;
+    nonce?: string;
+    ownerMetaCiphertext?: string;
+    ownerMetaNonce?: string;
+    byteLength?: number;
+    visibility?: 'private' | 'public';
+    expiresAt?: string | null;
+  }): Promise<
+    | { ok: true; byteLength: number; visibility: 'private' | 'public'; expiresAt: string | null }
+    | { ok: false; reason: 'not_found' | 'gone' }
+  > {
     await this.initTables();
     const existing = await this.client.execute({
-      sql: `SELECT revoked_at, expires_at FROM mosaics WHERE id = ? AND user_id = ?`,
+      sql: `SELECT revoked_at, expires_at, byte_length, visibility, ciphertext, nonce, owner_meta_ciphertext, owner_meta_nonce FROM mosaics WHERE id = ? AND user_id = ?`,
       args: [params.id, params.userId],
     });
     const row = existing.rows[0];
@@ -1472,6 +1491,24 @@ export class TesseraDatabase implements ITesseraDatabase {
     ) {
       return { ok: false, reason: 'gone' };
     }
+    const nextCiphertext = params.ciphertext ?? (row['ciphertext'] != null ? String(row['ciphertext']) : null);
+    const nextNonce = params.nonce ?? (row['nonce'] != null ? String(row['nonce']) : null);
+    const nextOwnerMeta =
+      params.ownerMetaCiphertext ??
+      (row['owner_meta_ciphertext'] != null ? String(row['owner_meta_ciphertext']) : null);
+    const nextOwnerNonce =
+      params.ownerMetaNonce ??
+      (row['owner_meta_nonce'] != null ? String(row['owner_meta_nonce']) : null);
+    const nextByteLength = params.byteLength ?? Number(row['byte_length']);
+    const nextVisibility: 'private' | 'public' =
+      params.visibility ?? (row['visibility'] === 'public' ? 'public' : 'private');
+    const nextExpiresAt =
+      params.expiresAt !== undefined
+        ? params.expiresAt
+        : row['expires_at'] != null
+          ? String(row['expires_at'])
+          : null;
+
     const res = await this.client.execute({
       sql: `
         UPDATE mosaics
@@ -1479,21 +1516,30 @@ export class TesseraDatabase implements ITesseraDatabase {
             nonce = ?,
             owner_meta_ciphertext = ?,
             owner_meta_nonce = ?,
-            byte_length = ?
+            byte_length = ?,
+            visibility = ?,
+            expires_at = ?
         WHERE id = ? AND user_id = ? AND revoked_at IS NULL
       `,
       args: [
-        params.ciphertext,
-        params.nonce,
-        params.ownerMetaCiphertext,
-        params.ownerMetaNonce,
-        params.byteLength,
+        nextCiphertext,
+        nextNonce,
+        nextOwnerMeta,
+        nextOwnerNonce,
+        nextByteLength,
+        nextVisibility,
+        nextExpiresAt,
         params.id,
         params.userId,
       ],
     });
     if ((res.rowsAffected ?? 0) === 0) return { ok: false, reason: 'gone' };
-    return { ok: true, byteLength: params.byteLength };
+    return {
+      ok: true,
+      byteLength: nextByteLength,
+      visibility: nextVisibility,
+      expiresAt: nextExpiresAt,
+    };
   }
 
   public async revokeMosaic(

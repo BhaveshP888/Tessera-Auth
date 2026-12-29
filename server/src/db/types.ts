@@ -71,6 +71,7 @@ export interface DbUserBlob {
 export interface DbMosaic {
   id: string;
   user_id: string;
+  visibility: 'private' | 'public';
   ciphertext: string | null;
   nonce: string | null;
   owner_meta_ciphertext: string | null;
@@ -264,6 +265,7 @@ export interface ITesseraDatabase {
   createMosaic(params: {
     id: string;
     userId: string;
+    visibility: 'private' | 'public';
     ciphertext: string;
     nonce: string;
     ownerMetaCiphertext: string;
@@ -277,12 +279,17 @@ export interface ITesseraDatabase {
   updateMosaic(params: {
     userId: string;
     id: string;
-    ciphertext: string;
-    nonce: string;
-    ownerMetaCiphertext: string;
-    ownerMetaNonce: string;
-    byteLength: number;
-  }): Promise<{ ok: true; byteLength: number } | { ok: false; reason: 'not_found' | 'gone' }>;
+    ciphertext?: string;
+    nonce?: string;
+    ownerMetaCiphertext?: string;
+    ownerMetaNonce?: string;
+    byteLength?: number;
+    visibility?: 'private' | 'public';
+    expiresAt?: string | null;
+  }): Promise<
+    | { ok: true; byteLength: number; visibility: 'private' | 'public'; expiresAt: string | null }
+    | { ok: false; reason: 'not_found' | 'gone' }
+  >;
   revokeMosaic(
     userId: string,
     id: string,

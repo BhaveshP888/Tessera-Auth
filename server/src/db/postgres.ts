@@ -1139,6 +1139,7 @@ export class PostgresDatabase implements ITesseraDatabase {
   public async createMosaic(params: {
     id: string;
     userId: string;
+    visibility: 'private' | 'public';
     ciphertext: string;
     nonce: string;
     ownerMetaCiphertext: string;
@@ -1184,16 +1185,17 @@ export class PostgresDatabase implements ITesseraDatabase {
       const inserted = await client.query(
         `
           INSERT INTO mosaics (
-            id, user_id, ciphertext, nonce,
+            id, user_id, visibility, ciphertext, nonce,
             owner_meta_ciphertext, owner_meta_nonce,
             byte_length, expires_at
           )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
           RETURNING *
         `,
         [
           params.id,
           params.userId,
+          params.visibility,
           params.ciphertext,
           params.nonce,
           params.ownerMetaCiphertext,
@@ -1209,6 +1211,7 @@ export class PostgresDatabase implements ITesseraDatabase {
         mosaic: {
           id: String(r['id']),
           user_id: String(r['user_id']),
+          visibility: r['visibility'] === 'public' ? 'public' : 'private',
           ciphertext: r['ciphertext'] != null ? String(r['ciphertext']) : null,
           nonce: r['nonce'] != null ? String(r['nonce']) : null,
           owner_meta_ciphertext:
@@ -1234,7 +1237,7 @@ export class PostgresDatabase implements ITesseraDatabase {
     const safeLimit = Math.max(1, Math.min(limit, 200));
     const res = await this.pool.query(
       `
-        SELECT id, user_id, owner_meta_ciphertext, owner_meta_nonce,
+        SELECT id, user_id, visibility, owner_meta_ciphertext, owner_meta_nonce,
                byte_length, blob_key, expires_at, revoked_at, created_at
         FROM mosaics
         WHERE user_id = $1
@@ -1246,6 +1249,7 @@ export class PostgresDatabase implements ITesseraDatabase {
     return res.rows.map((r) => ({
       id: String(r['id']),
       user_id: String(r['user_id']),
+      visibility: r['visibility'] === 'public' ? 'public' : 'private',
       ciphertext: null,
       nonce: null,
       owner_meta_ciphertext:
@@ -1267,6 +1271,7 @@ export class PostgresDatabase implements ITesseraDatabase {
     return {
       id: String(r['id']),
       user_id: String(r['user_id']),
+      visibility: r['visibility'] === 'public' ? 'public' : 'private',
       ciphertext: r['ciphertext'] != null ? String(r['ciphertext']) : null,
       nonce: r['nonce'] != null ? String(r['nonce']) : null,
       owner_meta_ciphertext:
@@ -1284,14 +1289,19 @@ export class PostgresDatabase implements ITesseraDatabase {
   public async updateMosaic(params: {
     userId: string;
     id: string;
-    ciphertext: string;
-    nonce: string;
-    ownerMetaCiphertext: string;
-    ownerMetaNonce: string;
-    byteLength: number;
-  }): Promise<{ ok: true; byteLength: number } | { ok: false; reason: 'not_found' | 'gone' }> {
+    ciphertext?: string;
+    nonce?: string;
+    ownerMetaCiphertext?: string;
+    ownerMetaNonce?: string;
+    byteLength?: number;
+    visibility?: 'private' | 'public';
+    expiresAt?: string | null;
+  }): Promise<
+    | { ok: true; byteLength: number; visibility: 'private' | 'public'; expiresAt: string | null }
+    | { ok: false; reason: 'not_found' | 'gone' }
+  > {
     const existing = await this.pool.query(
-      `SELECT revoked_at, expires_at FROM mosaics WHERE id = $1 AND user_id = $2`,
+      `SELECT revoked_at, expires_at, byte_length, visibility, ciphertext, nonce, owner_meta_ciphertext, owner_meta_nonce FROM mosaics WHERE id = $1 AND user_id = $2`,
       [params.id, params.userId],
     );
     const row = existing.rows[0];
@@ -1302,6 +1312,20 @@ export class PostgresDatabase implements ITesseraDatabase {
     ) {
       return { ok: false, reason: 'gone' };
     }
+    const nextCiphertext = params.ciphertext ?? row['ciphertext'];
+    const nextNonce = params.nonce ?? row['nonce'];
+    const nextOwnerMeta = params.ownerMetaCiphertext ?? row['owner_meta_ciphertext'];
+    const nextOwnerNonce = params.ownerMetaNonce ?? row['owner_meta_nonce'];
+    const nextByteLength = params.byteLength ?? Number(row['byte_length']);
+    const nextVisibility: 'private' | 'public' =
+      params.visibility ?? (row['visibility'] === 'public' ? 'public' : 'private');
+    const nextExpiresAt =
+      params.expiresAt !== undefined
+        ? params.expiresAt
+        : row['expires_at'] != null
+          ? toIsoString(row['expires_at'])
+          : null;
+
     const updated = await this.pool.query(
       `
         UPDATE mosaics
@@ -1309,22 +1333,32 @@ export class PostgresDatabase implements ITesseraDatabase {
             nonce = $2,
             owner_meta_ciphertext = $3,
             owner_meta_nonce = $4,
-            byte_length = $5
-        WHERE id = $6 AND user_id = $7 AND revoked_at IS NULL
-        RETURNING byte_length
+            byte_length = $5,
+            visibility = $6,
+            expires_at = $7
+        WHERE id = $8 AND user_id = $9 AND revoked_at IS NULL
+        RETURNING byte_length, visibility, expires_at
       `,
       [
-        params.ciphertext,
-        params.nonce,
-        params.ownerMetaCiphertext,
-        params.ownerMetaNonce,
-        params.byteLength,
+        nextCiphertext,
+        nextNonce,
+        nextOwnerMeta,
+        nextOwnerNonce,
+        nextByteLength,
+        nextVisibility,
+        nextExpiresAt,
         params.id,
         params.userId,
       ],
     );
     if (updated.rows.length === 0) return { ok: false, reason: 'gone' };
-    return { ok: true, byteLength: Number(updated.rows[0]!['byte_length']) };
+    const u = updated.rows[0]!;
+    return {
+      ok: true,
+      byteLength: Number(u['byte_length']),
+      visibility: u['visibility'] === 'public' ? 'public' : 'private',
+      expiresAt: u['expires_at'] != null ? toIsoString(u['expires_at']) : null,
+    };
   }
 
   public async revokeMosaic(

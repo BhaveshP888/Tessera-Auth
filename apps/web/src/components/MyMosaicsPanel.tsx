@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Copy, Check, ExternalLink, Trash2, Plus, RefreshCw } from 'lucide-react';
+import { Copy, Check, ExternalLink, Trash2, Plus, RefreshCw, Lock, Globe } from 'lucide-react';
 import { buildMosaicUrl, unsealMosaicOwnerMeta } from '@tessera/core';
-import type { MosaicListItem } from '@tessera/schemas';
+import type { MosaicListItem, MosaicVisibility } from '@tessera/schemas';
 import { getEngine, useLibraryStore } from '../store/useLibraryStore.js';
 import { useAuthStore } from '../store/useAuthStore.js';
 import { useUIStore } from '../store/useUIStore.js';
-import { listMyMosaics, revokeMosaicApi } from '../mosaics/api.js';
+import { listMyMosaics, revokeMosaicApi, updateMosaicApi } from '../mosaics/api.js';
 import { getMosaicOwnerMetaKey } from '../mosaics/owner-key.js';
 
 interface HydratedMosaicItem {
@@ -38,6 +38,7 @@ export const MyMosaicsPanel: React.FC = () => {
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
 
   const loadMosaics = useCallback(async () => {
     const token = getEngine().getAuthToken();
@@ -105,6 +106,30 @@ export const MyMosaicsPanel: React.FC = () => {
       window.setTimeout(() => setCopiedId(null), 1600);
     } catch {
       setError('Could not copy link to clipboard.');
+    }
+  };
+
+  const handleToggleVisibility = async (id: string, current: MosaicVisibility) => {
+    const token = getEngine().getAuthToken();
+    if (!token) return;
+    const next: MosaicVisibility = current === 'public' ? 'private' : 'public';
+    setTogglingId(id);
+    setError('');
+    try {
+      const res = await updateMosaicApi(syncServerUrl, token, id, { visibility: next });
+      if (!res.success) {
+        setError(res.error);
+        return;
+      }
+      setItems((prev) =>
+        prev.map((item) =>
+          item.raw.id === id
+            ? { ...item, raw: { ...item.raw, visibility: res.data.visibility } }
+            : item,
+        ),
+      );
+    } finally {
+      setTogglingId(null);
     }
   };
 
@@ -278,7 +303,11 @@ export const MyMosaicsPanel: React.FC = () => {
                       color: 'var(--text-secondary)',
                     }}
                   >
-                    {item.status}
+                    {item.status === 'active'
+                      ? item.raw.visibility === 'public'
+                        ? 'public'
+                        : 'private'
+                      : item.status}
                   </span>
                 </div>
                 <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px' }}>
@@ -290,6 +319,33 @@ export const MyMosaicsPanel: React.FC = () => {
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {item.status === 'active' && (
+                  <button
+                    type="button"
+                    disabled={togglingId === item.raw.id}
+                    onClick={() => void handleToggleVisibility(item.raw.id, item.raw.visibility)}
+                    title={
+                      item.raw.visibility === 'public'
+                        ? 'Switch to Private (only your account)'
+                        : 'Switch to Public (anyone with link)'
+                    }
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '5px 9px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface-active)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-primary)',
+                      fontSize: '11.5px',
+                      opacity: togglingId === item.raw.id ? 0.5 : 1,
+                    }}
+                  >
+                    {item.raw.visibility === 'public' ? <Lock size={12} /> : <Globe size={12} />}
+                    {item.raw.visibility === 'public' ? 'Make Private' : 'Make Public'}
+                  </button>
+                )}
                 {item.shareUrl && (
                   <>
                     <button

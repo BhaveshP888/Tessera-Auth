@@ -10,11 +10,14 @@ import {
   Copy,
   Check,
   ExternalLink,
-  ShieldCheck,
+  Lock,
+  Globe,
   Share2,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   buildMosaicUrl,
+  resealMosaicWithKey,
   sealMosaic,
   sealMosaicOwnerMeta,
 } from '@tessera/core';
@@ -22,11 +25,13 @@ import {
   isSafeMosaicUrl,
   type MosaicBlock,
   type MosaicExpiryOption,
+  type MosaicPayloadV1,
+  type MosaicVisibility,
 } from '@tessera/schemas';
 import { useUIStore } from '../store/useUIStore.js';
 import { getEngine, useLibraryStore } from '../store/useLibraryStore.js';
 import { useAuthStore } from '../store/useAuthStore.js';
-import { publishMosaic } from '../mosaics/api.js';
+import { publishMosaic, revokeMosaicApi, updateMosaicApi } from '../mosaics/api.js';
 import { getMosaicOwnerMetaKey } from '../mosaics/owner-key.js';
 
 interface DraftBlock {
@@ -37,6 +42,15 @@ interface DraftBlock {
   note: string;
   body: string;
   originalNote?: string;
+}
+
+interface CreatedMosaicState {
+  id: string;
+  shareKey: string;
+  url: string;
+  payload: MosaicPayloadV1;
+  visibility: MosaicVisibility;
+  expiry: MosaicExpiryOption;
 }
 
 const makeId = (): string =>
@@ -106,16 +120,7 @@ export const CreateMosaicModal: React.FC = () => {
     }
 
     if (!sourceCollectionId) {
-      return [
-        {
-          id: makeId(),
-          type: 'link',
-          url: '',
-          title: '',
-          note: '',
-          body: '',
-        },
-      ];
+      return [{ id: makeId(), type: 'link', url: '', title: '', note: '', body: '' }];
     }
 
     const matching = bookmarks.filter(
@@ -133,7 +138,7 @@ export const CreateMosaicModal: React.FC = () => {
       type: 'link',
       url: b.url,
       title: b.title || b.url,
-      note: '', // Notes are opt-in per item (excluded by default)
+      note: '', // Notes are opt-in (excluded by default)
       body: '',
       originalNote: b.notes?.trim() || undefined,
     }));
@@ -142,15 +147,16 @@ export const CreateMosaicModal: React.FC = () => {
   const [title, setTitle] = useState(() => sourceCollection?.name || '');
   const [intro, setIntro] = useState(() => sourceCollection?.description || '');
   const [blocks, setBlocks] = useState<DraftBlock[]>(initialBlocks);
+  const [includeAllNotes, setIncludeAllNotes] = useState(false);
+
+  const [isCreating, setIsCreating] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
+  const [error, setError] = useState('');
+  const [created, setCreated] = useState<CreatedMosaicState | null>(null);
   const [showAuthorName, setShowAuthorName] = useState(false);
   const [displayName, setDisplayName] = useState(() =>
     user?.username ? `@${user.username}` : '',
   );
-  const [expiry, setExpiry] = useState<MosaicExpiryOption>('never');
-  const [includeAllNotes, setIncludeAllNotes] = useState(false);
-  const [isPublishing, setIsPublishing] = useState(false);
-  const [error, setError] = useState('');
-  const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const hasAnyOriginalNotes = blocks.some((b) => Boolean(b.originalNote));
@@ -196,9 +202,9 @@ export const CreateMosaicModal: React.FC = () => {
   };
 
   const handleCopy = async () => {
-    if (!publishedUrl) return;
+    if (!created) return;
     try {
-      await navigator.clipboard.writeText(publishedUrl);
+      await navigator.clipboard.writeText(created.url);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -206,18 +212,18 @@ export const CreateMosaicModal: React.FC = () => {
     }
   };
 
-  const handlePublish = async () => {
+  const handleCreate = async () => {
     setError('');
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
-      setError('Give your Mosaic a title before publishing.');
+      setError('Give your Mosaic a title first.');
       return;
     }
 
     const token = getEngine().getAuthToken();
     const masterKeyBase64 = getEngine().getMasterKeyBase64();
     if (!isAuthenticated || !token || !masterKeyBase64) {
-      setError('Sign in first to publish an unlisted Mosaic.');
+      setError('Sign in first to create a Mosaic.');
       return;
     }
 
@@ -246,35 +252,32 @@ export const CreateMosaicModal: React.FC = () => {
     }
 
     if (cleanBlocks.length === 0) {
-      setError('Add at least one link or Markdown block.');
+      setError('Add at least one link or Markdown tile.');
       return;
     }
 
-    const authorDisplayName =
-      showAuthorName && displayName.trim() ? displayName.trim().slice(0, 64) : undefined;
-
-    const sealed = sealMosaic({
+    const payload: MosaicPayloadV1 = {
       version: 1,
       title: trimmedTitle,
       ...(intro.trim() ? { intro: intro.trim() } : {}),
-      ...(authorDisplayName ? { authorDisplayName } : {}),
       createdAt: new Date().toISOString(),
       blocks: cleanBlocks,
-    });
+    };
 
+    const sealed = sealMosaic(payload);
     if (!sealed.success) {
       setError(sealed.error);
       return;
     }
 
-    setIsPublishing(true);
+    setIsCreating(true);
     try {
       const ownerKey = getMosaicOwnerMetaKey(masterKeyBase64);
       const ownerMeta = sealMosaicOwnerMeta(ownerKey, sealed.data.id, {
         version: 1,
         title: trimmedTitle,
         shareKey: sealed.data.shareKey,
-        isAnonymous: !authorDisplayName,
+        isAnonymous: true,
         blockCount: cleanBlocks.length,
       });
 
@@ -284,7 +287,8 @@ export const CreateMosaicModal: React.FC = () => {
         nonce: sealed.data.nonce,
         ownerMetaCiphertext: ownerMeta.ciphertext,
         ownerMetaNonce: ownerMeta.nonce,
-        expiry,
+        expiry: 'never',
+        visibility: 'private',
       });
 
       if (!res.success) {
@@ -297,11 +301,131 @@ export const CreateMosaicModal: React.FC = () => {
         sealed.data.id,
         sealed.data.shareKey,
       );
-      setPublishedUrl(url);
+      setCreated({
+        id: sealed.data.id,
+        shareKey: sealed.data.shareKey,
+        url,
+        payload,
+        visibility: 'private',
+        expiry: 'never',
+      });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to publish Mosaic.');
+      setError(err instanceof Error ? err.message : 'Failed to create Mosaic.');
     } finally {
-      setIsPublishing(false);
+      setIsCreating(false);
+    }
+  };
+
+  const handleSetVisibility = async (next: MosaicVisibility) => {
+    if (!created || created.visibility === next) return;
+    const token = getEngine().getAuthToken();
+    if (!token) return;
+
+    setIsUpdating(true);
+    setError('');
+    try {
+      const res = await updateMosaicApi(syncServerUrl, token, created.id, {
+        visibility: next,
+      });
+      if (!res.success) {
+        setError(res.error);
+        return;
+      }
+      setCreated((prev) => (prev ? { ...prev, visibility: res.data.visibility } : prev));
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleSetExpiry = async (next: MosaicExpiryOption) => {
+    if (!created || created.expiry === next) return;
+    const token = getEngine().getAuthToken();
+    if (!token) return;
+
+    setIsUpdating(true);
+    setError('');
+    try {
+      const res = await updateMosaicApi(syncServerUrl, token, created.id, {
+        expiry: next,
+      });
+      if (!res.success) {
+        setError(res.error);
+        return;
+      }
+      setCreated((prev) => (prev ? { ...prev, expiry: next } : prev));
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleSaveAuthorSetting = async (useName: boolean, nameValue: string) => {
+    if (!created) return;
+    const token = getEngine().getAuthToken();
+    const masterKeyBase64 = getEngine().getMasterKeyBase64();
+    if (!token || !masterKeyBase64) return;
+
+    const cleanName = useName && nameValue.trim() ? nameValue.trim().slice(0, 64) : undefined;
+    const nextPayload: MosaicPayloadV1 = {
+      version: 1,
+      title: created.payload.title,
+      ...(created.payload.intro ? { intro: created.payload.intro } : {}),
+      ...(cleanName ? { authorDisplayName: cleanName } : {}),
+      createdAt: created.payload.createdAt,
+      blocks: created.payload.blocks,
+    };
+
+    const resealed = resealMosaicWithKey(created.id, created.shareKey, nextPayload);
+    if (!resealed.success) {
+      setError(resealed.error);
+      return;
+    }
+
+    setIsUpdating(true);
+    setError('');
+    try {
+      const ownerKey = getMosaicOwnerMetaKey(masterKeyBase64);
+      const ownerMeta = sealMosaicOwnerMeta(ownerKey, created.id, {
+        version: 1,
+        title: nextPayload.title,
+        shareKey: created.shareKey,
+        isAnonymous: !cleanName,
+        blockCount: nextPayload.blocks.length,
+      });
+
+      const res = await updateMosaicApi(syncServerUrl, token, created.id, {
+        ciphertext: resealed.data.ciphertext,
+        nonce: resealed.data.nonce,
+        ownerMetaCiphertext: ownerMeta.ciphertext,
+        ownerMetaNonce: ownerMeta.nonce,
+      });
+      if (!res.success) {
+        setError(res.error);
+        return;
+      }
+      setCreated((prev) => (prev ? { ...prev, payload: nextPayload } : prev));
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleRevoke = async () => {
+    if (!created) return;
+    if (!window.confirm('Revoke this Mosaic? Its encrypted data will be permanently wiped.')) {
+      return;
+    }
+    const token = getEngine().getAuthToken();
+    if (!token) return;
+    setIsUpdating(true);
+    setError('');
+    try {
+      const res = await revokeMosaicApi(syncServerUrl, token, created.id);
+      if (!res.success) {
+        setError(res.error);
+        return;
+      }
+      closeModal();
+    } finally {
+      setIsUpdating(false);
     }
   };
 
@@ -325,7 +449,7 @@ export const CreateMosaicModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="Create a Mosaic"
+        aria-label={created ? 'Configure Mosaic' : 'Create a Mosaic'}
         style={{
           width: '100%',
           maxWidth: '640px',
@@ -353,10 +477,16 @@ export const CreateMosaicModal: React.FC = () => {
             <Share2 size={16} style={{ color: 'var(--text-primary)' }} />
             <div>
               <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                {sourceCollection ? `Share "${sourceCollection.name}" as Mosaic` : 'New Mosaic'}
+                {created
+                  ? `"${created.payload.title}" created`
+                  : sourceCollection
+                    ? `Create Mosaic from "${sourceCollection.name}"`
+                    : 'New Mosaic'}
               </div>
               <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                Frozen snapshot · E2EE unlisted link · Not indexed by search engines
+                {created
+                  ? 'Configure access, attribution, and expiration below.'
+                  : 'Starts private — configure Public or Private right after creating.'}
               </div>
             </div>
           </div>
@@ -376,11 +506,12 @@ export const CreateMosaicModal: React.FC = () => {
             gap: '14px',
           }}
         >
-          {publishedUrl ? (
+          {created ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {/* Generated link card */}
               <div
                 style={{
-                  padding: '16px',
+                  padding: '14px 16px',
                   borderRadius: 'var(--radius-md)',
                   background: 'var(--bg-secondary)',
                   border: '1px solid var(--border)',
@@ -389,34 +520,22 @@ export const CreateMosaicModal: React.FC = () => {
                   gap: '10px',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '13.5px', fontWeight: 650 }}>
-                  <ShieldCheck size={16} />
-                  <span>Your Mosaic is live</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '13px', fontWeight: 650 }}>
+                  <ShieldCheck size={15} />
+                  <span>Your Mosaic link</span>
                 </div>
-                <p style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-                  Anyone with the link can view this Mosaic. End-to-end encrypted — Tessera
-                  can&apos;t read it. Not indexed by search engines.{' '}
-                  {showAuthorName && displayName.trim()
-                    ? `You'll appear as ${displayName.trim()}.`
-                    : "You'll appear as Anonymous."}
-                </p>
-
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                   <input
                     type="text"
                     readOnly
-                    value={publishedUrl}
-                    aria-label="Shareable Mosaic URL"
-                    style={{
-                      ...fieldStyle,
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '12px',
-                    }}
+                    value={created.url}
+                    aria-label="Mosaic URL"
+                    style={{ ...fieldStyle, fontFamily: 'var(--font-mono)', fontSize: '12px' }}
                     onFocus={(e) => e.currentTarget.select()}
                   />
                   <button
                     type="button"
-                    onClick={handleCopy}
+                    onClick={() => void handleCopy()}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -434,27 +553,168 @@ export const CreateMosaicModal: React.FC = () => {
                     {copied ? 'Copied' : 'Copy'}
                   </button>
                 </div>
-
-                <div style={{ display: 'flex', gap: '12px', fontSize: '12px' }}>
+                <div style={{ display: 'flex', gap: '14px', fontSize: '12px', alignItems: 'center' }}>
                   <a
-                    href={publishedUrl}
+                    href={created.url}
                     target="_blank"
                     rel="noopener noreferrer"
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '4px',
-                      color: 'var(--text-secondary)',
+                      color: 'var(--text-primary)',
                       textDecoration: 'underline',
                       textUnderlineOffset: '2px',
                     }}
                   >
-                    <ExternalLink size={12} />
-                    Open preview
+                    <ExternalLink size={12} /> Open Mosaic
                   </a>
                   <span style={{ color: 'var(--text-muted)' }}>
-                    Manage or revoke anytime in Settings → My Mosaics.
+                    End-to-end encrypted · key stays in the URL #fragment
                   </span>
+                </div>
+              </div>
+
+              {/* Visibility: Private vs Public */}
+              <div
+                style={{
+                  padding: '14px 16px',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ fontSize: '12px', fontWeight: 650, color: 'var(--text-primary)' }}>
+                  Visibility
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                  <button
+                    type="button"
+                    disabled={isUpdating}
+                    onClick={() => void handleSetVisibility('private')}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: `1px solid ${created.visibility === 'private' ? 'var(--accent)' : 'var(--border)'}`,
+                      background: created.visibility === 'private' ? 'var(--surface-active)' : 'var(--surface)',
+                      textAlign: 'left',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 650, color: 'var(--text-primary)' }}>
+                      <Lock size={13} /> Private
+                    </span>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                      Only your logged-in account can view this link.
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isUpdating}
+                    onClick={() => void handleSetVisibility('public')}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: `1px solid ${created.visibility === 'public' ? 'var(--accent)' : 'var(--border)'}`,
+                      background: created.visibility === 'public' ? 'var(--surface-active)' : 'var(--surface)',
+                      textAlign: 'left',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 650, color: 'var(--text-primary)' }}>
+                      <Globe size={13} /> Public (Unlisted)
+                    </span>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                      Anyone with the link can view. Not indexed by search engines.
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Author & Expiry */}
+              <div
+                style={{
+                  padding: '14px 16px',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                }}
+              >
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    disabled={isUpdating}
+                    checked={showAuthorName}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setShowAuthorName(next);
+                      void handleSaveAuthorSetting(next, displayName);
+                    }}
+                  />
+                  <span>Show my display name (Anonymous by default)</span>
+                </label>
+
+                {showAuthorName && (
+                  <div style={{ display: 'flex', gap: '8px', paddingLeft: '22px' }}>
+                    <input
+                      type="text"
+                      value={displayName}
+                      maxLength={64}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="@handle or display name"
+                      style={fieldStyle}
+                    />
+                    <button
+                      type="button"
+                      disabled={isUpdating}
+                      onClick={() => void handleSaveAuthorSetting(true, displayName)}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--surface-active)',
+                        border: '1px solid var(--border)',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        flexShrink: 0,
+                      }}
+                    >
+                      Save
+                    </button>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                  <span style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>Expiration</span>
+                  <select
+                    disabled={isUpdating}
+                    value={created.expiry}
+                    onChange={(e) => void handleSetExpiry(e.target.value as MosaicExpiryOption)}
+                    style={{
+                      padding: '5px 9px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-primary)',
+                      fontSize: '12px',
+                    }}
+                  >
+                    <option value="never">Never</option>
+                    <option value="30d">30 days</option>
+                    <option value="90d">90 days</option>
+                  </select>
                 </div>
               </div>
             </div>
@@ -475,7 +735,7 @@ export const CreateMosaicModal: React.FC = () => {
                     gap: '10px',
                   }}
                 >
-                  <span>Sign in to publish and manage Mosaics.</span>
+                  <span>Sign in to create and manage Mosaics.</span>
                   <button
                     type="button"
                     onClick={() => openModal('auth')}
@@ -521,12 +781,9 @@ export const CreateMosaicModal: React.FC = () => {
                 />
               </div>
 
-              {/* Tiles / Blocks */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 600 }}>
-                    Tiles ({blocks.length})
-                  </span>
+                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Tiles ({blocks.length})</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                     {hasAnyOriginalNotes && (
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', color: 'var(--text-secondary)', cursor: 'pointer' }}>
@@ -672,73 +929,26 @@ export const CreateMosaicModal: React.FC = () => {
                   </div>
                 ))}
               </div>
-
-              {/* Privacy & Expiry */}
-              <div
-                style={{
-                  padding: '12px 14px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'var(--bg-secondary)',
-                  border: '1px solid var(--border)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '10px',
-                }}
-              >
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={showAuthorName}
-                    onChange={(e) => setShowAuthorName(e.target.checked)}
-                  />
-                  <span>Show my display name (Anonymous by default)</span>
-                </label>
-
-                {showAuthorName && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', paddingLeft: '22px' }}>
-                    <input
-                      type="text"
-                      value={displayName}
-                      maxLength={64}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="@handle or display name"
-                      style={fieldStyle}
-                    />
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Showing a name allows viewers to correlate Mosaics published under that name.
-                    </span>
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-                  <span style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>Expiration</span>
-                  <select
-                    value={expiry}
-                    onChange={(e) => setExpiry(e.target.value as MosaicExpiryOption)}
-                    style={{
-                      padding: '5px 9px',
-                      borderRadius: 'var(--radius-sm)',
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border)',
-                      color: 'var(--text-primary)',
-                      fontSize: '12px',
-                    }}
-                  >
-                    <option value="never">Never</option>
-                    <option value="30d">30 days</option>
-                    <option value="90d">90 days</option>
-                  </select>
-                </div>
-              </div>
-
-              {error && (
-                <div style={{ fontSize: '12.5px', color: 'var(--rose)', padding: '2px 0' }}>
-                  {error}
-                </div>
-              )}
             </>
           )}
         </div>
+
+        {/* Always-visible error banner pinned above footer */}
+        {error && (
+          <div
+            role="alert"
+            style={{
+              padding: '9px 20px',
+              background: 'var(--rose-dim)',
+              borderTop: '1px solid var(--border)',
+              color: 'var(--rose)',
+              fontSize: '12.5px',
+              fontWeight: 500,
+            }}
+          >
+            {error}
+          </div>
+        )}
 
         {/* Footer */}
         <div
@@ -752,9 +962,29 @@ export const CreateMosaicModal: React.FC = () => {
             background: 'var(--bg-secondary)',
           }}
         >
-          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-            Vault items are never included.
-          </span>
+          {created ? (
+            <button
+              type="button"
+              disabled={isUpdating}
+              onClick={() => void handleRevoke()}
+              style={{
+                padding: '6px 11px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--rose-dim)',
+                border: '1px solid var(--border)',
+                color: 'var(--rose)',
+                fontSize: '12px',
+                fontWeight: 500,
+              }}
+            >
+              Revoke
+            </button>
+          ) : (
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+              Vault items are never included.
+            </span>
+          )}
+
           <div style={{ display: 'flex', gap: '8px' }}>
             <button
               type="button"
@@ -769,13 +999,13 @@ export const CreateMosaicModal: React.FC = () => {
                 fontWeight: 500,
               }}
             >
-              {publishedUrl ? 'Done' : 'Cancel'}
+              {created ? 'Done' : 'Cancel'}
             </button>
-            {!publishedUrl && (
+            {!created && (
               <button
                 type="button"
-                disabled={isPublishing || !isAuthenticated}
-                onClick={handlePublish}
+                disabled={isCreating || !isAuthenticated}
+                onClick={() => void handleCreate()}
                 style={{
                   padding: '7px 16px',
                   borderRadius: 'var(--radius-sm)',
@@ -783,10 +1013,10 @@ export const CreateMosaicModal: React.FC = () => {
                   color: 'var(--accent-contrast)',
                   fontSize: '12.5px',
                   fontWeight: 600,
-                  opacity: isPublishing || !isAuthenticated ? 0.5 : 1,
+                  opacity: isCreating || !isAuthenticated ? 0.5 : 1,
                 }}
               >
-                {isPublishing ? 'Encrypting...' : 'Publish Mosaic'}
+                {isCreating ? 'Creating…' : 'Create Mosaic'}
               </button>
             )}
           </div>

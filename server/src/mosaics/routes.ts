@@ -91,6 +91,7 @@ export const registerMosaicRoutes = (
     const created = await db.createMosaic({
       id: parsed.data.id,
       userId: authUser.userId,
+      visibility: parsed.data.visibility,
       ciphertext: parsed.data.ciphertext,
       nonce: parsed.data.nonce,
       ownerMetaCiphertext: parsed.data.ownerMetaCiphertext,
@@ -115,6 +116,7 @@ export const registerMosaicRoutes = (
     return reply.status(201).send({
       id: created.mosaic.id,
       byteLength: created.mosaic.byte_length,
+      visibility: created.mosaic.visibility,
       createdAt: created.mosaic.created_at,
       expiresAt: created.mosaic.expires_at,
     });
@@ -134,6 +136,7 @@ export const registerMosaicRoutes = (
       mosaics: rows.map((row) => ({
         id: row.id,
         byteLength: row.byte_length,
+        visibility: row.visibility,
         ownerMetaCiphertext: row.owner_meta_ciphertext,
         ownerMetaNonce: row.owner_meta_nonce,
         createdAt: row.created_at,
@@ -149,7 +152,7 @@ export const registerMosaicRoutes = (
       return reply.status(401).send({ error: 'Authentication required' });
     }
 
-    const allowed = await enforceUserRateLimit('mosaic-update', authUser.userId, 30, 60, reply);
+    const allowed = await enforceUserRateLimit('mosaic-update', authUser.userId, 40, 60, reply);
     if (!allowed) return;
 
     const idCheck = MosaicIdSchema.safeParse(request.params.id);
@@ -162,26 +165,54 @@ export const registerMosaicRoutes = (
       return reply.status(400).send({ error: parsed.error.issues[0]?.message || 'Invalid update payload' });
     }
 
-    const byteLength = estimateDecodedByteLength(parsed.data.ciphertext);
-    if (byteLength <= 0 || byteLength > MAX_MOSAIC_CIPHERTEXT_BYTES) {
-      return reply.status(413).send({
-        error: `Mosaic exceeds the ${Math.floor(MAX_MOSAIC_CIPHERTEXT_BYTES / 1024)} KiB limit.`,
-      });
+    const hasCiphertext = parsed.data.ciphertext !== undefined || parsed.data.nonce !== undefined;
+    if (hasCiphertext && (!parsed.data.ciphertext || !parsed.data.nonce)) {
+      return reply.status(400).send({ error: 'Both ciphertext and nonce must be provided together.' });
     }
 
-    const ownerMetaBytes = estimateDecodedByteLength(parsed.data.ownerMetaCiphertext);
-    if (ownerMetaBytes <= 0 || ownerMetaBytes > MAX_MOSAIC_OWNER_META_BYTES) {
-      return reply.status(400).send({ error: 'Invalid Mosaic metadata payload size.' });
+    const hasOwnerMeta =
+      parsed.data.ownerMetaCiphertext !== undefined || parsed.data.ownerMetaNonce !== undefined;
+    if (hasOwnerMeta && (!parsed.data.ownerMetaCiphertext || !parsed.data.ownerMetaNonce)) {
+      return reply.status(400).send({ error: 'Both ownerMetaCiphertext and ownerMetaNonce must be provided together.' });
+    }
+
+    let byteLength: number | undefined;
+    if (parsed.data.ciphertext) {
+      byteLength = estimateDecodedByteLength(parsed.data.ciphertext);
+      if (byteLength <= 0 || byteLength > MAX_MOSAIC_CIPHERTEXT_BYTES) {
+        return reply.status(413).send({
+          error: `Mosaic exceeds the ${Math.floor(MAX_MOSAIC_CIPHERTEXT_BYTES / 1024)} KiB limit.`,
+        });
+      }
+    }
+
+    if (parsed.data.ownerMetaCiphertext) {
+      const ownerMetaBytes = estimateDecodedByteLength(parsed.data.ownerMetaCiphertext);
+      if (ownerMetaBytes <= 0 || ownerMetaBytes > MAX_MOSAIC_OWNER_META_BYTES) {
+        return reply.status(400).send({ error: 'Invalid Mosaic metadata payload size.' });
+      }
+    }
+
+    let expiresAt: string | null | undefined;
+    if (parsed.data.expiry !== undefined) {
+      const expiryMs = EXPIRY_MS_MAP[parsed.data.expiry];
+      expiresAt = expiryMs !== null ? new Date(Date.now() + expiryMs).toISOString() : null;
     }
 
     const updated = await db.updateMosaic({
       userId: authUser.userId,
       id: idCheck.data,
-      ciphertext: parsed.data.ciphertext,
-      nonce: parsed.data.nonce,
-      ownerMetaCiphertext: parsed.data.ownerMetaCiphertext,
-      ownerMetaNonce: parsed.data.ownerMetaNonce,
-      byteLength,
+      ...(parsed.data.ciphertext !== undefined ? { ciphertext: parsed.data.ciphertext } : {}),
+      ...(parsed.data.nonce !== undefined ? { nonce: parsed.data.nonce } : {}),
+      ...(parsed.data.ownerMetaCiphertext !== undefined
+        ? { ownerMetaCiphertext: parsed.data.ownerMetaCiphertext }
+        : {}),
+      ...(parsed.data.ownerMetaNonce !== undefined
+        ? { ownerMetaNonce: parsed.data.ownerMetaNonce }
+        : {}),
+      ...(byteLength !== undefined ? { byteLength } : {}),
+      ...(parsed.data.visibility !== undefined ? { visibility: parsed.data.visibility } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
     });
 
     if (!updated.ok) {
@@ -191,7 +222,12 @@ export const registerMosaicRoutes = (
       return reply.status(404).send({ error: 'Mosaic not found' });
     }
 
-    return { id: idCheck.data, byteLength: updated.byteLength };
+    return {
+      id: idCheck.data,
+      byteLength: updated.byteLength,
+      visibility: updated.visibility,
+      expiresAt: updated.expiresAt,
+    };
   });
 
   app.delete<{ Params: { id: string } }>('/api/mosaics/:id', async (request, reply) => {
@@ -221,7 +257,8 @@ export const registerMosaicRoutes = (
     return { revoked: true };
   });
 
-  // Public unauthenticated read endpoint — returns strictly opaque ciphertext + noindex headers.
+  // Read endpoint — public Mosaics are open to anyone with the link;
+  // private Mosaics require the logged-in owner's Bearer token.
   app.get<{ Params: { id: string } }>('/api/mosaics/:id', async (request, reply) => {
     setPublicMosaicHeaders(reply);
 
@@ -254,9 +291,17 @@ export const registerMosaicRoutes = (
       return reply.status(410).send({ error: 'gone', reason: 'revoked' });
     }
 
+    if (mosaic.visibility === 'private') {
+      const authUser = await getAuthenticatedUser(request.headers.authorization);
+      if (!authUser || authUser.userId !== mosaic.user_id) {
+        return reply.status(403).send({ error: 'private' });
+      }
+    }
+
     return {
       version: 1,
       id: mosaic.id,
+      visibility: mosaic.visibility,
       ciphertext: mosaic.ciphertext,
       nonce: mosaic.nonce,
       createdAt: mosaic.created_at,

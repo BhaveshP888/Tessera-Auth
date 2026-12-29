@@ -12,8 +12,8 @@ import {
   type SafeBlockNode,
   type SafeInlineNode,
 } from '@tessera/core';
-import type { MosaicBlock, MosaicPayloadV1 } from '@tessera/schemas';
-import { fetchPublicMosaic } from '../mosaics/api.js';
+import { fetchPublicMosaic, readStoredAuthTokenForViewer } from '../mosaics/api.js';
+import type { MosaicBlock, MosaicPayloadV1, MosaicVisibility } from '@tessera/schemas';
 
 export interface MosaicViewerProps {
   mosaicId: string;
@@ -21,8 +21,13 @@ export interface MosaicViewerProps {
 
 type ViewerState =
   | { kind: 'loading' }
-  | { kind: 'ready'; payload: MosaicPayloadV1; expiresAt: string | null }
-  | { kind: 'error'; title: string; detail: string };
+  | {
+      kind: 'ready';
+      payload: MosaicPayloadV1;
+      visibility: MosaicVisibility;
+      expiresAt: string | null;
+    }
+  | { kind: 'error'; title: string; detail: string; showSignIn?: boolean };
 
 const getHostname = (rawUrl: string): string => {
   try {
@@ -355,8 +360,28 @@ export const MosaicViewer: React.FC<MosaicViewerProps> = ({ mosaicId }) => {
         return;
       }
 
-      const result = await fetchPublicMosaic(mosaicId);
+      let result = await fetchPublicMosaic(mosaicId);
       if (cancelled) return;
+
+      // Only touch local auth token if the server confirms this Mosaic is private.
+      if (result.status === 'private') {
+        const ownerToken = await readStoredAuthTokenForViewer();
+        if (ownerToken) {
+          result = await fetchPublicMosaic(mosaicId, undefined, ownerToken);
+          if (cancelled) return;
+        }
+      }
+
+      if (result.status === 'private') {
+        setState({
+          kind: 'error',
+          title: 'Private Mosaic',
+          detail:
+            'Only the creator’s logged-in Tessera account can view this Mosaic. Sign in to the owner account on this browser and reload.',
+          showSignIn: true,
+        });
+        return;
+      }
 
       if (result.status === 'not_found') {
         setState({
@@ -412,6 +437,7 @@ export const MosaicViewer: React.FC<MosaicViewerProps> = ({ mosaicId }) => {
       setState({
         kind: 'ready',
         payload: unsealed.data,
+        visibility: result.data.visibility,
         expiresAt: result.data.expiresAt,
       });
     };
@@ -488,7 +514,11 @@ export const MosaicViewer: React.FC<MosaicViewerProps> = ({ mosaicId }) => {
             }}
           >
             <Lock size={11} />
-            <span>E2EE · Unlisted</span>
+            <span>
+              {state.kind === 'ready' && state.visibility === 'private'
+                ? 'Private · Only You'
+                : 'E2EE · Unlisted'}
+            </span>
           </span>
         </div>
       </header>
@@ -536,6 +566,23 @@ export const MosaicViewer: React.FC<MosaicViewerProps> = ({ mosaicId }) => {
             <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', maxWidth: '460px' }}>
               {state.detail}
             </p>
+            {state.showSignIn && (
+              <a
+                href="/"
+                style={{
+                  marginTop: '6px',
+                  padding: '7px 14px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--accent)',
+                  color: 'var(--accent-contrast)',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  textDecoration: 'none',
+                }}
+              >
+                Open Tessera to Sign In
+              </a>
+            )}
           </div>
         )}
 

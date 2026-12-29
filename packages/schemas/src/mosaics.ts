@@ -74,6 +74,7 @@ export const MosaicOwnerMetaV1Schema = z.object({
 });
 
 export const MosaicExpiryOptionSchema = z.enum(['never', '30d', '90d']);
+export const MosaicVisibilitySchema = z.enum(['private', 'public']);
 
 export const CreateMosaicRequestSchema = z.object({
   id: MosaicIdSchema,
@@ -82,23 +83,29 @@ export const CreateMosaicRequestSchema = z.object({
   ownerMetaCiphertext: z.string().min(1).max(8_192),
   ownerMetaNonce: z.string().min(16).max(64),
   expiry: MosaicExpiryOptionSchema.default('never'),
+  visibility: MosaicVisibilitySchema.default('private'),
 });
 
 export const UpdateMosaicRequestSchema = z.object({
-  ciphertext: z.string().min(1).max(400_000),
-  nonce: z.string().min(16).max(64),
-  ownerMetaCiphertext: z.string().min(1).max(8_192),
-  ownerMetaNonce: z.string().min(16).max(64),
+  ciphertext: z.string().min(1).max(400_000).optional(),
+  nonce: z.string().min(16).max(64).optional(),
+  ownerMetaCiphertext: z.string().min(1).max(8_192).optional(),
+  ownerMetaNonce: z.string().min(16).max(64).optional(),
+  visibility: MosaicVisibilitySchema.optional(),
+  expiry: MosaicExpiryOptionSchema.optional(),
 });
 
 export const UpdateMosaicResponseSchema = z.object({
   id: MosaicIdSchema,
   byteLength: z.number().int().positive(),
+  visibility: MosaicVisibilitySchema,
+  expiresAt: z.string().nullable(),
 });
 
 export const CreateMosaicResponseSchema = z.object({
   id: MosaicIdSchema,
   byteLength: z.number().int().positive(),
+  visibility: MosaicVisibilitySchema,
   createdAt: z.string(),
   expiresAt: z.string().nullable(),
 });
@@ -106,6 +113,7 @@ export const CreateMosaicResponseSchema = z.object({
 export const MosaicListItemSchema = z.object({
   id: MosaicIdSchema,
   byteLength: z.number().int().nonnegative(),
+  visibility: MosaicVisibilitySchema,
   ownerMetaCiphertext: z.string().nullable(),
   ownerMetaNonce: z.string().nullable(),
   createdAt: z.string(),
@@ -120,6 +128,7 @@ export const MosaicListResponseSchema = z.object({
 export const PublicMosaicResponseSchema = z.object({
   version: z.literal(1),
   id: MosaicIdSchema,
+  visibility: MosaicVisibilitySchema,
   ciphertext: z.string().min(1),
   nonce: z.string().min(16).max(64),
   createdAt: z.string(),
@@ -137,6 +146,7 @@ export type MosaicBlock = z.infer<typeof MosaicBlockSchema>;
 export type MosaicPayloadV1 = z.infer<typeof MosaicPayloadV1Schema>;
 export type MosaicOwnerMetaV1 = z.infer<typeof MosaicOwnerMetaV1Schema>;
 export type MosaicExpiryOption = z.infer<typeof MosaicExpiryOptionSchema>;
+export type MosaicVisibility = z.infer<typeof MosaicVisibilitySchema>;
 export type CreateMosaicRequest = z.infer<typeof CreateMosaicRequestSchema>;
 export type UpdateMosaicRequest = z.infer<typeof UpdateMosaicRequestSchema>;
 export type UpdateMosaicResponse = z.infer<typeof UpdateMosaicResponseSchema>;

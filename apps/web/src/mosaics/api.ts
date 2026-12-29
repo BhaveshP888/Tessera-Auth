@@ -35,14 +35,71 @@ export const getMosaicApiBaseUrl = (override?: string): string => {
 
 export type FetchPublicMosaicResult =
   | { status: 'ok'; data: PublicMosaicResponse }
+  | { status: 'private' }
   | { status: 'gone'; reason: 'revoked' | 'expired' }
   | { status: 'not_found' }
   | { status: 'rate_limited' }
   | { status: 'error'; message: string };
 
+/**
+ * Reads only the owner's local access token (if signed in on this browser)
+ * for viewing private Mosaics without loading the full LocalStoreEngine.
+ */
+export const readStoredAuthTokenForViewer = async (): Promise<string | null> => {
+  if (typeof window === 'undefined') return null;
+  const key = 'tessera_v1_authToken';
+  try {
+    if (typeof indexedDB !== 'undefined') {
+      const token = await new Promise<string | null>((resolve) => {
+        const req = indexedDB.open('tessera-store');
+        req.onerror = () => resolve(null);
+        req.onupgradeneeded = () => {
+          // Do not create an empty DB just to check for a token.
+          req.transaction?.abort();
+          resolve(null);
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            if (!db.objectStoreNames.contains('kv')) {
+              db.close();
+              resolve(null);
+              return;
+            }
+            const tx = db.transaction('kv', 'readonly');
+            const getReq = tx.objectStore('kv').get(key);
+            getReq.onsuccess = () => {
+              const val: unknown = getReq.result;
+              db.close();
+              resolve(typeof val === 'string' && val.trim() ? val : null);
+            };
+            getReq.onerror = () => {
+              db.close();
+              resolve(null);
+            };
+          } catch {
+            db.close();
+            resolve(null);
+          }
+        };
+      });
+      if (token) return token;
+    }
+  } catch {
+    // Fall through to localStorage.
+  }
+  try {
+    const val = window.localStorage.getItem(key);
+    return val && val.trim() ? val : null;
+  } catch {
+    return null;
+  }
+};
+
 export const fetchPublicMosaic = async (
   id: string,
   apiBaseUrl?: string,
+  accessToken?: string | null,
 ): Promise<FetchPublicMosaicResult> => {
   const base = getMosaicApiBaseUrl(apiBaseUrl);
   try {
@@ -51,9 +108,13 @@ export const fetchPublicMosaic = async (
       credentials: 'omit',
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
+      ...(accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
 
+    if (res.status === 403) {
+      return { status: 'private' };
+    }
     if (res.status === 404) {
       return { status: 'not_found' };
     }
@@ -106,6 +167,14 @@ export const publishMosaic = async (
     });
     const body: unknown = await res.json().catch(() => null);
     if (!res.ok) {
+      if (res.status === 404) {
+        return {
+          success: false,
+          error:
+            'Mosaics API endpoint returned 404. Wait for the backend deployment to finish and try again.',
+          status: 404,
+        };
+      }
       const errMsg =
         body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
           ? body.error

@@ -95,9 +95,46 @@ describe('Mosaics server API', () => {
       },
     });
     expect(createRes.statusCode).toBe(201);
-    const created = createRes.json<{ id: string; expiresAt: string | null }>();
+    const created = createRes.json<{
+      id: string;
+      visibility: string;
+      expiresAt: string | null;
+    }>();
     expect(created.id).toBe(sealed.id);
+    expect(created.visibility).toBe('private');
     expect(created.expiresAt).toBeTruthy();
+
+    // Private by default: unauthenticated & other users get 403 private; owner gets 200
+    const privUnauth = await app.inject({
+      method: 'GET',
+      url: `/api/mosaics/${sealed.id}`,
+    });
+    expect(privUnauth.statusCode).toBe(403);
+    expect(privUnauth.json()).toEqual({ error: 'private' });
+
+    const privOther = await app.inject({
+      method: 'GET',
+      url: `/api/mosaics/${sealed.id}`,
+      headers: { authorization: `Bearer ${tokenB}` },
+    });
+    expect(privOther.statusCode).toBe(403);
+
+    const privOwner = await app.inject({
+      method: 'GET',
+      url: `/api/mosaics/${sealed.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    expect(privOwner.statusCode).toBe(200);
+
+    // Owner toggles visibility to public -> anyone with link can read
+    const makePub = await app.inject({
+      method: 'PUT',
+      url: `/api/mosaics/${sealed.id}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { visibility: 'public' },
+    });
+    expect(makePub.statusCode).toBe(200);
+    expect(makePub.json<{ visibility: string }>().visibility).toBe('public');
 
     // Public GET requires no auth and sets strict privacy/crawler headers
     const pubRes = await app.inject({
@@ -263,6 +300,7 @@ describe('Mosaics server API', () => {
     await db.createMosaic({
       id: sealed.id,
       userId: userAId,
+      visibility: 'public',
       ciphertext: sealed.ciphertext,
       nonce: sealed.nonce,
       ownerMetaCiphertext: ownerMeta.ciphertext,
