@@ -30,6 +30,7 @@ export interface BackfillProgress {
   skipped: number;
   failed: number;
   corsOrNetworkFailed: number;
+  failureCounts?: Record<string, number>;
   currentHost: string;
   isStopped: boolean;
 }
@@ -447,6 +448,16 @@ function safeHostLabel(rawUrl: string): string {
   }
 }
 
+function classifyFailureBucket(reason: string, isCorsOrNetwork?: boolean): string {
+  const httpMatch = reason.match(/HTTP\s+(\d{3})/i);
+  if (httpMatch?.[1]) return `HTTP ${httpMatch[1]}`;
+  if (/abort|timeout|timed out/i.test(reason)) return 'Timeout';
+  if (isCorsOrNetwork) return 'CORS / network';
+  if (/invalid/i.test(reason)) return 'Invalid response';
+  if (/apply|not found/i.test(reason)) return 'Save error';
+  return 'Other error';
+}
+
 /**
  * Runs bounded-concurrency local metadata backfill across candidate bookmarks.
  * Never throws on individual bookmark failures and stops cleanly on `signal.abort()`.
@@ -456,6 +467,7 @@ export async function runMetadataBackfill(
   options: RunMetadataBackfillOptions,
 ): Promise<BackfillProgress> {
   const concurrency = Math.max(1, Math.min(6, options.concurrency ?? BACKFILL_CONCURRENCY));
+  const failureCounts: Record<string, number> = {};
   const progress: BackfillProgress = {
     processed: 0,
     total: candidates.length,
@@ -463,13 +475,18 @@ export async function runMetadataBackfill(
     skipped: 0,
     failed: 0,
     corsOrNetworkFailed: 0,
+    failureCounts,
     currentHost: '',
     isStopped: false,
   };
 
+  const emitProgress = (): void => {
+    options.onProgress?.({ ...progress, failureCounts: { ...failureCounts } });
+  };
+
   if (candidates.length === 0) {
-    options.onProgress?.({ ...progress });
-    return progress;
+    emitProgress();
+    return { ...progress, failureCounts: { ...failureCounts } };
   }
 
   let nextIndex = 0;
@@ -486,7 +503,7 @@ export async function runMetadataBackfill(
       if (!current) continue;
 
       progress.currentHost = safeHostLabel(current.url);
-      options.onProgress?.({ ...progress });
+      emitProgress();
 
       const fetchItem = options.fetchMetadata ?? fetchHtmlMetadataLocally;
       const result = await fetchItem(current.url, {
@@ -503,7 +520,7 @@ export async function runMetadataBackfill(
 
       if (options.signal?.aborted) {
         progress.isStopped = true;
-        options.onProgress?.({ ...progress });
+        emitProgress();
         return;
       }
 
@@ -514,6 +531,8 @@ export async function runMetadataBackfill(
         if (result.isCorsOrNetwork) {
           progress.corsOrNetworkFailed += 1;
         }
+        const bucket = classifyFailureBucket(result.reason, result.isCorsOrNetwork);
+        failureCounts[bucket] = (failureCounts[bucket] ?? 0) + 1;
       } else {
         const patch = computeBackfillPatch(current, result.metadata);
         if (!patch) {
@@ -524,12 +543,14 @@ export async function runMetadataBackfill(
             progress.updated += 1;
           } else {
             progress.failed += 1;
+            const bucket = classifyFailureBucket(applied.error ?? 'Save error');
+            failureCounts[bucket] = (failureCounts[bucket] ?? 0) + 1;
           }
         }
       }
 
       progress.processed += 1;
-      options.onProgress?.({ ...progress });
+      emitProgress();
     }
   };
 
@@ -540,6 +561,6 @@ export async function runMetadataBackfill(
   if (options.signal?.aborted) {
     progress.isStopped = true;
   }
-  options.onProgress?.({ ...progress });
-  return progress;
+  emitProgress();
+  return { ...progress, failureCounts: { ...failureCounts } };
 }

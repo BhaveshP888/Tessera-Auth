@@ -3,7 +3,8 @@ import type { BackfillPageMetadata } from './backfill.js';
 
 const MAX_TITLE_LENGTH = 512;
 const MAX_DESCRIPTION_LENGTH = 1000;
-const MAX_HEAD_SCAN_BYTES = 192 * 1024;
+const MAX_RAW_HTML_SCAN_BYTES = 1_500_000;
+const MAX_CLEANED_HEAD_BYTES = 256 * 1024;
 
 const NAMED_ENTITIES: Record<string, string> = {
   amp: '&',
@@ -84,13 +85,18 @@ function resolveSafeHttpUrl(raw: string | undefined, baseUrl: string): string {
 }
 
 function stripInertNoise(html: string): string {
-  // Slice head region (or bounded prefix) and drop comments/scripts/styles so fake meta tags inside them are ignored.
-  const slice = html.length > MAX_HEAD_SCAN_BYTES ? html.slice(0, MAX_HEAD_SCAN_BYTES) : html;
-  return slice
+  // Strip comments/scripts/styles BEFORE capping so heavy SSR/YouTube/Reddit <head> blocks
+  // do not push Open Graph tags past the scan limit.
+  const rawSlice =
+    html.length > MAX_RAW_HTML_SCAN_BYTES ? html.slice(0, MAX_RAW_HTML_SCAN_BYTES) : html;
+  const cleaned = rawSlice
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ');
+  return cleaned.length > MAX_CLEANED_HEAD_BYTES
+    ? cleaned.slice(0, MAX_CLEANED_HEAD_BYTES)
+    : cleaned;
 }
 
 /**

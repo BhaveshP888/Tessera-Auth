@@ -40,4 +40,21 @@ describe('parseHtmlMetadata (pure worker/server HTML parser)', () => {
     expect(meta.previewImageUrl).toBe('');
     expect(meta.faviconUrl).toBe('');
   });
+
+  test('strips large inline scripts before applying scan cap so heavy SSR/YouTube/Reddit heads keep og:* tags', () => {
+    const hugeScript = `<script>window.__DATA__ = "${'x'.repeat(240_000)}";</script>`;
+    const html = `
+      <!doctype html>
+      <html><head>
+        ${hugeScript}
+        <meta property="og:title" content="Deep OG Title">
+        <meta property="og:description" content="Found past 240KB">
+        <meta property="og:image" content="https://cdn.example.com/deep.jpg">
+      </head><body></body></html>
+    `;
+    const meta = parseHtmlMetadata(html, 'https://example.com/heavy');
+    expect(meta.title).toBe('Deep OG Title');
+    expect(meta.description).toBe('Found past 240KB');
+    expect(meta.previewImageUrl).toBe('https://cdn.example.com/deep.jpg');
+  });
 });

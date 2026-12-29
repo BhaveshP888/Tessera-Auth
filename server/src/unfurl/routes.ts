@@ -2,6 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
 import net from 'node:net';
+import zlib from 'node:zlib';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
@@ -10,10 +11,14 @@ import {
   type BackfillPageMetadata,
 } from '@tessera/core';
 
-const UNFURL_TIMEOUT_MS = 5_000;
-const UNFURL_MAX_BYTES = 512 * 1024;
-const UNFURL_MAX_REDIRECTS = 3;
+const UNFURL_TIMEOUT_MS = 6_500;
+const UNFURL_MAX_RAW_BYTES = 1_500_000;
+const UNFURL_MAX_DECOMPRESSED_BYTES = 1_500_000;
+const UNFURL_MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const PRIMARY_UA = 'TesseraMetadataPreview/1.0 (+https://tesserabm.pages.dev)';
+const SOCIAL_FALLBACK_UA =
+  'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)';
 
 const UnfurlRequestSchema = z.object({
   url: z.string().trim().min(1).max(2048),
@@ -173,21 +178,86 @@ export function safeDnsLookup(
         return;
       }
     }
+    // Prefer IPv4 addresses when dual-stack so IPv4-only containers (e.g. Render Free)
+    // do not fail with ENETUNREACH on AAAA records.
+    const ipv4 = addresses.filter((entry) => entry.family === 4);
+    const ordered = ipv4.length > 0 ? ipv4 : addresses;
     if (wantsAll) {
-      callback(null, addresses);
+      callback(null, ordered);
     } else {
-      const chosen = addresses[0]!;
+      const chosen = ordered[0]!;
       callback(null, chosen.address, chosen.family);
     }
   });
 }
 
-async function fetchBoundedHtmlOnce(
+function extractCharsetFromContentType(contentType: string): string {
+  const match = contentType.match(/charset\s*=\s*"?([a-zA-Z0-9._-]+)"?/i);
+  return match?.[1]?.toLowerCase() ?? '';
+}
+
+function extractCharsetFromHeadBytes(raw: Buffer): string {
+  const prefix = raw.subarray(0, 2048).toString('latin1');
+  const metaCharset = prefix.match(/<meta[^>]+charset\s*=\s*["']?([a-zA-Z0-9._-]+)/i);
+  if (metaCharset?.[1]) return metaCharset[1].toLowerCase();
+  const equiv = prefix.match(/content\s*=\s*["'][^"']*charset\s*=\s*([a-zA-Z0-9._-]+)/i);
+  return equiv?.[1]?.toLowerCase() ?? '';
+}
+
+function decodeHtmlBuffer(raw: Buffer, contentType: string): string {
+  const declared =
+    extractCharsetFromContentType(contentType) || extractCharsetFromHeadBytes(raw) || 'utf-8';
+  try {
+    return new TextDecoder(declared, { fatal: false }).decode(raw);
+  } catch {
+    return raw.toString('utf-8');
+  }
+}
+
+export function resolveOEmbedEndpoint(rawUrl: string): URL | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\.|^m\./, '');
+  if (
+    host === 'youtube.com' &&
+    (parsed.pathname === '/watch' || parsed.pathname.startsWith('/shorts/') || parsed.pathname.startsWith('/live/'))
+  ) {
+    return new URL(`https://www.youtube.com/oembed?url=${encodeURIComponent(parsed.toString())}&format=json`);
+  }
+  if (host === 'youtu.be' && parsed.pathname.length > 1) {
+    return new URL(`https://www.youtube.com/oembed?url=${encodeURIComponent(parsed.toString())}&format=json`);
+  }
+  if (host === 'vimeo.com' && /^\/\d+/.test(parsed.pathname)) {
+    return new URL(`https://vimeo.com/api/oembed.json?url=${encodeURIComponent(parsed.toString())}`);
+  }
+  if (host === 'open.spotify.com' && parsed.pathname.length > 1) {
+    return new URL(`https://open.spotify.com/oembed?url=${encodeURIComponent(parsed.toString())}`);
+  }
+  if (host === 'soundcloud.com' && parsed.pathname.split('/').filter(Boolean).length >= 2) {
+    return new URL(`https://soundcloud.com/oembed?url=${encodeURIComponent(parsed.toString())}&format=json`);
+  }
+  return null;
+}
+
+function createBoundedDecompressor(encoding: string): zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress | null {
+  const enc = encoding.toLowerCase().trim();
+  if (enc === 'gzip' || enc === 'x-gzip') return zlib.createGunzip();
+  if (enc === 'deflate') return zlib.createInflate();
+  if (enc === 'br') return zlib.createBrotliDecompress();
+  return null;
+}
+
+async function fetchBoundedBodyOnce(
   target: URL,
   deadlineMs: number,
+  options: { userAgent: string; accept: string; stopAtHeadClose: boolean },
 ): Promise<
   | { kind: 'redirect'; location: string }
-  | { kind: 'ok'; contentType: string; html: string; statusCode: number }
+  | { kind: 'ok'; contentType: string; body: string; statusCode: number }
 > {
   const remainingMs = Math.max(200, deadlineMs - Date.now());
   const transport = target.protocol === 'https:' ? https : http;
@@ -200,10 +270,10 @@ async function fetchBoundedHtmlOnce(
         timeout: remainingMs,
         lookup: safeDnsLookup,
         headers: {
-          'User-Agent': 'TesseraMetadataPreview/1.0 (+https://tesserabm.pages.dev)',
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
-          // Avoid compressed responses so the 512 KB cap cannot be bypassed by zip bombs.
-          'Accept-Encoding': 'identity',
+          'User-Agent': options.userAgent,
+          Accept: options.accept,
+          'Accept-Language': 'en-US,en;q=0.9',
+          'Accept-Encoding': 'gzip, deflate, br',
           Connection: 'close',
         },
       },
@@ -217,48 +287,91 @@ async function fetchBoundedHtmlOnce(
         }
 
         const contentType = String(res.headers['content-type'] ?? '').toLowerCase();
-        if (
-          statusCode < 200 ||
-          statusCode >= 300 ||
-          (contentType &&
-            !contentType.includes('text/html') &&
-            !contentType.includes('application/xhtml+xml'))
-        ) {
+        const isBinaryMedia =
+          contentType.includes('application/pdf') || contentType.startsWith('image/');
+        if (statusCode < 200 || statusCode >= 300 || isBinaryMedia) {
           res.resume();
-          resolve({ kind: 'ok', contentType, html: '', statusCode });
+          resolve({ kind: 'ok', contentType, body: '', statusCode });
           return;
         }
 
+        const isAllowedText =
+          !contentType ||
+          contentType.includes('text/html') ||
+          contentType.includes('application/xhtml+xml') ||
+          contentType.includes('application/json');
+        if (!isAllowedText) {
+          res.resume();
+          resolve({ kind: 'ok', contentType, body: '', statusCode });
+          return;
+        }
+
+        const encoding = String(res.headers['content-encoding'] ?? '');
+        const decompressor = createBoundedDecompressor(encoding);
+        const stream = decompressor ? res.pipe(decompressor) : res;
+
         const chunks: Buffer[] = [];
-        let total = 0;
+        let rawBytes = 0;
+        let decodedBytes = 0;
         let finished = false;
+
+        const cleanupStreams = () => {
+          decompressor?.destroy();
+          res.destroy();
+        };
 
         const done = () => {
           if (finished) return;
           finished = true;
-          const html = Buffer.concat(chunks).toString('utf-8');
-          resolve({ kind: 'ok', contentType, html, statusCode });
+          const merged = Buffer.concat(chunks);
+          const body = contentType.includes('application/json')
+            ? merged.toString('utf-8')
+            : decodeHtmlBuffer(merged, contentType);
+          resolve({ kind: 'ok', contentType, body, statusCode });
         };
 
         res.on('data', (chunk: Buffer) => {
+          rawBytes += chunk.byteLength;
+          if (rawBytes > UNFURL_MAX_RAW_BYTES && !finished) {
+            done();
+            cleanupStreams();
+          }
+        });
+
+        stream.on('data', (chunk: Buffer) => {
           if (finished) return;
-          const remaining = UNFURL_MAX_BYTES - total;
+          const remaining = UNFURL_MAX_DECOMPRESSED_BYTES - decodedBytes;
           if (chunk.byteLength <= remaining) {
             chunks.push(chunk);
-            total += chunk.byteLength;
+            decodedBytes += chunk.byteLength;
           } else {
             if (remaining > 0) {
               chunks.push(chunk.subarray(0, remaining));
-              total += remaining;
+              decodedBytes += remaining;
             }
             done();
-            res.destroy();
+            cleanupStreams();
+            return;
+          }
+
+          if (options.stopAtHeadClose && decodedBytes >= 16_384 && /<\/head\s*>/i.test(chunk.toString('latin1'))) {
+            done();
+            cleanupStreams();
           }
         });
-        res.on('end', done);
-        res.on('close', done);
+        stream.on('end', done);
+        stream.on('close', done);
+        stream.on('error', () => {
+          // Graceful fallback if upstream sends malformed compressed tail after head bytes.
+          if (chunks.length > 0) done();
+          else if (!finished) {
+            finished = true;
+            reject(new Error('Stream decode failed'));
+          }
+        });
         res.on('error', (err) => {
-          if (!finished) {
+          if (chunks.length > 0) done();
+          else if (!finished) {
             finished = true;
             reject(err);
           }
@@ -274,22 +387,23 @@ async function fetchBoundedHtmlOnce(
   });
 }
 
-async function fetchPublicHtmlWithRedirects(
+async function fetchPublicWithRedirects(
   initialUrl: URL,
+  deadlineMs: number,
+  options: { userAgent: string; accept: string; stopAtHeadClose: boolean },
 ): Promise<{ finalUrl: string; contentType: string; html: string; statusCode: number }> {
-  const deadlineMs = Date.now() + UNFURL_TIMEOUT_MS;
   let current = initialUrl;
 
   for (let hop = 0; hop <= UNFURL_MAX_REDIRECTS; hop++) {
     if (Date.now() >= deadlineMs) {
       throw new Error('Upstream request timed out');
     }
-    const result = await fetchBoundedHtmlOnce(current, deadlineMs);
+    const result = await fetchBoundedBodyOnce(current, deadlineMs, options);
     if (result.kind === 'ok') {
       return {
         finalUrl: current.toString(),
         contentType: result.contentType,
-        html: result.html,
+        html: result.body,
         statusCode: result.statusCode,
       };
     }
@@ -312,6 +426,83 @@ async function fetchPublicHtmlWithRedirects(
   }
 
   throw new Error('Too many redirects');
+}
+
+async function tryFetchOEmbedMetadata(
+  target: URL,
+  deadlineMs: number,
+): Promise<BackfillPageMetadata | null> {
+  const endpoint = resolveOEmbedEndpoint(target.toString());
+  if (!endpoint) return null;
+  const validated = validatePublicTargetUrl(endpoint.toString());
+  if (!validated) return null;
+
+  try {
+    const res = await fetchPublicWithRedirects(validated, deadlineMs, {
+      userAgent: PRIMARY_UA,
+      accept: 'application/json',
+      stopAtHeadClose: false,
+    });
+    if (res.statusCode < 200 || res.statusCode >= 300 || !res.html) return null;
+    const data = JSON.parse(res.html) as Record<string, unknown>;
+    const title = typeof data['title'] === 'string' ? data['title'].trim().slice(0, 512) : '';
+    const author =
+      typeof data['author_name'] === 'string' ? data['author_name'].trim().slice(0, 200) : '';
+    const rawThumb =
+      typeof data['thumbnail_url'] === 'string' ? data['thumbnail_url'].trim() : '';
+    const safeThumb = rawThumb && validatePublicTargetUrl(rawThumb) ? rawThumb : '';
+    if (!title && !safeThumb) return null;
+    return {
+      url: target.toString(),
+      title,
+      description: author ? `By ${author}` : '',
+      faviconUrl: `${target.origin}/favicon.ico`,
+      previewImageUrl: safeThumb,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPublicHtmlWithRedirects(
+  initialUrl: URL,
+): Promise<{ finalUrl: string; contentType: string; html: string; statusCode: number }> {
+  const deadlineMs = Date.now() + UNFURL_TIMEOUT_MS;
+  const accept = 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1';
+  const primary = await fetchPublicWithRedirects(initialUrl, deadlineMs, {
+    userAgent: PRIMARY_UA,
+    accept,
+    stopAtHeadClose: true,
+  });
+
+  const needsBotRetry =
+    primary.statusCode === 403 ||
+    primary.statusCode === 406 ||
+    primary.statusCode === 429 ||
+    (primary.statusCode >= 200 &&
+      primary.statusCode < 300 &&
+      primary.contentType.includes('text/html') &&
+      primary.html.length > 0 &&
+      primary.html.length < 32_768 &&
+      !/og:image|twitter:image/i.test(primary.html));
+
+  if (!needsBotRetry || Date.now() >= deadlineMs - 600) {
+    return primary;
+  }
+
+  try {
+    const fallback = await fetchPublicWithRedirects(initialUrl, deadlineMs, {
+      userAgent: SOCIAL_FALLBACK_UA,
+      accept,
+      stopAtHeadClose: true,
+    });
+    if (fallback.statusCode >= 200 && fallback.statusCode < 300 && fallback.html) {
+      return fallback;
+    }
+  } catch {
+    // Keep primary result.
+  }
+  return primary;
 }
 
 function setPrivacyHeaders(reply: FastifyReply): void {
@@ -347,12 +538,21 @@ export function registerUnfurlRoutes(app: FastifyInstance, deps: UnfurlRouteDeps
     }
 
     try {
+      if (!deps.fetchHtmlOverride) {
+        const oembed = await tryFetchOEmbedMetadata(target, Date.now() + 4_000);
+        if (oembed) {
+          return { metadata: oembed, detectedKind: 'link' as const };
+        }
+      }
+
       const response = deps.fetchHtmlOverride
         ? await deps.fetchHtmlOverride(target.toString())
         : await fetchPublicHtmlWithRedirects(target);
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        return reply.status(502).send({ error: `Upstream returned ${response.statusCode}` });
+        return reply
+          .status(502)
+          .send({ error: `Upstream returned HTTP ${response.statusCode}`, upstreamStatus: response.statusCode });
       }
       if (response.contentType.includes('application/pdf')) {
         const originFavicon = (() => {

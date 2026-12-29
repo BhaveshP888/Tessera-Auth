@@ -12,6 +12,8 @@ export interface HybridMetadataOptions {
   useProxy: boolean;
   serverUrl?: string | null;
   authToken?: string | null;
+  /** Optional callback to refresh an expired access token once on HTTP 401. */
+  refreshAuth?: () => Promise<string | null>;
   timeoutMs?: number;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
@@ -81,7 +83,12 @@ export async function fetchMetadataViaProxy(
   rawUrl: string,
   serverUrl: string,
   authToken: string,
-  options: { timeoutMs?: number; signal?: AbortSignal; fetchFn?: typeof fetch } = {},
+  options: {
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    fetchFn?: typeof fetch;
+    refreshAuth?: () => Promise<string | null>;
+  } = {},
 ): Promise<HybridMetadataResult> {
   const baseUrl = serverUrl.trim().replace(/\/+$/, '');
   if (!baseUrl || !authToken || isPrivateOrLocalHost(rawUrl)) {
@@ -91,19 +98,28 @@ export async function fetchMetadataViaProxy(
   const fetchImpl = options.fetchFn ?? fetch;
   const { signal, cleanup } = createTimeoutLinkedSignal(
     options.signal,
-    options.timeoutMs ?? 7_000,
+    options.timeoutMs ?? 8_000,
   );
 
-  try {
-    const res = await fetchImpl(`${baseUrl}/api/unfurl`, {
+  const postOnce = async (token: string): Promise<Response> =>
+    fetchImpl(`${baseUrl}/api/unfurl`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
+        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ url: rawUrl }),
       signal,
     });
+
+  try {
+    let res = await postOnce(authToken);
+    if (res.status === 401 && options.refreshAuth && !options.signal?.aborted) {
+      const refreshed = await options.refreshAuth().catch(() => null);
+      if (refreshed) {
+        res = await postOnce(refreshed);
+      }
+    }
 
     if (!res.ok) {
       return {
@@ -200,7 +216,12 @@ export async function fetchMetadataHybrid(
     rawUrl,
     options.serverUrl!,
     options.authToken!,
-    { timeoutMs: 7_000, signal: options.signal, fetchFn: options.fetchFn },
+    {
+      timeoutMs: 8_000,
+      signal: options.signal,
+      fetchFn: options.fetchFn,
+      refreshAuth: options.refreshAuth,
+    },
   );
 
   if (proxied.status !== 'ok') {

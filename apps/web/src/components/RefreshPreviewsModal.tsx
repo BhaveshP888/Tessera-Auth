@@ -14,6 +14,7 @@ import { fetchMetadataHybrid } from '../utils/metadata-proxy.js';
 export const RefreshPreviewsModal: React.FC = () => {
   const closeModal = useUIStore((s) => s.closeModal);
   const usePreviewProxy = useUIStore((s) => s.usePreviewProxy);
+  const setUsePreviewProxy = useUIStore((s) => s.setUsePreviewProxy);
   const filteredBookmarks = useFilteredBookmarks();
   const updateBookmark = useLibraryStore((s) => s.updateBookmark);
 
@@ -45,8 +46,9 @@ export const RefreshPreviewsModal: React.FC = () => {
     closeModal();
   };
 
-  const handleStart = async (): Promise<void> => {
+  const handleStart = async (overrideUseProxy?: boolean): Promise<void> => {
     if (isRunning || candidates.length === 0) return;
+    const effectiveProxy = overrideUseProxy ?? usePreviewProxy;
     const snapshot = [...candidates];
     const controller = new AbortController();
     abortRef.current = controller;
@@ -59,22 +61,37 @@ export const RefreshPreviewsModal: React.FC = () => {
       skipped: 0,
       failed: 0,
       corsOrNetworkFailed: 0,
+      failureCounts: {},
       currentHost: '',
       isStopped: false,
     });
 
     try {
       const engine = getEngine();
+      let refreshPromise: Promise<string | null> | null = null;
+      const refreshAuth = async (): Promise<string | null> => {
+        if (!refreshPromise) {
+          refreshPromise = engine
+            .checkAuthSession()
+            .then((res) => (res.success ? engine.getAuthToken() : null))
+            .catch(() => null)
+            .finally(() => {
+              refreshPromise = null;
+            });
+        }
+        return refreshPromise;
+      };
       const summary = await runMetadataBackfill(snapshot, {
         signal: controller.signal,
-        ...(usePreviewProxy && engine.getAuthToken()
+        ...(effectiveProxy && engine.getAuthToken()
           ? {
               fetchMetadata: (targetUrl, fetchOpts) =>
                 fetchMetadataHybrid(targetUrl, {
                   isVault: Boolean(fetchOpts.skipCacheWrite),
-                  useProxy: !fetchOpts.skipCacheWrite && usePreviewProxy,
+                  useProxy: !fetchOpts.skipCacheWrite && effectiveProxy,
                   serverUrl: engine.getSyncServerUrl(),
                   authToken: engine.getAuthToken(),
+                  refreshAuth,
                   timeoutMs: fetchOpts.timeoutMs,
                   signal: fetchOpts.signal,
                 }),
@@ -244,11 +261,11 @@ export const RefreshPreviewsModal: React.FC = () => {
               </div>
             )}
 
-            {progress && progress.corsOrNetworkFailed > 0 && (
+            {progress && progress.failed > 0 && !isRunning && (
               <div
                 style={{
                   display: 'flex',
-                  alignItems: 'flex-start',
+                  flexDirection: 'column',
                   gap: '8px',
                   padding: '10px 12px',
                   borderRadius: 'var(--radius-sm)',
@@ -259,12 +276,52 @@ export const RefreshPreviewsModal: React.FC = () => {
                   lineHeight: 1.45,
                 }}
               >
-                <AlertCircle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-                <span>
-                  {progress.corsOrNetworkFailed} site{progress.corsOrNetworkFailed === 1 ? '' : 's'}{' '}
-                  blocked direct browser requests (CORS/network). Run <strong>Previews</strong> in
-                  the Tessera browser extension to fetch those locally without a server proxy.
-                </span>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                  <AlertCircle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <span>
+                    {progress.corsOrNetworkFailed > 0 && !usePreviewProxy ? (
+                      <>
+                        {progress.corsOrNetworkFailed} site
+                        {progress.corsOrNetworkFailed === 1 ? '' : 's'} blocked direct browser
+                        requests (CORS/network). Enable the stateless proxy or run{' '}
+                        <strong>Previews</strong> in the Tessera browser extension.
+                      </>
+                    ) : (
+                      <>
+                        Failure breakdown:{' '}
+                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px' }}>
+                          {Object.entries(progress.failureCounts ?? {})
+                            .sort((a, b) => b[1] - a[1])
+                            .map(([k, v]) => `${k} ×${v}`)
+                            .join(' · ') || `${progress.failed} failed`}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                </div>
+                {progress.corsOrNetworkFailed > 0 && !usePreviewProxy && getEngine().getAuthToken() && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUsePreviewProxy(true);
+                        void handleStart(true);
+                      }}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--accent)',
+                        color: 'var(--accent-contrast)',
+                        fontSize: '11.5px',
+                        fontWeight: 600,
+                        border: 'none',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Enable Stateless Proxy &amp; Retry
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </>

@@ -2,7 +2,12 @@ import { describe, expect, test } from 'bun:test';
 import { buildServer } from '../src/app.js';
 import { TesseraDatabase } from '../src/db/sqlite.js';
 import { signAccessToken } from '../src/auth/jwt.js';
-import { isBlockedIpAddress, safeDnsLookup, validatePublicTargetUrl } from '../src/unfurl/routes.js';
+import {
+  isBlockedIpAddress,
+  resolveOEmbedEndpoint,
+  safeDnsLookup,
+  validatePublicTargetUrl,
+} from '../src/unfurl/routes.js';
 
 async function createAuthedTestApp(
   unfurlFetchOverride?: (
@@ -176,5 +181,20 @@ describe('Stateless /api/unfurl preview proxy', () => {
     expect(imgBody.metadata.title).toBe('diagram');
     expect(imgBody.metadata.previewImageUrl).toBe('https://example.com/assets/diagram.webp');
     await imgApp.app.close();
+  });
+
+  test('resolves public oEmbed endpoints for YouTube, Vimeo, Spotify, and SoundCloud', () => {
+    expect(resolveOEmbedEndpoint('https://www.youtube.com/watch?v=dQw4w9WgXcQ')?.hostname).toBe(
+      'www.youtube.com',
+    );
+    expect(resolveOEmbedEndpoint('https://youtu.be/dQw4w9WgXcQ')?.pathname).toBe('/oembed');
+    expect(resolveOEmbedEndpoint('https://vimeo.com/123456789')?.hostname).toBe('vimeo.com');
+    expect(resolveOEmbedEndpoint('https://open.spotify.com/track/abc')?.hostname).toBe(
+      'open.spotify.com',
+    );
+    expect(resolveOEmbedEndpoint('https://soundcloud.com/artist/track')?.hostname).toBe(
+      'soundcloud.com',
+    );
+    expect(resolveOEmbedEndpoint('https://example.com/article')).toBeNull();
   });
 });
