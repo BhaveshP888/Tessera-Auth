@@ -436,14 +436,14 @@ export const Header: React.FC<HeaderProps> = (props) => {
             )}
           </button>
 
-          {/* Tools Menu (Audit Log, Extensions, Master Key) */}
+          {/* Tools Menu (Audit Log, Master Key) */}
           <div style={{ position: 'relative' }} ref={toolsMenuRef}>
             <button
               type="button"
               onClick={() => setIsToolsMenuOpen((prev) => !prev)}
               aria-expanded={isToolsMenuOpen}
               aria-haspopup="menu"
-              title="Tools (Audit Log, Extensions, Master Key)"
+              title="Tools (Audit Log, Master Key)"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -509,34 +509,6 @@ export const Header: React.FC<HeaderProps> = (props) => {
                 >
                   <Shield size={13} style={{ color: 'var(--text-muted)' }} />
                   <span>Local Audit Log</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsToolsMenuOpen(false);
-                    onOpenExtensionModal();
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '7px 9px',
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'transparent',
-                    border: 'none',
-                    color: 'var(--text-primary)',
-                    fontSize: '12px',
-                    cursor: 'pointer',
-                    width: '100%',
-                    textAlign: 'left',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                >
-                  <Puzzle size={13} style={{ color: 'var(--text-muted)' }} />
-                  <span>Extensions</span>
                 </button>
 
                 <button
@@ -771,32 +743,6 @@ export const Header: React.FC<HeaderProps> = (props) => {
               >
                 <Key size={13} style={{ color: 'var(--text-muted)' }} />
                 <span>Master Encryption Key</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setIsMoreMenuOpen(false);
-                  onOpenExtensionModal();
-                }}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '7px 9px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'transparent',
-                  border: 'none',
-                  color: 'var(--text-primary)',
-                  fontSize: '12px',
-                  cursor: 'pointer',
-                  width: '100%',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
-                onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-              >
-                <Puzzle size={13} style={{ color: 'var(--text-muted)' }} />
-                <span>Extensions</span>
               </button>
 
               <button
