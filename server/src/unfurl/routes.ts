@@ -137,34 +137,44 @@ export function validatePublicTargetUrl(rawUrl: string): URL | null {
   return parsed;
 }
 
-function safeDnsLookup(
+export function safeDnsLookup(
   hostname: string,
-  _options: dns.LookupOptions,
+  options: dns.LookupOptions,
   callback: (err: NodeJS.ErrnoException | null, address: string | dns.LookupAddress[], family?: number) => void,
 ): void {
+  const wantsAll = Boolean(options?.all);
   const cleanHost = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (net.isIP(cleanHost) !== 0) {
     if (isBlockedIpAddress(cleanHost)) {
-      callback(new Error('Blocked non-public IP address'), '');
+      callback(new Error('Blocked non-public IP address'), wantsAll ? [] : '');
       return;
     }
-    callback(null, cleanHost, net.isIP(cleanHost));
+    const family = net.isIP(cleanHost);
+    if (wantsAll) {
+      callback(null, [{ address: cleanHost, family }]);
+    } else {
+      callback(null, cleanHost, family);
+    }
     return;
   }
 
   dns.lookup(cleanHost, { all: true, verbatim: true }, (err, addresses) => {
     if (err || !addresses || addresses.length === 0) {
-      callback(err ?? new Error('DNS lookup returned no addresses'), '');
+      callback(err ?? new Error('DNS lookup returned no addresses'), wantsAll ? [] : '');
       return;
     }
     for (const entry of addresses) {
       if (isBlockedIpAddress(entry.address)) {
-        callback(new Error('Blocked non-public IP address'), '');
+        callback(new Error('Blocked non-public IP address'), wantsAll ? [] : '');
         return;
       }
     }
-    const chosen = addresses[0]!;
-    callback(null, chosen.address, chosen.family);
+    if (wantsAll) {
+      callback(null, addresses);
+    } else {
+      const chosen = addresses[0]!;
+      callback(null, chosen.address, chosen.family);
+    }
   });
 }
 
@@ -318,7 +328,7 @@ export function registerUnfurlRoutes(app: FastifyInstance, deps: UnfurlRouteDeps
     if (!user) {
       return reply.status(401).send({ error: 'Authentication required' });
     }
-    if (!(await deps.enforceUserRateLimit('unfurl', user.userId, 30, 60, reply))) {
+    if (!(await deps.enforceUserRateLimit('unfurl', user.userId, 120, 60, reply))) {
       return;
     }
 

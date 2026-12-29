@@ -169,9 +169,11 @@ export const RefreshPreviewsModal: React.FC = () => {
         </div>
 
         <p style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-          Fetches page HTML directly from your browser with cookies omitted (zero server proxy,
-          skips local/LAN links). Only missing descriptions, preview images, and icons are filled —
-          your custom titles and notes are never overwritten.
+          {usePreviewProxy
+            ? 'Tries direct browser fetch first, then falls back to the opt-in stateless proxy when a site blocks CORS (zero logging; Private Vault items never use the proxy).'
+            : 'Fetches page HTML directly from your browser with cookies omitted (zero server proxy, skips local/LAN links).'}{' '}
+          Only missing descriptions, preview images, and icons are filled — your custom titles and
+          notes are never overwritten.
         </p>
 
         {candidates.length === 0 && !isFinished ? (

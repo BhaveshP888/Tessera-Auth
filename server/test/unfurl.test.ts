@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { buildServer } from '../src/app.js';
 import { TesseraDatabase } from '../src/db/sqlite.js';
 import { signAccessToken } from '../src/auth/jwt.js';
-import { isBlockedIpAddress, validatePublicTargetUrl } from '../src/unfurl/routes.js';
+import { isBlockedIpAddress, safeDnsLookup, validatePublicTargetUrl } from '../src/unfurl/routes.js';
 
 async function createAuthedTestApp(
   unfurlFetchOverride?: (
@@ -101,5 +101,30 @@ describe('Stateless /api/unfurl preview proxy', () => {
     expect(body.metadata.faviconUrl).toBe('https://example.com/icon.svg');
 
     await app.close();
+  });
+
+  test('safeDnsLookup honors options.all array contract and blocks loopback IPs', async () => {
+    const blockedAll = await new Promise<{ err: Error | null; addr: unknown }>((resolve) => {
+      safeDnsLookup('127.0.0.1', { all: true }, (err, addr) => resolve({ err, addr }));
+    });
+    expect(blockedAll.err).toBeTruthy();
+
+    const publicAll = await new Promise<{ err: Error | null; addr: unknown }>((resolve) => {
+      safeDnsLookup('93.184.216.34', { all: true }, (err, addr) => resolve({ err, addr }));
+    });
+    expect(publicAll.err).toBeNull();
+    expect(Array.isArray(publicAll.addr)).toBe(true);
+    expect(publicAll.addr).toEqual([{ address: '93.184.216.34', family: 4 }]);
+
+    const publicSingle = await new Promise<{ err: Error | null; addr: unknown; family?: number }>(
+      (resolve) => {
+        safeDnsLookup('93.184.216.34', { all: false }, (err, addr, family) =>
+          resolve({ err, addr, family }),
+        );
+      },
+    );
+    expect(publicSingle.err).toBeNull();
+    expect(publicSingle.addr).toBe('93.184.216.34');
+    expect(publicSingle.family).toBe(4);
   });
 });
