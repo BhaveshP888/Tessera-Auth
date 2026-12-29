@@ -81,7 +81,7 @@ const TAB_META: Array<{
     label: 'Appearance',
     subtitle: 'Themes, typography, layout, and card display preferences.',
     icon: <Palette size={15} />,
-    keywords: 'theme font monospace layout grid gallery list table preview images dark light',
+    keywords: 'theme font monospace layout grid gallery list table preview images proxy unfurl privacy metadata dark light',
   },
   {
     id: 'sync',
@@ -134,6 +134,8 @@ export const SettingsModal: React.FC = () => {
   const setViewLayout = useUIStore((s) => s.setViewLayout);
   const showPreviewImages = useUIStore((s) => s.showPreviewImages);
   const setShowPreviewImages = useUIStore((s) => s.setShowPreviewImages);
+  const usePreviewProxy = useUIStore((s) => s.usePreviewProxy);
+  const setUsePreviewProxy = useUIStore((s) => s.setUsePreviewProxy);
 
   const syncServerUrl = useLibraryStore((s) => s.syncServerUrl);
   const setSyncServerUrl = useLibraryStore((s) => s.setSyncServerUrl);
@@ -668,6 +670,7 @@ export const SettingsModal: React.FC = () => {
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: '16px',
+                        borderBottom: '1px solid var(--border)',
                       }}
                     >
                       <div>
@@ -704,6 +707,57 @@ export const SettingsModal: React.FC = () => {
                             height: '16px',
                             borderRadius: '50%',
                             background: showPreviewImages ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                            transition: 'left 150ms ease',
+                          }}
+                        />
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '16px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>
+                          Preview Fetch Proxy (Opt-in)
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                          Fallback when a site blocks direct browser fetch (CORS). Stateless, zero-logging, SSRF-hardened — never used for Private Vault items.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={usePreviewProxy}
+                        aria-label="Toggle opt-in preview fetch proxy"
+                        onClick={() => setUsePreviewProxy(!usePreviewProxy)}
+                        style={{
+                          width: '40px',
+                          height: '22px',
+                          borderRadius: '999px',
+                          background: usePreviewProxy ? 'var(--accent)' : 'var(--bg-secondary)',
+                          border: `1px solid ${usePreviewProxy ? 'var(--accent)' : 'var(--border-hover)'}`,
+                          position: 'relative',
+                          flexShrink: 0,
+                          cursor: 'pointer',
+                          transition: 'background 150ms ease, border-color 150ms ease',
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            position: 'absolute',
+                            top: '2px',
+                            left: usePreviewProxy ? '20px' : '2px',
+                            width: '16px',
+                            height: '16px',
+                            borderRadius: '50%',
+                            background: usePreviewProxy ? 'var(--accent-contrast)' : 'var(--text-secondary)',
                             transition: 'left 150ms ease',
                           }}
                         />

@@ -7,11 +7,13 @@ import {
 } from '@tessera/core';
 import type { Bookmark, UpdateBookmarkInput } from '@tessera/schemas';
 
-import { useFilteredBookmarks, useLibraryStore } from '../store/useLibraryStore.js';
+import { getEngine, useFilteredBookmarks, useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
+import { fetchMetadataHybrid } from '../utils/metadata-proxy.js';
 
 export const RefreshPreviewsModal: React.FC = () => {
   const closeModal = useUIStore((s) => s.closeModal);
+  const usePreviewProxy = useUIStore((s) => s.usePreviewProxy);
   const filteredBookmarks = useFilteredBookmarks();
   const updateBookmark = useLibraryStore((s) => s.updateBookmark);
 
@@ -62,8 +64,22 @@ export const RefreshPreviewsModal: React.FC = () => {
     });
 
     try {
+      const engine = getEngine();
       const summary = await runMetadataBackfill(snapshot, {
         signal: controller.signal,
+        ...(usePreviewProxy && engine.getAuthToken()
+          ? {
+              fetchMetadata: (targetUrl, fetchOpts) =>
+                fetchMetadataHybrid(targetUrl, {
+                  isVault: Boolean(fetchOpts.skipCacheWrite),
+                  useProxy: !fetchOpts.skipCacheWrite && usePreviewProxy,
+                  serverUrl: engine.getSyncServerUrl(),
+                  authToken: engine.getAuthToken(),
+                  timeoutMs: fetchOpts.timeoutMs,
+                  signal: fetchOpts.signal,
+                }),
+            }
+          : {}),
         applyPatch: async (bookmark: Bookmark, patch: UpdateBookmarkInput) => {
           const updated = updateBookmark(bookmark.id, patch);
           return updated ? { success: true } : { success: false, error: 'Bookmark not found' };

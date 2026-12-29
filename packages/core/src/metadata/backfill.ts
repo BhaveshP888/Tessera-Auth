@@ -6,6 +6,7 @@ import {
   sanitizeFaviconUrl,
 } from '../store/engine.js';
 import { defaultMetadataCache, type MetadataCache } from './cache.js';
+import { parseHtmlMetadata } from './html-parser.js';
 
 export const BACKFILL_CONCURRENCY = 3;
 export const BACKFILL_TIMEOUT_MS = 8_000;
@@ -57,6 +58,11 @@ export interface FetchHtmlMetadataOptions {
 
 export interface RunMetadataBackfillOptions extends FetchHtmlMetadataOptions {
   concurrency?: number;
+  /** Optional override fetcher (e.g., opt-in stateless proxy fallback for non-Vault items). */
+  fetchMetadata?: (
+    url: string,
+    options: FetchHtmlMetadataOptions,
+  ) => Promise<BackfillFetchResult>;
   applyPatch: (
     bookmark: Bookmark,
     patch: UpdateBookmarkInput,
@@ -145,7 +151,7 @@ export function bookmarkNeedsMetadataBackfill(bookmark: Bookmark): boolean {
  */
 export function parseMetadataFromHtmlString(html: string, baseUrl: string): BackfillPageMetadata {
   if (typeof DOMParser === 'undefined') {
-    return normalizeBackfillMetadata(null, baseUrl);
+    return parseHtmlMetadata(html, baseUrl);
   }
 
   const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -479,7 +485,8 @@ export async function runMetadataBackfill(
       progress.currentHost = safeHostLabel(current.url);
       options.onProgress?.({ ...progress });
 
-      const result = await fetchHtmlMetadataLocally(current.url, {
+      const fetchItem = options.fetchMetadata ?? fetchHtmlMetadataLocally;
+      const result = await fetchItem(current.url, {
         fetchFn: options.fetchFn,
         timeoutMs: options.timeoutMs,
         maxBytes: options.maxBytes,

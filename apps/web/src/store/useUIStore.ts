@@ -36,6 +36,7 @@ export interface ShareDraft {
 export type ViewLayout = 'grid' | 'gallery' | 'list' | 'table';
 
 const PREVIEW_IMAGES_KEY = 'tessera_show_previews';
+const PREVIEW_PROXY_KEY = 'tessera_use_preview_proxy';
 const VIEW_LAYOUT_KEY = 'tessera_view_layout';
 const VALID_VIEW_LAYOUTS = new Set<ViewLayout>(['grid', 'gallery', 'list', 'table']);
 
@@ -61,6 +62,15 @@ const getInitialShowPreviews = (): boolean => {
   }
 };
 
+const getInitialUsePreviewProxy = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(PREVIEW_PROXY_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
 export interface UIState {
   isSidebarOpen: boolean;
   viewLayout: ViewLayout;
@@ -73,6 +83,7 @@ export interface UIState {
   uiFont: TesseraUiFontId;
   monoFont: TesseraMonoFontId;
   showPreviewImages: boolean;
+  usePreviewProxy: boolean;
 
   // Actions
   toggleSidebar: () => void;
@@ -88,6 +99,7 @@ export interface UIState {
   setUiFont: (font: TesseraUiFontId) => void;
   setMonoFont: (font: TesseraMonoFontId) => void;
   setShowPreviewImages: (show: boolean) => void;
+  setUsePreviewProxy: (enabled: boolean) => void;
 }
 
 const initialTheme = getStoredTheme();
@@ -111,6 +123,7 @@ export const useUIStore = create<UIState>()((set) => ({
   uiFont: initialUiFont,
   monoFont: initialMonoFont,
   showPreviewImages: getInitialShowPreviews(),
+  usePreviewProxy: getInitialUsePreviewProxy(),
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
   setSidebarOpen: (isSidebarOpen) => set({ isSidebarOpen }),
@@ -164,5 +177,13 @@ export const useUIStore = create<UIState>()((set) => ({
       // Ignore storage access errors.
     }
     set({ showPreviewImages });
+  },
+  setUsePreviewProxy: (usePreviewProxy) => {
+    try {
+      localStorage.setItem(PREVIEW_PROXY_KEY, usePreviewProxy ? '1' : '0');
+    } catch {
+      // Ignore storage access errors.
+    }
+    set({ usePreviewProxy });
   },
 }));

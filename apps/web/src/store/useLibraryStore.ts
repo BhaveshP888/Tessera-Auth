@@ -13,6 +13,8 @@ import type {
 import {
   LocalStoreEngine,
   SyncEventStream,
+  bookmarkNeedsMetadataBackfill,
+  computeBackfillPatch,
   fuzzyRankItems,
   base64ToUint8Array,
   getCollectionDescendantIds,
@@ -27,8 +29,62 @@ import {
   onStorageWriteError,
 } from './engine-runtime.js';
 import { DEMO_BOOKMARK_PREFIX, createDemoLibraryPayload } from './demo-data.js';
+import { useUIStore } from './useUIStore.js';
+import { fetchMetadataHybrid } from '../utils/metadata-proxy.js';
 
 const DEMO_DISMISSED_KEY = `${STORAGE_PREFIX}demoDismissed`;
+
+const inFlightEnrichIds = new Set<string>();
+const enrichQueue: Bookmark[] = [];
+let activeEnrichWorkers = 0;
+const MAX_ENRICH_WORKERS = 2;
+
+function drainBackgroundEnrichQueue(): void {
+  if (typeof window === 'undefined') return;
+  while (activeEnrichWorkers < MAX_ENRICH_WORKERS && enrichQueue.length > 0) {
+    const target = enrichQueue.shift();
+    if (!target) continue;
+    activeEnrichWorkers += 1;
+    void (async () => {
+      try {
+        const useProxy = useUIStore.getState().usePreviewProxy;
+        const result = await fetchMetadataHybrid(target.url, {
+          isVault: Boolean(target.isVault),
+          useProxy: !target.isVault && useProxy,
+          serverUrl: engine.getSyncServerUrl(),
+          authToken: engine.getAuthToken(),
+          timeoutMs: 5_000,
+        });
+        if (result.status !== 'ok') return;
+
+        // Re-read current bookmark state so we never overwrite edits or resurrect trashed items.
+        const latest = engine.getBookmarks().find((b) => b.id === target.id);
+        if (!latest || latest.deletedAt || latest.isVault) return;
+        const patch = computeBackfillPatch(latest, result.metadata);
+        if (!patch) return;
+        useLibraryStore.getState().updateBookmark(latest.id, patch);
+      } catch {
+        // Silent best-effort background enrichment.
+      } finally {
+        inFlightEnrichIds.delete(target.id);
+        activeEnrichWorkers -= 1;
+        drainBackgroundEnrichQueue();
+      }
+    })();
+  }
+}
+
+function enqueueBackgroundEnrich(bookmark: Bookmark): void {
+  if (typeof window === 'undefined') return;
+  if (bookmark.isVault || bookmark.deletedAt || bookmark.id.startsWith(DEMO_BOOKMARK_PREFIX)) {
+    return;
+  }
+  if (!bookmarkNeedsMetadataBackfill(bookmark)) return;
+  if (inFlightEnrichIds.has(bookmark.id)) return;
+  inFlightEnrichIds.add(bookmark.id);
+  enrichQueue.push(bookmark);
+  drainBackgroundEnrichQueue();
+}
 
 export type ViewFilter = 'all' | 'archived' | 'trash';
 export type SortOption = 'newest' | 'oldest' | 'updated' | 'title_asc' | 'title_desc' | 'domain';
@@ -583,6 +639,9 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     const created = engine.addBookmark({ ...input, isVault });
     get().logAudit('sync_push', 'success', { action: 'create_bookmark', id: created.id });
     scheduleSyncAndNotifyBridge();
+    if (!created.isVault && bookmarkNeedsMetadataBackfill(created)) {
+      enqueueBackgroundEnrich(created);
+    }
     return created;
   },
 

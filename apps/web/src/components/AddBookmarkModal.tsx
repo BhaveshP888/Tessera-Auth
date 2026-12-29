@@ -15,7 +15,6 @@ import {
 import type { Bookmark, Collection, Tag } from '@tessera/schemas';
 import {
   buildCollectionTree,
-  fetchHtmlMetadataLocally,
   getCollectionSelectPrefix,
   getOriginFaviconUrl,
   isPrivateOrLocalHost,
@@ -23,8 +22,9 @@ import {
   type CollectionTreeNode,
 } from '@tessera/core';
 
-import { useLibraryStore } from '../store/useLibraryStore.js';
+import { getEngine, useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
+import { fetchMetadataHybrid } from '../utils/metadata-proxy.js';
 
 export interface AddBookmarkModalProps {
   isOpen?: boolean;
@@ -95,6 +95,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const storeTags = useLibraryStore((s) => s.tags);
   const storeIsVaultUnlocked = useLibraryStore((s) => s.isVaultUnlocked);
   const storeActiveSection = useLibraryStore((s) => s.activeSection);
+  const usePreviewProxy = useUIStore((s) => s.usePreviewProxy);
 
   const isOpen = props.isOpen !== undefined ? props.isOpen : storeIsOpen;
   const rawOnClose = props.onClose || storeCloseModal;
@@ -274,11 +275,17 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
 
     lastFetchedUrlRef.current = normalized;
     setIsFetchingPreview(true);
-    setAutofillStatus('Fetching preview directly from site…');
-    const result = await fetchHtmlMetadataLocally(normalized, {
+    const engine = getEngine();
+    const canProxy = !isVault && usePreviewProxy && Boolean(engine.getAuthToken());
+    setAutofillStatus(
+      canProxy ? 'Fetching preview (direct, proxy fallback)…' : 'Fetching preview directly from site…',
+    );
+    const result = await fetchMetadataHybrid(normalized, {
+      isVault,
+      useProxy: canProxy,
+      serverUrl: engine.getSyncServerUrl(),
+      authToken: engine.getAuthToken(),
       timeoutMs: 4500,
-      skipCacheRead: isVault,
-      skipCacheWrite: isVault,
     });
     setIsFetchingPreview(false);
     if (result.status === 'skipped') {
@@ -289,10 +296,12 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     if (result.status === 'failed') {
       setAutofillStatus(
         result.isCorsOrNetwork
-          ? 'Saved URL locally (site blocks direct browser fetch — extension captures full previews)'
-          : 'Filled from URL — use the extension for full metadata on this site',
+          ? canProxy
+            ? 'Filled from URL (site blocked preview fetch — save via extension for full metadata)'
+            : 'Site blocks direct fetch — enable Preview Fetch Proxy in Settings or use the extension'
+          : 'Filled from URL — use the extension to capture full metadata on this site',
       );
-      setTimeout(() => setAutofillStatus(null), 4500);
+      setTimeout(() => setAutofillStatus(null), 5000);
       return;
     }
 
@@ -310,7 +319,11 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       setPreviewImageUrl(extracted.previewImageUrl);
       setFailedPreviewImg(null);
     }
-    setAutofillStatus('Preview captured directly from site');
+    setAutofillStatus(
+      result.source === 'proxy'
+        ? 'Preview captured via stateless proxy'
+        : 'Preview captured directly from site',
+    );
     setTimeout(() => setAutofillStatus(null), 3000);
   };
 

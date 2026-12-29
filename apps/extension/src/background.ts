@@ -4,7 +4,12 @@
  * and schedules deferred work strictly via chrome.alarms.
  */
 
-import { LocalStoreEngine } from '@tessera/core';
+import {
+  LocalStoreEngine,
+  bookmarkNeedsMetadataBackfill,
+  parseHtmlMetadata,
+  runMetadataBackfill,
+} from '@tessera/core';
 
 import {
   ALLOWED_BRIDGE_ORIGIN_PATTERNS,
@@ -32,6 +37,7 @@ export const STORAGE_PREFIX = 'tessera_v1_';
 export const SAVE_PAGE_MENU_ID = 'tessera-save-page';
 export const SAVE_SELECTION_MENU_ID = 'tessera-save-selection';
 export const PERIODIC_SYNC_ALARM = 'tessera-periodic-sync';
+export const PERIODIC_ENRICH_ALARM = 'tessera-periodic-enrich';
 export const VAULT_AUTOLOCK_ALARM = 'tessera-vault-autolock';
 
 let lastWebHintSyncMs = 0;
@@ -58,6 +64,10 @@ const MAX_BACKOFF_MINUTES = 30;
 const SYNC_SCHEDULER_STATE_KEY = 'tessera_sync_scheduler_state';
 const BADGE_RESET_DELAY_MINUTES = 0.05;
 const DEFAULT_VAULT_AUTOLOCK_MINUTES = 5;
+const BG_ENRICH_COOLDOWN_KEY = 'tessera_bg_enrich_cooldown_v1';
+const BG_ENRICH_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const BG_ENRICH_BATCH_LIMIT = 5;
+const BG_ENRICH_MAX_TRACKED = 500;
 
 export interface SyncSchedulerState {
   consecutiveFailures: number;
@@ -371,6 +381,12 @@ export async function ensurePeriodicSyncAlarm(): Promise<void> {
   const existing = await chrome.alarms.get(PERIODIC_SYNC_ALARM);
   if (!existing) {
     await chrome.alarms.create(PERIODIC_SYNC_ALARM, {
+      periodInMinutes: PERIODIC_SYNC_MINUTES,
+    });
+  }
+  const existingEnrich = await chrome.alarms.get(PERIODIC_ENRICH_ALARM);
+  if (!existingEnrich) {
+    await chrome.alarms.create(PERIODIC_ENRICH_ALARM, {
       periodInMinutes: PERIODIC_SYNC_MINUTES,
     });
   }
@@ -854,9 +870,96 @@ async function runAuthenticatedSyncCycle(
   }
 }
 
+/**
+ * Zero-knowledge background enrichment inside the extension service worker.
+ * Uses the extension's existing HTTPS host permission to bypass CORS
+ * without ever routing URLs through Tessera's server. Tracks attempted IDs
+ * (opaque IDs only, never URLs) with a 24h cooldown so dead pages aren't retried.
+ */
+async function enrichMissingBookmarksInBackground(): Promise<void> {
+  if (!chrome.storage?.local) return;
+  const schedulerState = await getSyncSchedulerState();
+  if (schedulerState.upgradeRequired || Date.now() < schedulerState.nextAllowedAtMs) {
+    return;
+  }
+
+  let cooldownMap: Record<string, number> = {};
+  try {
+    const raw = await chrome.storage.local.get(BG_ENRICH_COOLDOWN_KEY);
+    const loaded = raw[BG_ENRICH_COOLDOWN_KEY];
+    if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
+      cooldownMap = loaded as Record<string, number>;
+    }
+  } catch {
+    cooldownMap = {};
+  }
+
+  const now = Date.now();
+  const prunedCooldown: Record<string, number> = {};
+  for (const [id, ts] of Object.entries(cooldownMap)) {
+    if (typeof ts === 'number' && now - ts < BG_ENRICH_COOLDOWN_MS) {
+      prunedCooldown[id] = ts;
+    }
+  }
+
+  const context = await hydrateBackgroundEngine();
+  try {
+    if (!context.engine.getAuthToken()) return;
+
+    const candidates = context.engine
+      .getBookmarks()
+      .filter(
+        (b) =>
+          !b.isVault &&
+          !b.deletedAt &&
+          !prunedCooldown[b.id] &&
+          bookmarkNeedsMetadataBackfill(b),
+      )
+      .slice(0, BG_ENRICH_BATCH_LIMIT);
+
+    if (candidates.length === 0) return;
+
+    for (const candidate of candidates) {
+      prunedCooldown[candidate.id] = now;
+    }
+    const entries = Object.entries(prunedCooldown).slice(-BG_ENRICH_MAX_TRACKED);
+    await chrome.storage.local
+      .set({ [BG_ENRICH_COOLDOWN_KEY]: Object.fromEntries(entries) })
+      .catch(() => {});
+
+    const summary = await runMetadataBackfill(candidates, {
+      concurrency: 2,
+      timeoutMs: 6_000,
+      parseHtml: parseHtmlMetadata,
+      cache: null,
+      applyPatch: async (bookmark, patch) => {
+        const updated = context.engine.updateBookmark(bookmark.id, patch);
+        return updated ? { success: true } : { success: false, error: 'Bookmark missing' };
+      },
+    });
+
+    if (summary.updated > 0) {
+      await context.adapter.flush();
+      const syncRes = await context.engine.sync();
+      await context.adapter.flush();
+      if (syncRes.success && syncRes.pushedCount > 0) {
+        await broadcastSyncHintToTabs();
+      }
+    }
+  } finally {
+    await context.adapter.flush();
+    context.engine.destroy();
+  }
+}
+
 export async function handleAlarm(alarm: chrome.alarms.Alarm): Promise<void> {
   if (alarm.name === PERIODIC_SYNC_ALARM) {
     await runAuthenticatedSyncCycle(true);
+    return;
+  }
+
+  if (alarm.name === PERIODIC_ENRICH_ALARM) {
+    await enrichMissingBookmarksInBackground().catch(() => {});
     return;
   }
 

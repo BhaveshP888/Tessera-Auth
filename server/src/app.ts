@@ -18,6 +18,7 @@ import { createCacheStore, type ICacheStore } from './cache/redis.js';
 import { createBlobStorage, type IBlobStorage } from './storage/r2.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import { registerMosaicRoutes } from './mosaics/routes.js';
+import { registerUnfurlRoutes } from './unfurl/routes.js';
 import { verifyActiveAccessToken } from './auth/session.js';
 import {
   InMemorySyncNotifier,
@@ -46,6 +47,9 @@ export interface BuildServerOptions {
   cache?: ICacheStore;
   blobStorage?: IBlobStorage | null;
   syncNotifier?: SyncNotifier;
+  unfurlFetchOverride?: (
+    url: string,
+  ) => Promise<{ finalUrl: string; contentType: string; html: string; statusCode: number }>;
 }
 
 export const buildServer = async (options: BuildServerOptions = {}) => {
@@ -759,6 +763,13 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     blobStorage,
     getAuthenticatedUser: getAuthenticatedUserFromHeader,
     enforceUserRateLimit,
+  });
+
+  // Opt-in stateless, zero-retention metadata preview proxy (SSRF-hardened, no persistence/logs)
+  registerUnfurlRoutes(app, {
+    getAuthenticatedUser: getAuthenticatedUserFromHeader,
+    enforceUserRateLimit,
+    fetchHtmlOverride: options.unfurlFetchOverride,
   });
 
   return app;
