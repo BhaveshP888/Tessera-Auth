@@ -17,8 +17,6 @@ import {
   ChevronDown,
   MoreHorizontal,
   Settings,
-  Wrench,
-  Share2,
   X,
 } from 'lucide-react';
 import { useLibraryStore } from '../store/useLibraryStore.js';
@@ -69,10 +67,8 @@ export const Header: React.FC<HeaderProps> = (props) => {
   const isMobile = useIsMobile();
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
-  const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement>(null);
-  const toolsMenuRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
   // Resolved values (store takes precedence, props used as fallbacks)
@@ -102,9 +98,6 @@ export const Header: React.FC<HeaderProps> = (props) => {
       if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
         setIsAccountMenuOpen(false);
       }
-      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
-        setIsToolsMenuOpen(false);
-      }
       if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setIsMoreMenuOpen(false);
       }
@@ -112,11 +105,10 @@ export const Header: React.FC<HeaderProps> = (props) => {
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsAccountMenuOpen(false);
-        setIsToolsMenuOpen(false);
         setIsMoreMenuOpen(false);
       }
     };
-    if (isAccountMenuOpen || isToolsMenuOpen || isMoreMenuOpen) {
+    if (isAccountMenuOpen || isMoreMenuOpen) {
       document.addEventListener('mousedown', handleOutsideClick);
       window.addEventListener('keydown', handleEscape);
     }
@@ -124,7 +116,7 @@ export const Header: React.FC<HeaderProps> = (props) => {
       document.removeEventListener('mousedown', handleOutsideClick);
       window.removeEventListener('keydown', handleEscape);
     };
-  }, [isAccountMenuOpen, isToolsMenuOpen, isMoreMenuOpen]);
+  }, [isAccountMenuOpen, isMoreMenuOpen]);
 
   // Global hotkeys ('/' to focus search, 'Cmd+K' / 'Ctrl+K' for command palette)
   useEffect(() => {
@@ -436,140 +428,6 @@ export const Header: React.FC<HeaderProps> = (props) => {
               </span>
             )}
           </button>
-
-          {/* Tools Menu (Audit Log, Master Key) */}
-          <div style={{ position: 'relative' }} ref={toolsMenuRef}>
-            <button
-              type="button"
-              onClick={() => setIsToolsMenuOpen((prev) => !prev)}
-              aria-expanded={isToolsMenuOpen}
-              aria-haspopup="menu"
-              title="Tools (Audit Log, Master Key)"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '6px 9px',
-                borderRadius: 'var(--radius-sm)',
-                background: isToolsMenuOpen ? 'var(--surface-active)' : 'var(--surface)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-secondary)',
-                fontSize: '12px',
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-            >
-              <Wrench size={13} />
-              <span>Tools</span>
-              <ChevronDown size={12} style={{ color: 'var(--text-muted)' }} />
-            </button>
-
-            {isToolsMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Tools"
-                style={{
-                  position: 'absolute',
-                  top: 'calc(100% + 6px)',
-                  right: 0,
-                  minWidth: '210px',
-                  background: 'var(--surface-elevated)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius-md)',
-                  boxShadow: 'var(--shadow-lg)',
-                  padding: '5px',
-                  zIndex: 60,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '2px',
-                }}
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsToolsMenuOpen(false);
-                    useUIStore.getState().openCreateMosaicModal(null);
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '7px 9px',
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'transparent',
-                    border: 'none',
-                    color: 'var(--text-primary)',
-                    fontSize: '12px',
-                    cursor: 'pointer',
-                    width: '100%',
-                    textAlign: 'left',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                >
-                  <Share2 size={13} style={{ color: 'var(--text-muted)' }} />
-                  <span>New Mosaic</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsToolsMenuOpen(false);
-                    onOpenAuditModal();
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '7px 9px',
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'transparent',
-                    border: 'none',
-                    color: 'var(--text-primary)',
-                    fontSize: '12px',
-                    cursor: 'pointer',
-                    width: '100%',
-                    textAlign: 'left',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                >
-                  <Shield size={13} style={{ color: 'var(--text-muted)' }} />
-                  <span>Local Audit Log</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsToolsMenuOpen(false);
-                    onOpenKeyModal();
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    padding: '7px 9px',
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'transparent',
-                    border: 'none',
-                    color: 'var(--text-primary)',
-                    fontSize: '12px',
-                    cursor: 'pointer',
-                    width: '100%',
-                    textAlign: 'left',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--surface-hover)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                >
-                  <Key size={13} style={{ color: 'var(--text-muted)' }} />
-                  <span>Master Encryption Key</span>
-                </button>
-              </div>
-            )}
-          </div>
         </div>
 
         {/* Mobile Search Button */}

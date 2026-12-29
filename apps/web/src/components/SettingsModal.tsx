@@ -14,6 +14,7 @@ import {
   Trash2,
   Search,
   Share2,
+  Key,
   Info,
 } from 'lucide-react';
 import { TESSERA_THEMES } from '../styles/themes.js';
@@ -92,9 +93,9 @@ const TAB_META: Array<{
   {
     id: 'data',
     label: 'Data & Storage',
-    subtitle: 'Backups, browser HTML/CSV imports, Markdown export, and local audit log.',
+    subtitle: 'Backups, browser HTML/CSV imports, Markdown export, master key, and local audit log.',
     icon: <Database size={15} />,
-    keywords: 'data storage backup json restore import export html csv markdown raindrop pocket extension audit log',
+    keywords: 'data storage backup json restore import export html csv markdown raindrop pocket extension audit log master encryption key security',
   },
   {
     id: 'mosaics',
@@ -869,6 +870,7 @@ export const SettingsModal: React.FC = () => {
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: '12px',
+                        borderBottom: '1px solid var(--border)',
                       }}
                     >
                       <div>
@@ -880,6 +882,27 @@ export const SettingsModal: React.FC = () => {
                       <button type="button" style={secondaryBtnStyle} onClick={() => openModal('audit')}>
                         <Shield size={13} />
                         <span>Open Log</span>
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>Master Encryption Key</div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          View, back up, or import the 256-bit key that encrypts your library.
+                        </div>
+                      </div>
+                      <button type="button" style={secondaryBtnStyle} onClick={() => openModal('key')}>
+                        <Key size={13} />
+                        <span>Manage Key</span>
                       </button>
                     </div>
                   </div>
