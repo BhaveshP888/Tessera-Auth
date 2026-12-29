@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { VectorClockSchema } from './bookmarks.js';
+import { HlcTimestampSchema, VectorClockSchema } from './bookmarks.js';
 
 /**
  * Supported sync entity types.
@@ -11,8 +11,25 @@ export const SyncEntityTypeSchema = z.enum([
   'collection',
   'tombstone',
   'vault_config',
+  'user_prefs',
 ]);
 export type SyncEntityType = z.infer<typeof SyncEntityTypeSchema>;
+
+/**
+ * End-to-end encrypted user UI/behavior preferences synced across authenticated devices.
+ * Never readable by the relay server.
+ */
+export const UserPreferencesSchema = z.object({
+  theme: z.string().min(1).max(64).optional(),
+  uiFont: z.string().min(1).max(64).optional(),
+  monoFont: z.string().min(1).max(64).optional(),
+  viewLayout: z.enum(['grid', 'gallery', 'list', 'table']).optional(),
+  showPreviewImages: z.boolean().optional(),
+  usePreviewProxy: z.boolean().optional(),
+  updatedAt: z.string().datetime().optional(),
+  hlc: HlcTimestampSchema.optional(),
+});
+export type UserPreferences = z.infer<typeof UserPreferencesSchema>;
 
 /**
  * Opaque encrypted sync delta passed to the server relay.

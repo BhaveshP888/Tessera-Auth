@@ -5,6 +5,7 @@ import type {
   SyncDelta,
   Tag,
   TagClockEntry,
+  UserPreferences,
   VaultConfig,
 } from '@tessera/schemas';
 import { buildDeltaAad, deriveRecordKey, sealRecord, unsealRecord } from '../crypto/index.js';
@@ -146,6 +147,7 @@ export interface BookmarkPatchPayload {
 }
 
 export const VAULT_CONFIG_ENTITY_ID = 'vault-config';
+export const USER_PREFS_ENTITY_ID = 'user-prefs';
 
 export interface ReconcileParams {
   deltas: SyncDelta[];
@@ -155,6 +157,9 @@ export interface ReconcileParams {
   localVaultConfigUpdatedAt?: string;
   localVaultConfigHlc?: HlcTimestamp;
   allowSelfVaultRestore?: boolean;
+  localUserPrefsUpdatedAt?: string;
+  localUserPrefsHlc?: HlcTimestamp;
+  allowSelfPrefsRestore?: boolean;
   evictUndecryptable?: boolean;
   masterKey: Uint8Array;
   vaultMasterKey: Uint8Array | null;
@@ -168,6 +173,9 @@ export interface ReconcileResult {
   updatedVaultConfig?: VaultConfig;
   vaultConfigUpdatedAt?: string;
   vaultConfigHlc?: HlcTimestamp;
+  updatedUserPreferences?: UserPreferences;
+  userPrefsUpdatedAt?: string;
+  userPrefsHlc?: HlcTimestamp;
   deferredVaultDeltas: SyncDelta[];
   pulledCount: number;
   changedBookmarkIds?: string[];
@@ -714,6 +722,43 @@ export class MutationLog {
   }
 
   /**
+   * Creates an encrypted HLC-stamped delta for synced user UI preferences.
+   */
+  public recordUserPreferencesMutation(params: {
+    preferences: UserPreferences;
+    masterKey: Uint8Array;
+    deviceId: string;
+  }): SyncDelta {
+    const { preferences, masterKey, deviceId } = params;
+    const hlc = this.nextHlc(deviceId);
+    const now = new Date(hlc.physical).toISOString();
+    const payload: UserPreferences = {
+      ...preferences,
+      updatedAt: now,
+      hlc,
+    };
+
+    const prefsKey = deriveRecordKey(masterKey, USER_PREFS_ENTITY_ID);
+    const sealed = sealRecord(
+      prefsKey,
+      payload,
+      buildDeltaAad('user_prefs', USER_PREFS_ENTITY_ID),
+    );
+
+    return {
+      id: crypto.randomUUID(),
+      entityType: 'user_prefs',
+      entityId: USER_PREFS_ENTITY_ID,
+      deviceId,
+      lamportTs: hlc.logical,
+      vectorClock: { [deviceId]: hlc.logical || 1 },
+      ciphertext: sealed.ciphertext,
+      nonce: sealed.nonce,
+      createdAt: now,
+    };
+  }
+
+  /**
    * Reconciles remote SyncDeltas against local bookmarks, collections, tags, and vault config.
    */
   public reconcileRemoteDeltas(params: ReconcileParams): ReconcileResult {
@@ -779,6 +824,9 @@ export class MutationLog {
     let updatedVaultConfig: VaultConfig | undefined;
     let vaultConfigUpdatedAt = localVaultConfigUpdatedAt;
     let vaultConfigHlc = localVaultConfigHlc;
+    let updatedUserPreferences: UserPreferences | undefined;
+    let userPrefsUpdatedAt = params.localUserPrefsUpdatedAt;
+    let userPrefsHlc = params.localUserPrefsHlc;
     const deferredVaultDeltas: SyncDelta[] = [];
     let pulledCount = 0;
 
@@ -838,11 +886,14 @@ export class MutationLog {
 
     const allowSelfVaultRestore =
       params.allowSelfVaultRestore ?? (!localVaultConfigUpdatedAt && !localVaultConfigHlc);
+    const allowSelfPrefsRestore =
+      params.allowSelfPrefsRestore ?? (!userPrefsUpdatedAt && !userPrefsHlc);
 
     for (const delta of deltas) {
       if (
         delta.deviceId === deviceId &&
-        !(allowSelfVaultRestore && delta.entityType === 'vault_config')
+        !(allowSelfVaultRestore && delta.entityType === 'vault_config') &&
+        !(allowSelfPrefsRestore && delta.entityType === 'user_prefs')
       ) {
         continue;
       }
@@ -884,6 +935,46 @@ export class MutationLog {
           }
         } catch (err) {
           console.warn('[MutationLog] Failed to unseal vault_config delta:', err);
+        }
+        continue;
+      }
+
+      // 0.25. Handle E2EE User Preferences deltas (HLC LWW)
+      if (delta.entityType === 'user_prefs') {
+        try {
+          const prefsKey = deriveRecordKey(masterKey, USER_PREFS_ENTITY_ID);
+          const unsealedPrefs = unsealRecord<UserPreferences>(
+            prefsKey,
+            delta.ciphertext,
+            delta.nonce,
+            buildDeltaAad(delta.entityType, delta.entityId),
+          );
+          if (unsealedPrefs.data) {
+            const incomingPrefs = unsealedPrefs.data;
+            const incomingTs = incomingPrefs.updatedAt || delta.createdAt;
+            const incomingHlc =
+              incomingPrefs.hlc ?? hlcFromLegacyTimestamp(incomingTs, delta.deviceId, delta.lamportTs);
+            this.hlc = receiveHlc(this.hlc, incomingHlc);
+
+            const currentHlc =
+              userPrefsHlc ??
+              (userPrefsUpdatedAt
+                ? hlcFromLegacyTimestamp(userPrefsUpdatedAt, deviceId, 0)
+                : undefined);
+
+            if (!currentHlc || compareHlc(incomingHlc, currentHlc) > 0) {
+              updatedUserPreferences = {
+                ...incomingPrefs,
+                updatedAt: incomingTs,
+                hlc: incomingHlc,
+              };
+              userPrefsUpdatedAt = incomingTs;
+              userPrefsHlc = incomingHlc;
+              pulledCount++;
+            }
+          }
+        } catch (err) {
+          console.warn('[MutationLog] Failed to unseal user_prefs delta:', err);
         }
         continue;
       }
@@ -1480,6 +1571,9 @@ export class MutationLog {
       updatedCollections: collections,
       updatedTags: tags,
       ...(updatedVaultConfig ? { updatedVaultConfig, vaultConfigUpdatedAt, vaultConfigHlc } : {}),
+      ...(updatedUserPreferences
+        ? { updatedUserPreferences, userPrefsUpdatedAt, userPrefsHlc }
+        : {}),
       deferredVaultDeltas,
       pulledCount,
       changedBookmarkIds: Array.from(changedBookmarkIdSet),

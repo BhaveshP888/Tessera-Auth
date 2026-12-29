@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import type { Bookmark } from '@tessera/schemas';
-import { applyTheme, getStoredTheme, type TesseraThemeId } from '../styles/themes.js';
+import type { Bookmark, UserPreferences } from '@tessera/schemas';
+import { applyTheme, getStoredTheme, isTesseraThemeId, type TesseraThemeId } from '../styles/themes.js';
 import {
   applyMonoFont,
   applyUiFont,
@@ -103,7 +103,18 @@ export interface UIState {
   setMonoFont: (font: TesseraMonoFontId) => void;
   setShowPreviewImages: (show: boolean) => void;
   setUsePreviewProxy: (enabled: boolean) => void;
+  hydrateFromSyncedPreferences: (prefs: UserPreferences) => void;
 }
+
+type PreferenceSyncListener = (patch: Omit<UserPreferences, 'updatedAt' | 'hlc'>) => void;
+let preferenceSyncListener: PreferenceSyncListener | null = null;
+
+export function registerPreferenceSyncListener(listener: PreferenceSyncListener | null): void {
+  preferenceSyncListener = listener;
+}
+
+const VALID_UI_FONTS = new Set<string>(['inter', 'geist', 'ibm-plex-sans', 'plus-jakarta-sans', 'system']);
+const VALID_MONO_FONTS = new Set<string>(['jetbrains-mono', 'geist-mono', 'system-mono']);
 
 const initialTheme = getStoredTheme();
 const initialUiFont = getStoredUiFont();
@@ -138,6 +149,7 @@ export const useUIStore = create<UIState>()((set) => ({
       // Ignore storage access errors.
     }
     set({ viewLayout });
+    preferenceSyncListener?.({ viewLayout });
   },
   openModal: (activeModal) => set({ activeModal, editingBookmark: null }),
   openAddBookmarkModal: (bookmark = null) =>
@@ -168,14 +180,17 @@ export const useUIStore = create<UIState>()((set) => ({
   setTheme: (theme) => {
     applyTheme(theme);
     set({ theme });
+    preferenceSyncListener?.({ theme });
   },
   setUiFont: (uiFont) => {
     applyUiFont(uiFont);
     set({ uiFont });
+    preferenceSyncListener?.({ uiFont });
   },
   setMonoFont: (monoFont) => {
     applyMonoFont(monoFont);
     set({ monoFont });
+    preferenceSyncListener?.({ monoFont });
   },
   setShowPreviewImages: (showPreviewImages) => {
     try {
@@ -184,6 +199,7 @@ export const useUIStore = create<UIState>()((set) => ({
       // Ignore storage access errors.
     }
     set({ showPreviewImages });
+    preferenceSyncListener?.({ showPreviewImages });
   },
   setUsePreviewProxy: (usePreviewProxy) => {
     try {
@@ -192,5 +208,56 @@ export const useUIStore = create<UIState>()((set) => ({
       // Ignore storage access errors.
     }
     set({ usePreviewProxy });
+    preferenceSyncListener?.({ usePreviewProxy });
+  },
+  hydrateFromSyncedPreferences: (prefs) => {
+    set((state) => {
+      const next: Partial<UIState> = {};
+      if (prefs.theme && isTesseraThemeId(prefs.theme) && prefs.theme !== state.theme) {
+        applyTheme(prefs.theme);
+        next.theme = prefs.theme;
+      }
+      if (prefs.uiFont && VALID_UI_FONTS.has(prefs.uiFont) && prefs.uiFont !== state.uiFont) {
+        const uiFont = prefs.uiFont as TesseraUiFontId;
+        applyUiFont(uiFont);
+        next.uiFont = uiFont;
+      }
+      if (prefs.monoFont && VALID_MONO_FONTS.has(prefs.monoFont) && prefs.monoFont !== state.monoFont) {
+        const monoFont = prefs.monoFont as TesseraMonoFontId;
+        applyMonoFont(monoFont);
+        next.monoFont = monoFont;
+      }
+      if (prefs.viewLayout && VALID_VIEW_LAYOUTS.has(prefs.viewLayout) && prefs.viewLayout !== state.viewLayout) {
+        try {
+          localStorage.setItem(VIEW_LAYOUT_KEY, prefs.viewLayout);
+        } catch {
+          // Ignore storage access errors.
+        }
+        next.viewLayout = prefs.viewLayout;
+      }
+      if (
+        typeof prefs.showPreviewImages === 'boolean' &&
+        prefs.showPreviewImages !== state.showPreviewImages
+      ) {
+        try {
+          localStorage.setItem(PREVIEW_IMAGES_KEY, prefs.showPreviewImages ? '1' : '0');
+        } catch {
+          // Ignore storage access errors.
+        }
+        next.showPreviewImages = prefs.showPreviewImages;
+      }
+      if (
+        typeof prefs.usePreviewProxy === 'boolean' &&
+        prefs.usePreviewProxy !== state.usePreviewProxy
+      ) {
+        try {
+          localStorage.setItem(PREVIEW_PROXY_KEY, prefs.usePreviewProxy ? '1' : '0');
+        } catch {
+          // Ignore storage access errors.
+        }
+        next.usePreviewProxy = prefs.usePreviewProxy;
+      }
+      return Object.keys(next).length > 0 ? next : state;
+    });
   },
 }));

@@ -13,6 +13,7 @@ import type {
   UpdateBookmarkInput,
   VaultConfig,
   User,
+  UserPreferences,
 } from '@tessera/schemas';
 import { sha256 } from '@noble/hashes/sha256';
 import {
@@ -472,6 +473,7 @@ export class LocalStoreEngine {
   private gistDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   private vaultConfig: VaultConfig = { ...DEFAULT_VAULT_CONFIG };
+  private userPreferences: UserPreferences = {};
   private autoLockTimer: ReturnType<typeof setTimeout> | null = null;
   private isUnlockingVault = false;
   private vaultConfigGeneration = 0;
@@ -652,6 +654,7 @@ export class LocalStoreEngine {
     this.vaultConfig = this.safeJsonParse<VaultConfig>('vaultConfig', {
       ...DEFAULT_VAULT_CONFIG,
     });
+    this.userPreferences = this.safeJsonParse<UserPreferences>('userPreferences', {});
     const rawCursor = this.safeJsonParse<number>('syncCursor', 0);
     this.syncCursor =
       typeof rawCursor === 'number' && Number.isFinite(rawCursor) && rawCursor >= 0
@@ -973,6 +976,40 @@ export class LocalStoreEngine {
       delta,
     ];
     this.persist('pendingDeltas', this.pendingDeltas);
+  }
+
+  public getUserPreferences(): UserPreferences {
+    return { ...this.userPreferences };
+  }
+
+  public updateUserPreferences(
+    patch: Omit<UserPreferences, 'updatedAt' | 'hlc'>,
+  ): UserPreferences {
+    const merged: UserPreferences = {
+      ...this.userPreferences,
+      ...patch,
+    };
+    const delta = this.mutationLog.recordUserPreferencesMutation({
+      preferences: merged,
+      masterKey: this.masterKey,
+      deviceId: this.deviceId,
+    });
+    this.userPreferences = {
+      ...merged,
+      updatedAt: delta.createdAt,
+      hlc: this.mutationLog.getHlc(),
+    };
+    this.persist('userPreferences', this.userPreferences);
+    this.persist('lastHlc', this.mutationLog.getHlc());
+    if (this.authToken) {
+      this.pendingDeltas = [
+        ...this.pendingDeltas.filter((d) => d.entityType !== 'user_prefs'),
+        delta,
+      ];
+      this.persist('pendingDeltas', this.pendingDeltas);
+    }
+    this.notify();
+    return { ...this.userPreferences };
   }
 
   private applyRemoteVaultConfig(incoming: VaultConfig): void {
@@ -2609,6 +2646,8 @@ export class LocalStoreEngine {
     this.mutationLog.setPurgedClocks({});
 
     this.vaultConfig = { ...DEFAULT_VAULT_CONFIG };
+    this.userPreferences = {};
+    this.storage.removeItem(`${this.prefix}userPreferences`);
     this.gistConfig = {
       token: '',
       gistId: null,
@@ -4516,6 +4555,8 @@ export class LocalStoreEngine {
               localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
               localVaultConfigHlc: this.vaultConfig.hlc,
               allowSelfVaultRestore,
+              localUserPrefsUpdatedAt: this.userPreferences.updatedAt,
+              localUserPrefsHlc: this.userPreferences.hlc,
               masterKey: this.masterKey,
               vaultMasterKey: this.vaultSession.isUnlocked()
                 ? this.vaultSession.getVaultMasterKey()!
@@ -4529,6 +4570,10 @@ export class LocalStoreEngine {
             this.tags = result.updatedTags;
             if (result.updatedVaultConfig) {
               this.applyRemoteVaultConfig(result.updatedVaultConfig);
+            }
+            if (result.updatedUserPreferences) {
+              this.userPreferences = { ...result.updatedUserPreferences };
+              this.persist('userPreferences', this.userPreferences);
             }
             if (result.deferredVaultDeltas.length > 0) {
               const seenIds = new Set(this.deferredVaultDeltas.map((d) => d.id));

@@ -30,7 +30,7 @@ import {
   onStorageWriteError,
 } from './engine-runtime.js';
 import { DEMO_BOOKMARK_PREFIX, createDemoLibraryPayload } from './demo-data.js';
-import { useUIStore } from './useUIStore.js';
+import { registerPreferenceSyncListener, useUIStore } from './useUIStore.js';
 import { fetchMetadataHybrid } from '../utils/metadata-proxy.js';
 
 const DEMO_DISMISSED_KEY = `${STORAGE_PREFIX}demoDismissed`;
@@ -992,7 +992,18 @@ if (typeof window !== 'undefined') {
 
   // Strip demo bookmarks automatically whenever a user becomes authenticated
   // so demo data never mixes into or syncs with a real cloud account.
+  // Also hydrate E2EE synced UI preferences on pull/login without echoing mutations back.
   let wasAuthed = Boolean(engine.getAuthToken());
+  let lastAppliedPrefsStamp = engine.getUserPreferences().updatedAt ?? '';
+
+  registerPreferenceSyncListener((patch) => {
+    if (!engine.getAuthToken()) return;
+    const updated = engine.updateUserPreferences(patch);
+    if (updated.updatedAt) {
+      lastAppliedPrefsStamp = updated.updatedAt;
+    }
+  });
+
   engine.subscribe(() => {
     const isAuthed = Boolean(engine.getAuthToken());
     if (isAuthed && !wasAuthed) {
@@ -1000,6 +1011,11 @@ if (typeof window !== 'undefined') {
       if (hasDemo) {
         engine.clearDemoData();
       }
+    }
+    const prefs = engine.getUserPreferences();
+    if (prefs.updatedAt && prefs.updatedAt !== lastAppliedPrefsStamp) {
+      lastAppliedPrefsStamp = prefs.updatedAt;
+      useUIStore.getState().hydrateFromSyncedPreferences(prefs);
     }
     wasAuthed = isAuthed;
   });
