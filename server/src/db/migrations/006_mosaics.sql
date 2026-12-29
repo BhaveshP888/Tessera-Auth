@@ -4,7 +4,7 @@
 
 CREATE TABLE IF NOT EXISTS mosaics (
   id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   ciphertext TEXT,
   nonce TEXT,
   owner_meta_ciphertext TEXT,
