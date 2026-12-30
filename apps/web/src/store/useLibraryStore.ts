@@ -20,6 +20,7 @@ import {
   getCollectionDescendantIds,
   getEffectiveBookmarkKind,
   type GistConfig,
+  type ExportBackupOptions,
   type FullBackupPayload,
   type VaultUnlockResult,
 } from '@tessera/core';
@@ -438,7 +439,7 @@ export interface LibraryState {
     reason?: 'already_syncing' | 'lock_busy';
     error?: string;
   }>;
-  exportFullBackup: () => FullBackupPayload;
+  exportFullBackup: (options?: ExportBackupOptions) => FullBackupPayload;
   restoreFullBackup: (
     backup: FullBackupPayload,
   ) => Promise<{ success: boolean; restoredCount: number; error?: string }>;
@@ -874,8 +875,8 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     return res;
   },
 
-  exportFullBackup: () => {
-    return engine.exportBackup();
+  exportFullBackup: (options) => {
+    return engine.exportBackup(options);
   },
 
   restoreFullBackup: async (backup) => {

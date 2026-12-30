@@ -1,6 +1,11 @@
 import React, { useState, useRef } from 'react';
-import { X, Puzzle, Play, CheckCircle, AlertTriangle, ShieldCheck, Download, Upload, FileCode } from 'lucide-react';
+import { X, Puzzle, Play, CheckCircle, AlertTriangle, ShieldCheck, Download, Upload, FileCode, Lock } from 'lucide-react';
 import type { ExtensionManifest, Bookmark, Tag, Collection } from '@tessera/schemas';
+import {
+  decryptFullBackup,
+  encryptFullBackup,
+  isEncryptedTesseraBackup,
+} from '@tessera/core';
 import {
   detectBookmarkFormat,
   exportToNetscapeHtml,
@@ -67,6 +72,14 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
   const [importInput, setImportInput] = useState('');
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
+  const [showEncryptPanel, setShowEncryptPanel] = useState(false);
+  const [encryptPassphrase, setEncryptPassphrase] = useState('');
+  const [encryptPassphraseConfirm, setEncryptPassphraseConfirm] = useState('');
+  const [isEncryptingBackup, setIsEncryptingBackup] = useState(false);
+  const [showPlainExportPanel, setShowPlainExportPanel] = useState(false);
+  const [includeSealedVaultInPlain, setIncludeSealedVaultInPlain] = useState(false);
+  const [pendingEncryptedRaw, setPendingEncryptedRaw] = useState<string | null>(null);
+  const [restorePassphrase, setRestorePassphrase] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const backupFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -110,30 +123,119 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
     reader.readAsText(file);
   };
 
-  const handleExportFullBackup = () => {
-    try {
-      const payload = exportFullBackup();
-      const json = JSON.stringify(payload, null, 2);
-      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `tessera-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+  const triggerFileDownload = (content: string, filename: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
+  const handleExportEncryptedBackup = async () => {
+    if (encryptPassphrase !== encryptPassphraseConfirm) {
+      setExecutionOutput('Backup Export Error: Passphrases do not match.');
+      return;
+    }
+    setIsEncryptingBackup(true);
+    setExecutionOutput(null);
+    try {
+      const payload = exportFullBackup({ includeSecretsAndVault: true });
+      const encrypted = await encryptFullBackup(payload, encryptPassphrase);
+      if (!encrypted.success) {
+        setExecutionOutput(`Backup Export Error: ${encrypted.error}`);
+        return;
+      }
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerFileDownload(
+        JSON.stringify(encrypted.envelope),
+        `tessera-backup-${dateStr}.tessera`,
+        'application/octet-stream',
+      );
+      const rawKb = Math.max(1, Math.round(encrypted.rawBytes / 1024));
+      const encKb = Math.max(1, Math.round(encrypted.encryptedBytes / 1024));
       onLogAudit('export_data', 'success', {
-        format: 'tessera_json',
+        format: 'tessera_encrypted',
+        compression: encrypted.envelope.compression,
         bookmarks: payload.bookmarks.length,
         collections: payload.collections.length,
       });
+      setEncryptPassphrase('');
+      setEncryptPassphraseConfirm('');
+      setShowEncryptPanel(false);
       setExecutionOutput(
-        `Exported full Tessera backup (${payload.bookmarks.length} bookmark(s), ${payload.collections.length} collection(s), ${payload.tags.length} tag(s)). Preserves pinned, favorites, notes, empty subcollections, icons, colors, and sealed Vault items.`,
+        `Exported encrypted .tessera backup (${encKb} KB encrypted from ${rawKb} KB JSON, ${encrypted.envelope.compression}). Includes Library, notes, preferences, Master Key, and sealed Private Vault.`,
       );
     } catch (err) {
       const msg = (err as Error).message;
       setExecutionOutput(`Backup Export Error: ${msg}`);
-      onLogAudit('export_data', 'error', { format: 'tessera_json' }, msg);
+      onLogAudit('export_data', 'error', { format: 'tessera_encrypted' }, msg);
+    } finally {
+      setIsEncryptingBackup(false);
+    }
+  };
+
+  const handleExportPlainJsonBackup = () => {
+    try {
+      const payload = exportFullBackup({
+        includeSecretsAndVault: false,
+        includeVault: includeSealedVaultInPlain,
+      });
+      const json = JSON.stringify(payload, null, 2);
+      triggerFileDownload(
+        json,
+        `tessera-export-${new Date().toISOString().slice(0, 10)}.json`,
+        'application/json;charset=utf-8',
+      );
+      setShowPlainExportPanel(false);
+      onLogAudit('export_data', 'success', {
+        format: 'tessera_json_plain',
+        includeVault: includeSealedVaultInPlain,
+        bookmarks: payload.bookmarks.length,
+        collections: payload.collections.length,
+      });
+      setExecutionOutput(
+        `Exported unencrypted JSON (${payload.bookmarks.length} bookmark(s), ${payload.collections.length} collection(s)). Master Key and vaultConfig omitted${includeSealedVaultInPlain ? '; sealed Vault items included' : '; Private Vault excluded'}.`,
+      );
+    } catch (err) {
+      const msg = (err as Error).message;
+      setExecutionOutput(`Backup Export Error: ${msg}`);
+      onLogAudit('export_data', 'error', { format: 'tessera_json_plain' }, msg);
+    }
+  };
+
+  const applyRestoredPayload = async (
+    payload: ReturnType<typeof exportFullBackup>,
+    formatLabel: string,
+  ) => {
+    const res = await restoreFullBackup(payload);
+    if (!res.success) {
+      setExecutionOutput(`Restore Error: ${res.error || 'Failed to restore backup.'}`);
+    } else {
+      setExecutionOutput(
+        `Restored ${res.restoredCount} bookmark(s) from ${formatLabel} with full fidelity (pinned, favorites, notes, collections, icons, tags, and Vault items if included).`,
+      );
+    }
+  };
+
+  const handleDecryptAndRestore = async () => {
+    if (!pendingEncryptedRaw) return;
+    setIsRestoringBackup(true);
+    setExecutionOutput(null);
+    try {
+      const dec = await decryptFullBackup(pendingEncryptedRaw, restorePassphrase);
+      if (!dec.success) {
+        setExecutionOutput(`Restore Error: ${dec.error}`);
+        return;
+      }
+      setPendingEncryptedRaw(null);
+      setRestorePassphrase('');
+      await applyRestoredPayload(dec.payload, 'encrypted .tessera backup');
+    } catch (err) {
+      setExecutionOutput(`Restore Error: ${(err as Error).message}`);
+    } finally {
+      setIsRestoringBackup(false);
     }
   };
 
@@ -142,6 +244,8 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
     if (!file) return;
     e.target.value = '';
     setIsRestoringBackup(true);
+    setPendingEncryptedRaw(null);
+    setRestorePassphrase('');
     setExecutionOutput(null);
 
     const reader = new FileReader();
@@ -149,21 +253,21 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
       try {
         const raw = String(event.target?.result ?? '');
         const parsed = JSON.parse(raw) as unknown;
+        if (isEncryptedTesseraBackup(parsed)) {
+          setPendingEncryptedRaw(raw);
+          setExecutionOutput(
+            `Detected encrypted .tessera backup (${file.name}). Enter your backup passphrase below to decrypt and restore.`,
+          );
+          return;
+        }
         if (
           !parsed ||
           typeof parsed !== 'object' ||
           !Array.isArray((parsed as { bookmarks?: unknown }).bookmarks)
         ) {
-          throw new Error('Invalid Tessera backup JSON file.');
+          throw new Error('Invalid Tessera backup file (.tessera or .json).');
         }
-        const res = await restoreFullBackup(parsed as ReturnType<typeof exportFullBackup>);
-        if (!res.success) {
-          setExecutionOutput(`Restore Error: ${res.error || 'Failed to restore backup.'}`);
-        } else {
-          setExecutionOutput(
-            `Restored ${res.restoredCount} bookmark(s) with full fidelity (pinned, favorites, notes, collections, icons, tags, and Vault items).`,
-          );
-        }
+        await applyRestoredPayload(parsed as ReturnType<typeof exportFullBackup>, 'JSON backup');
       } catch (err) {
         setExecutionOutput(`Restore Error: ${(err as Error).message}`);
       } finally {
@@ -417,15 +521,16 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
                   </span>
                 </div>
                 <p style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '3px', lineHeight: 1.4 }}>
-                  Lossless Tessera-to-Tessera backup: preserves pinned, favorites, archived, notes,
-                  empty subcollections, icons, colors, highlights, and sealed Private Vault items.
+                  Compressed, Argon2id + XChaCha20-Poly1305 encrypted <code>.tessera</code> backup
+                  (includes everything including sealed Private Vault &amp; Master Key), or portable
+                  unencrypted JSON (omits Master Key &amp; Private Vault by default).
                 </p>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flexShrink: 0 }}>
                 <input
                   type="file"
                   ref={backupFileInputRef}
-                  accept=".json,application/json"
+                  accept=".tessera,.json,application/json"
                   onChange={handleRestoreFullBackupFile}
                   style={{ display: 'none' }}
                 />
@@ -449,11 +554,14 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
                   }}
                 >
                   <Upload size={12} />
-                  <span>{isRestoringBackup ? 'Restoring...' : 'Restore JSON'}</span>
+                  <span>{isRestoringBackup ? 'Restoring...' : 'Restore'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={handleExportFullBackup}
+                  onClick={() => {
+                    setShowPlainExportPanel(false);
+                    setShowEncryptPanel((v) => !v);
+                  }}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -469,11 +577,225 @@ export const ExtensionManagerModal: React.FC<ExtensionManagerModalProps> = (prop
                     whiteSpace: 'nowrap',
                   }}
                 >
+                  <Lock size={12} />
+                  <span>Export Encrypted</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEncryptPanel(false);
+                    setShowPlainExportPanel((v) => !v);
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '6px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--surface-hover)',
+                    border: '1px solid var(--border)',
+                    fontSize: '11.5px',
+                    fontWeight: 500,
+                    color: 'var(--text-secondary)',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
                   <Download size={12} />
-                  <span>Export JSON</span>
+                  <span>Plain JSON</span>
                 </button>
               </div>
             </div>
+
+            {showEncryptPanel && (
+              <div
+                style={{
+                  marginTop: '12px',
+                  paddingTop: '12px',
+                  borderTop: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                  Choose a backup passphrase (min 12 chars, not purely numeric). Without it, this file cannot be decrypted.
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Backup passphrase"
+                    value={encryptPassphrase}
+                    onChange={(e) => setEncryptPassphrase(e.target.value)}
+                    style={{
+                      flex: 1,
+                      minWidth: '160px',
+                      padding: '6px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-primary)',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Confirm passphrase"
+                    value={encryptPassphraseConfirm}
+                    onChange={(e) => setEncryptPassphraseConfirm(e.target.value)}
+                    style={{
+                      flex: 1,
+                      minWidth: '160px',
+                      padding: '6px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-primary)',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={isEncryptingBackup || !encryptPassphrase}
+                    onClick={() => void handleExportEncryptedBackup()}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--accent)',
+                      color: 'var(--accent-contrast)',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      border: 'none',
+                      cursor: isEncryptingBackup ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    {isEncryptingBackup ? 'Encrypting...' : 'Download .tessera'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {showPlainExportPanel && (
+              <div
+                style={{
+                  marginTop: '12px',
+                  paddingTop: '12px',
+                  borderTop: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ fontSize: '11.5px', color: '#fcd34d' }}>
+                  Unencrypted JSON is readable by anyone with the file. Your Master Key and vaultConfig are always omitted.
+                </div>
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '7px',
+                    fontSize: '12px',
+                    color: 'var(--text-secondary)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={includeSealedVaultInPlain}
+                    onChange={(e) => setIncludeSealedVaultInPlain(e.target.checked)}
+                  />
+                  <span>Include sealed Private Vault items (ciphertext only)</span>
+                </label>
+                <div>
+                  <button
+                    type="button"
+                    onClick={handleExportPlainJsonBackup}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface-active)',
+                      border: '1px solid var(--border-hover)',
+                      color: 'var(--text-primary)',
+                      fontSize: '12px',
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Download Unencrypted JSON
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {pendingEncryptedRaw && (
+              <div
+                style={{
+                  marginTop: '12px',
+                  paddingTop: '12px',
+                  borderTop: '1px solid var(--border)',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  gap: '8px',
+                }}
+              >
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="Enter backup passphrase to restore"
+                  value={restorePassphrase}
+                  onChange={(e) => setRestorePassphrase(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && restorePassphrase) void handleDecryptAndRestore();
+                  }}
+                  style={{
+                    flex: 1,
+                    minWidth: '180px',
+                    padding: '6px 10px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-primary)',
+                    fontSize: '12px',
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={isRestoringBackup || !restorePassphrase}
+                  onClick={() => void handleDecryptAndRestore()}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--accent)',
+                    color: 'var(--accent-contrast)',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    border: 'none',
+                    cursor: isRestoringBackup ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {isRestoringBackup ? 'Decrypting...' : 'Decrypt & Restore'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingEncryptedRaw(null);
+                    setRestorePassphrase('');
+                  }}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: 'var(--radius-sm)',
+                    color: 'var(--text-muted)',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Extension Cards */}

@@ -424,6 +424,14 @@ export interface FullBackupPayload {
   tags: Tag[];
   tombstones: Record<string, string>;
   vaultConfig?: VaultConfig;
+  userPreferences?: UserPreferences;
+}
+
+export interface ExportBackupOptions {
+  /** Include masterKey, vaultConfig, and sealed Private Vault items (use for encrypted backups only). */
+  includeSecretsAndVault?: boolean;
+  /** When includeSecretsAndVault is false, optionally include sealed Private Vault items (still omits masterKey and vaultConfig). */
+  includeVault?: boolean;
 }
 
 /**
@@ -5165,8 +5173,8 @@ export class LocalStoreEngine {
 
   // --- Full Backup Payload Export & Restore ---
 
-  public exportBackup(): FullBackupPayload {
-    return this.exportFullBackupPayload();
+  public exportBackup(options: ExportBackupOptions = {}): FullBackupPayload {
+    return this.exportFullBackupPayload(options);
   }
 
   public restoreBackup(payload: FullBackupPayload): {
@@ -5177,20 +5185,29 @@ export class LocalStoreEngine {
     return this.restoreFromPayload(payload);
   }
 
-  public exportFullBackupPayload(): FullBackupPayload {
+  public exportFullBackupPayload(options: ExportBackupOptions = {}): FullBackupPayload {
+    const includeSecretsAndVault = options.includeSecretsAndVault ?? true;
+    const includeVault = includeSecretsAndVault || Boolean(options.includeVault);
     const isVaultUnlocked = this.vaultSession.isUnlocked();
+    const filteredBookmarks = includeVault
+      ? this.bookmarks
+      : this.bookmarks.filter((b) => !b.isVault);
+
     return {
       version: 1,
       exportedAt: new Date().toISOString(),
       deviceId: this.deviceId,
-      masterKey: this.masterKeyBase64,
-      bookmarks: this.bookmarks.map((b) =>
+      ...(includeSecretsAndVault ? { masterKey: this.masterKeyBase64 } : {}),
+      bookmarks: filteredBookmarks.map((b) =>
         this.serializeBookmarkForStorage(b, isVaultUnlocked),
       ) as unknown as Bookmark[],
       collections: this.collections,
       tags: this.tags,
       tombstones: this.mutationLog.getTombstones(),
-      vaultConfig: this.vaultConfig,
+      ...(includeSecretsAndVault ? { vaultConfig: this.vaultConfig } : {}),
+      ...(Object.keys(this.userPreferences).length > 0
+        ? { userPreferences: this.userPreferences }
+        : {}),
     };
   }
 
