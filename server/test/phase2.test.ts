@@ -131,7 +131,7 @@ describe('Phase 2 Server Scaling & Hardening', () => {
     expect(pushOver.statusCode).toBe(400);
   });
 
-  it('short-circuits /api/sync/pull via Redis latest_seq cache when ENABLE_SYNC_SEQ_CACHE=true', async () => {
+  it('always reads /api/sync/pull directly from DB even when ENABLE_SYNC_SEQ_CACHE=true', async () => {
     process.env['ENABLE_SYNC_SEQ_CACHE'] = 'true';
     const db = new TesseraDatabase(':memory:');
     const userId = '33333333-3333-4333-8333-333333333333';
@@ -145,6 +145,7 @@ describe('Phase 2 Server Scaling & Hardening', () => {
     });
 
     const cache = new MemoryCacheStore();
+    await cache.advanceSyncLatestSeq(userId, 1, 60);
     let dbPullCalls = 0;
     const origGet = db.getUserDeltasSince.bind(db);
     db.getUserDeltasSince = async (...args) => {
@@ -155,35 +156,38 @@ describe('Phase 2 Server Scaling & Hardening', () => {
     const app = await buildServer({ db, cache });
     const token = signAccessToken(userId, 'cache@example.com', 'dev-1');
 
-    // Push 1 delta -> warms cache with seq=1
+    // Push 1 delta (seq=1) and a 2nd delta directly to DB (seq=2) while cache stays stale at 1
     await app.inject({
       method: 'POST',
       url: '/api/sync/push',
       headers: { authorization: `Bearer ${token}` },
       payload: { deviceId: 'dev-1', clientCursor: 0, deltas: [makeDelta('d-cache-1')] },
     });
+    await db.appendUserDeltas(userId, [makeDelta('d-cache-2', 'dev-2', 'b-2')]);
 
-    // Pull at sinceCursor=1 -> served from cache without hitting DB!
-    const pullCached = await app.inject({
+    // Pull at sinceCursor=1 MUST hit DB directly and return d-cache-2 with true X-Sync-Latest-Seq
+    const pullFresh = await app.inject({
       method: 'POST',
       url: '/api/sync/pull',
       headers: { authorization: `Bearer ${token}` },
       payload: { deviceId: 'dev-1', sinceCursor: 1, limit: 100 },
     });
-    expect(pullCached.statusCode).toBe(200);
-    expect(JSON.parse(pullCached.body)).toEqual({ deltas: [], nextCursor: 1, hasMore: false });
-    expect(dbPullCalls).toBe(0);
+    expect(pullFresh.statusCode).toBe(200);
+    expect(pullFresh.headers['x-sync-latest-seq']).toBe('2');
+    expect(JSON.parse(pullFresh.body).deltas.map((d: SyncDelta) => d.id)).toEqual(['d-cache-2']);
+    expect(dbPullCalls).toBe(1);
 
-    // Pull at sinceCursor=0 -> cache miss, queries DB
-    const pullMiss = await app.inject({
+    // Pull at sinceCursor=2 also queries user_sync_state (returns empty + true latestSeq)
+    const pullCaughtUp = await app.inject({
       method: 'POST',
       url: '/api/sync/pull',
       headers: { authorization: `Bearer ${token}` },
-      payload: { deviceId: 'dev-1', sinceCursor: 0, limit: 100 },
+      payload: { deviceId: 'dev-1', sinceCursor: 2, limit: 100 },
     });
-    expect(pullMiss.statusCode).toBe(200);
-    expect(JSON.parse(pullMiss.body).deltas).toHaveLength(1);
-    expect(dbPullCalls).toBe(1);
+    expect(pullCaughtUp.statusCode).toBe(200);
+    expect(pullCaughtUp.headers['x-sync-latest-seq']).toBe('2');
+    expect(JSON.parse(pullCaughtUp.body)).toEqual({ deltas: [], nextCursor: 2, hasMore: false });
+    expect(dbPullCalls).toBe(2);
   });
 
   it('supports refresh token grace window, family revocation on replay, and device-scoped logout', async () => {

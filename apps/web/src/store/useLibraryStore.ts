@@ -400,7 +400,7 @@ export interface LibraryState {
   dismissStorageWriteError: () => void;
   dismissSyncError: () => void;
 
-  addBookmark: (input: CreateBookmarkInput) => Bookmark;
+  addBookmark: (input: CreateBookmarkInput & { id?: string; idempotencyKey?: string }) => Bookmark;
   updateBookmark: (id: string, input: UpdateBookmarkInput) => Bookmark | null;
   deleteBookmark: (id: string) => boolean;
   restoreBookmark: (id: string) => Bookmark | null;
@@ -1068,6 +1068,7 @@ if (typeof window !== 'undefined') {
     if (updated.updatedAt) {
       lastAppliedPrefsStamp = updated.updatedAt;
     }
+    scheduleSyncAndNotifyBridge();
   });
 
   engine.subscribe(() => {

@@ -20,6 +20,7 @@ import {
   tickHlc,
 } from '../sync/index.js';
 import { getCollectionColor } from './engine.js';
+import { deriveCollectionId, deriveTagId } from './entity-ids.js';
 
 function collectBookmarkBlobKeys(bookmark: {
   readerBlob?: { blobKey: string } | undefined;
@@ -338,6 +339,8 @@ export class MutationLog {
     deviceId: string;
     isDeleted?: boolean;
     isPurged?: boolean;
+    deltaIdOverride?: string;
+    preserveClock?: boolean;
   }): { delta: SyncDelta; updatedBookmark: Bookmark } {
     const {
       bookmark,
@@ -346,10 +349,20 @@ export class MutationLog {
       deviceId,
       isDeleted = false,
       isPurged = false,
+      deltaIdOverride,
+      preserveClock = false,
     } = params;
-    const hlc = this.nextHlc(deviceId);
-    const now = new Date(hlc.physical).toISOString();
-    const clock = incrementVectorClock(bookmark.versionClock || {}, deviceId);
+    const usePreserved = preserveClock && !isDeleted && !isPurged;
+    const hlc = usePreserved
+      ? bookmark.fieldClocks?.['updatedAt'] ??
+        hlcFromLegacyTimestamp(bookmark.updatedAt, deviceId, bookmark.versionClock?.[deviceId] ?? 0)
+      : this.nextHlc(deviceId);
+    const now = usePreserved
+      ? bookmark.updatedAt || new Date(hlc.physical).toISOString()
+      : new Date(hlc.physical).toISOString();
+    const clock = usePreserved
+      ? { ...(bookmark.versionClock || {}) }
+      : incrementVectorClock(bookmark.versionClock || {}, deviceId);
 
     const nextFieldClocks: Record<string, HlcTimestamp> = {
       ...(bookmark.fieldClocks ?? {}),
@@ -361,21 +374,23 @@ export class MutationLog {
         ? null
         : bookmark.deletedAt ?? null;
 
-    if (previousBookmark) {
-      for (const field of MERGEABLE_BOOKMARK_FIELDS) {
-        const prevVal = field === 'deletedAt' ? previousBookmark.deletedAt ?? null : previousBookmark[field];
-        const nextVal = field === 'deletedAt' ? effectiveDeletedAt : bookmark[field];
-        if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
-          nextFieldClocks[field] = hlc;
+    if (!usePreserved) {
+      if (previousBookmark) {
+        for (const field of MERGEABLE_BOOKMARK_FIELDS) {
+          const prevVal = field === 'deletedAt' ? previousBookmark.deletedAt ?? null : previousBookmark[field];
+          const nextVal = field === 'deletedAt' ? effectiveDeletedAt : bookmark[field];
+          if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
+            nextFieldClocks[field] = hlc;
+          }
         }
-      }
-      if (isDeleted || isPurged) {
-        nextFieldClocks['deletedAt'] = hlc;
-      }
-    } else {
-      for (const field of MERGEABLE_BOOKMARK_FIELDS) {
-        if (field === 'deletedAt' || bookmark[field] !== undefined) {
-          nextFieldClocks[field] = hlc;
+        if (isDeleted || isPurged) {
+          nextFieldClocks['deletedAt'] = hlc;
+        }
+      } else {
+        for (const field of MERGEABLE_BOOKMARK_FIELDS) {
+          if (field === 'deletedAt' || bookmark[field] !== undefined) {
+            nextFieldClocks[field] = hlc;
+          }
         }
       }
     }
@@ -384,23 +399,25 @@ export class MutationLog {
       ...(previousBookmark?.tagClocks ?? {}),
       ...(bookmark.tagClocks ?? {}),
     };
-    const nextTagSet = new Set(bookmark.tags.map((t) => t.trim().toLowerCase()).filter(Boolean));
-    const prevTagSet = new Set<string>(
-      (previousBookmark?.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean),
-    );
-    for (const [k, entry] of Object.entries(nextTagClocks)) {
-      if (entry.active) prevTagSet.add(k.toLowerCase());
-    }
-
-    for (const tagKey of nextTagSet) {
-      const existing = nextTagClocks[tagKey];
-      if (!existing || !existing.active || !previousBookmark) {
-        nextTagClocks[tagKey] = { active: true, clock: hlc };
+    if (!usePreserved) {
+      const nextTagSet = new Set(bookmark.tags.map((t) => t.trim().toLowerCase()).filter(Boolean));
+      const prevTagSet = new Set<string>(
+        (previousBookmark?.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean),
+      );
+      for (const [k, entry] of Object.entries(nextTagClocks)) {
+        if (entry.active) prevTagSet.add(k.toLowerCase());
       }
-    }
-    for (const oldTagKey of prevTagSet) {
-      if (!nextTagSet.has(oldTagKey)) {
-        nextTagClocks[oldTagKey] = { active: false, clock: hlc };
+
+      for (const tagKey of nextTagSet) {
+        const existing = nextTagClocks[tagKey];
+        if (!existing || !existing.active || !previousBookmark) {
+          nextTagClocks[tagKey] = { active: true, clock: hlc };
+        }
+      }
+      for (const oldTagKey of prevTagSet) {
+        if (!nextTagSet.has(oldTagKey)) {
+          nextTagClocks[oldTagKey] = { active: false, clock: hlc };
+        }
       }
     }
 
@@ -428,7 +445,7 @@ export class MutationLog {
     const blobKeys = isPurged ? [] : collectBookmarkBlobKeys(updatedBookmark);
 
     const delta: SyncDelta = {
-      id: crypto.randomUUID(),
+      id: deltaIdOverride || crypto.randomUUID(),
       entityType,
       entityId: bookmark.id,
       deviceId,
@@ -609,10 +626,24 @@ export class MutationLog {
     masterKey: Uint8Array;
     deviceId: string;
     isDeleted?: boolean;
+    deltaIdOverride?: string;
+    preserveClock?: boolean;
   }): SyncDelta {
-    const { collection, masterKey, deviceId, isDeleted = false } = params;
-    const hlc = this.nextHlc(deviceId);
-    const now = new Date(hlc.physical).toISOString();
+    const {
+      collection,
+      masterKey,
+      deviceId,
+      isDeleted = false,
+      deltaIdOverride,
+      preserveClock = false,
+    } = params;
+    const usePreserved = preserveClock && !isDeleted;
+    const hlc = usePreserved
+      ? collection.hlc ?? hlcFromLegacyTimestamp(collection.updatedAt, deviceId, 0)
+      : this.nextHlc(deviceId);
+    const now = usePreserved
+      ? collection.updatedAt || new Date(hlc.physical).toISOString()
+      : new Date(hlc.physical).toISOString();
 
     if (isDeleted) {
       this.recordTombstone(collection.id, now, hlc);
@@ -629,7 +660,7 @@ export class MutationLog {
     const sealed = sealRecord(colKey, stampedCollection, buildDeltaAad(entityType, collection.id));
 
     return {
-      id: crypto.randomUUID(),
+      id: deltaIdOverride || crypto.randomUUID(),
       entityType,
       entityId: collection.id,
       deviceId,
@@ -649,10 +680,24 @@ export class MutationLog {
     masterKey: Uint8Array;
     deviceId: string;
     isDeleted?: boolean;
+    deltaIdOverride?: string;
+    preserveClock?: boolean;
   }): SyncDelta {
-    const { tag, masterKey, deviceId, isDeleted = false } = params;
-    const hlc = this.nextHlc(deviceId);
-    const now = new Date(hlc.physical).toISOString();
+    const {
+      tag,
+      masterKey,
+      deviceId,
+      isDeleted = false,
+      deltaIdOverride,
+      preserveClock = false,
+    } = params;
+    const usePreserved = preserveClock && !isDeleted;
+    const hlc = usePreserved
+      ? tag.hlc ?? hlcFromLegacyTimestamp(tag.updatedAt, deviceId, 0)
+      : this.nextHlc(deviceId);
+    const now = usePreserved
+      ? tag.updatedAt || new Date(hlc.physical).toISOString()
+      : new Date(hlc.physical).toISOString();
 
     if (isDeleted) {
       this.recordTombstone(tag.id, now, hlc);
@@ -669,7 +714,7 @@ export class MutationLog {
     const sealed = sealRecord(tagKey, stampedTag, buildDeltaAad(entityType, tag.id));
 
     return {
-      id: crypto.randomUUID(),
+      id: deltaIdOverride || crypto.randomUUID(),
       entityType,
       entityId: tag.id,
       deviceId,
@@ -690,10 +735,22 @@ export class MutationLog {
     vaultConfig: VaultConfig;
     masterKey: Uint8Array;
     deviceId: string;
+    deltaIdOverride?: string;
+    preserveClock?: boolean;
   }): SyncDelta {
-    const { vaultConfig, masterKey, deviceId } = params;
-    const hlc = this.nextHlc(deviceId);
-    const now = new Date(hlc.physical).toISOString();
+    const {
+      vaultConfig,
+      masterKey,
+      deviceId,
+      deltaIdOverride,
+      preserveClock = false,
+    } = params;
+    const hlc = preserveClock
+      ? vaultConfig.hlc ?? hlcFromLegacyTimestamp(vaultConfig.updatedAt, deviceId, 0)
+      : this.nextHlc(deviceId);
+    const now = preserveClock
+      ? vaultConfig.updatedAt || new Date(hlc.physical).toISOString()
+      : new Date(hlc.physical).toISOString();
     const payload: VaultConfig = {
       ...vaultConfig,
       failedAttempts: 0,
@@ -709,7 +766,7 @@ export class MutationLog {
     );
 
     return {
-      id: crypto.randomUUID(),
+      id: deltaIdOverride || crypto.randomUUID(),
       entityType: 'vault_config',
       entityId: VAULT_CONFIG_ENTITY_ID,
       deviceId,
@@ -728,10 +785,22 @@ export class MutationLog {
     preferences: UserPreferences;
     masterKey: Uint8Array;
     deviceId: string;
+    deltaIdOverride?: string;
+    preserveClock?: boolean;
   }): SyncDelta {
-    const { preferences, masterKey, deviceId } = params;
-    const hlc = this.nextHlc(deviceId);
-    const now = new Date(hlc.physical).toISOString();
+    const {
+      preferences,
+      masterKey,
+      deviceId,
+      deltaIdOverride,
+      preserveClock = false,
+    } = params;
+    const hlc = preserveClock
+      ? preferences.hlc ?? hlcFromLegacyTimestamp(preferences.updatedAt, deviceId, 0)
+      : this.nextHlc(deviceId);
+    const now = preserveClock
+      ? preferences.updatedAt || new Date(hlc.physical).toISOString()
+      : new Date(hlc.physical).toISOString();
     const payload: UserPreferences = {
       ...preferences,
       updatedAt: now,
@@ -746,7 +815,7 @@ export class MutationLog {
     );
 
     return {
-      id: crypto.randomUUID(),
+      id: deltaIdOverride || crypto.randomUUID(),
       entityType: 'user_prefs',
       entityId: USER_PREFS_ENTITY_ID,
       deviceId,
@@ -841,7 +910,7 @@ export class MutationLog {
       }
 
       const newCol: Collection = {
-        id: `c-${crypto.randomUUID().slice(0, 8)}`,
+        id: deriveCollectionId(nameOrId, null),
         name: nameOrId,
         color: getCollectionColor(nameOrId),
         parentId: null,
@@ -860,7 +929,7 @@ export class MutationLog {
       const clean = tagName.trim().toLowerCase();
       if (clean && !tagNamesLower.has(clean)) {
         tags.push({
-          id: `t-${crypto.randomUUID().slice(0, 8)}`,
+          id: deriveTagId(clean),
           name: clean,
           color: '#0891b2',
           createdAt: new Date().toISOString(),

@@ -280,7 +280,7 @@ Generated archives:
 | **Web Frontend** | Cloudflare Pages | Build: `bunx turbo run build --filter=@tessera/web`, output: `apps/web/dist`, env: `VITE_API_URL=https://<api-host>` |
 | **API Server** | Render Free (Docker) | Uses [`Dockerfile`](Dockerfile), runs pending migrations on boot, handles `SIGTERM` via `exec bun` |
 | **Database** | Neon PostgreSQL (Free) | `DATABASE_URL` (pooled) + `DATABASE_URL_UNPOOLED` (direct for migrations) |
-| **Cache / Rate Limits** | Upstash Redis (Free) | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `ENABLE_SYNC_SEQ_CACHE=true` |
+| **Cache / Rate Limits** | Upstash Redis (Free) | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` |
 | **Email OTP** | Brevo *(300/day free, no domain required)* or Resend *(3k/mo free)* | `BREVO_API_KEY` (or `RESEND_API_KEY`) + `EMAIL_FROM` |
 | **Blob Storage** *(optional)* | Cloudflare R2 | `R2_*` vars (powers large reader/archive offload & snapshots; safely disabled when unset) |
 
@@ -290,7 +290,6 @@ DATABASE_URL=postgresql://user:password@host/dbname?sslmode=verify-full
 DATABASE_URL_UNPOOLED=postgresql://user:password@host/dbname?sslmode=verify-full
 UPSTASH_REDIS_REST_URL=https://your-redis.upstash.io
 UPSTASH_REDIS_REST_TOKEN=your-upstash-token
-ENABLE_SYNC_SEQ_CACHE=true
 JWT_SECRET=<64-hex-chars>
 AUTH_PEPPER=<distinct-64-hex-chars>
 TOTP_ENCRYPTION_KEY=<64-hex-chars>

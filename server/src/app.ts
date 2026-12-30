@@ -59,25 +59,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     options.blobStorage !== undefined ? options.blobStorage : createBlobStorage();
   const syncNotifier = options.syncNotifier || new InMemorySyncNotifier();
   const activeStreamClosers = new Set<() => void>();
-  const poisonedSeqCacheUntil = new Map<string, number>();
-  const markSeqCachePoisoned = (userId: string) => {
-    const now = Date.now();
-    if (poisonedSeqCacheUntil.size >= 500) {
-      for (const [k, expiresAt] of poisonedSeqCacheUntil) {
-        if (expiresAt <= now) poisonedSeqCacheUntil.delete(k);
-      }
-    }
-    poisonedSeqCacheUntil.set(userId, now + 60_000);
-  };
-  const isSeqCachePoisoned = (userId: string): boolean => {
-    const expiresAt = poisonedSeqCacheUntil.get(userId);
-    if (expiresAt === undefined) return false;
-    if (expiresAt <= Date.now()) {
-      poisonedSeqCacheUntil.delete(userId);
-      return false;
-    }
-    return true;
-  };
   const rawMaxTotalSse = Number.parseInt(process.env['MAX_TOTAL_SSE_CONNECTIONS'] || '500', 10);
   const maxTotalSseConnections =
     Number.isFinite(rawMaxTotalSse) && rawMaxTotalSse > 0 ? rawMaxTotalSse : 500;
@@ -447,14 +428,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
         await db.commitBlobs(authenticatedUser.userId, verifiedPendingBlobKeys);
       }
 
-      if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' && result.latestSeq > 0) {
-        const advanced = await cache.advanceSyncLatestSeq(authenticatedUser.userId, result.latestSeq);
-        if (advanced === null) {
-          markSeqCachePoisoned(authenticatedUser.userId);
-        } else {
-          poisonedSeqCacheUntil.delete(authenticatedUser.userId);
-        }
-      }
       if (result.latestSeq > 0 && result.accepted > 0) {
         syncNotifier.publish(authenticatedUser.userId, result.latestSeq);
       }
@@ -478,12 +451,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     if (syncNotifier.getActiveConnectionCount(authenticatedUser.userId) >= MAX_SSE_CONNECTIONS_PER_USER) {
       return reply.status(429).send({ error: 'Too many active sync streams for this account' });
     }
-
-    const rawLastEventId = request.headers['last-event-id'];
-    const lastEventIdStr = Array.isArray(rawLastEventId) ? rawLastEventId[0] : rawLastEventId;
-    const querySinceSeq = (request.query as { sinceSeq?: string } | undefined)?.sinceSeq;
-    const parsedSince = Number.parseInt(lastEventIdStr || querySinceSeq || '0', 10);
-    const sinceSeq = Number.isFinite(parsedSince) && parsedSince >= 0 ? parsedSince : 0;
 
     // Disable per-request socket idle timeout ONLY for this SSE stream.
     request.raw.setTimeout(0);
@@ -555,18 +522,6 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     reply.raw.on('error', cleanup);
 
     safeWrite(': connected\n\n');
-
-    // Immediately notify if this client is already behind the cached latest sequence.
-    if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true') {
-      try {
-        const cachedSeq = await cache.getSyncLatestSeq(authenticatedUser.userId);
-        if (cachedSeq !== null && cachedSeq > sinceSeq) {
-          writeSeqEvent(cachedSeq);
-        }
-      } catch {
-        // Fail open; client also runs a catch-up pull on connect.
-      }
-    }
   });
 
   // Sync Compaction Checkpoint (authentication required)
@@ -723,40 +678,14 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       return reply.status(400).send({ error: parsed.error.message });
     }
 
-    const { sinceCursor, limit, bypassCache } = parsed.data;
+    const { sinceCursor, limit } = parsed.data;
 
-    if (
-      !bypassCache &&
-      process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' &&
-      !isSeqCachePoisoned(authenticatedUser.userId)
-    ) {
-      const cachedSeq = await cache.getSyncLatestSeq(authenticatedUser.userId);
-      if (cachedSeq !== null && sinceCursor >= cachedSeq) {
-        reply.header('X-Sync-Latest-Seq', String(cachedSeq));
-        return { deltas: [], nextCursor: sinceCursor, hasMore: false };
-      }
-    }
-
+    // Always read directly from the database (single PK lookup on user_sync_state)
+    // so pulls are strongly consistent and never masked by a stale Redis seq key.
     const result = await db.getUserDeltasSince(authenticatedUser.userId, sinceCursor, limit);
     const { latestSeq, ...body } = result;
     if (typeof latestSeq === 'number' && Number.isFinite(latestSeq) && latestSeq >= 0) {
       reply.header('X-Sync-Latest-Seq', String(latestSeq));
-    }
-    if (
-      process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' &&
-      !result.hasMore &&
-      !result.resetRequired
-    ) {
-      const seqToCache =
-        typeof latestSeq === 'number' && latestSeq > 0 ? latestSeq : result.nextCursor;
-      if (seqToCache > 0) {
-        const advanced = await cache.advanceSyncLatestSeq(authenticatedUser.userId, seqToCache);
-        if (advanced === null) {
-          markSeqCachePoisoned(authenticatedUser.userId);
-        } else {
-          poisonedSeqCacheUntil.delete(authenticatedUser.userId);
-        }
-      }
     }
     return body;
   });

@@ -19,7 +19,7 @@ function makeDelta(id: string, deviceId = 'dev-a', entityId = 'b-1'): SyncDelta 
   };
 }
 
-describe('Sync seq cache resilience and X-Sync-Latest-Seq', () => {
+describe('Sync pull source-of-truth and SQLite push atomicity', () => {
   const prevCacheFlag = process.env['ENABLE_SYNC_SEQ_CACHE'];
 
   afterEach(() => {
@@ -30,13 +30,13 @@ describe('Sync seq cache resilience and X-Sync-Latest-Seq', () => {
     }
   });
 
-  it('bypasses stale Redis seq cache on bypassCache: true and exposes X-Sync-Latest-Seq', async () => {
+  it('ignores stale Redis sync:seq cache entirely on /api/sync/pull and returns X-Sync-Latest-Seq', async () => {
     process.env['ENABLE_SYNC_SEQ_CACHE'] = 'true';
     const db = new TesseraDatabase(':memory:');
     const userId = '44444444-4444-4444-8444-444444444444';
     await db.createUser({
       id: userId,
-      email: 'stale@example.com',
+      email: 'source@example.com',
       authKeyHash: 'a'.repeat(64),
       authKeySalt: '',
       wrappedMasterKey: 'wmk',
@@ -44,78 +44,16 @@ describe('Sync seq cache resilience and X-Sync-Latest-Seq', () => {
     });
 
     const cache = new MemoryCacheStore();
-    const app = await buildServer({ db, cache });
-    const token = signAccessToken(userId, 'stale@example.com', 'dev-a');
-
-    // Commit seq=1 and seq=2 directly to DB while poisoning cache at seq=1.
-    await db.appendUserDeltas(userId, [makeDelta('d-1', 'dev-a', 'b-1'), makeDelta('d-2', 'dev-b', 'b-2')]);
     await cache.advanceSyncLatestSeq(userId, 1, 60);
-
-    // Without bypassCache, stale cache short-circuits at seq=1.
-    const cachedPull = await app.inject({
-      method: 'POST',
-      url: '/api/sync/pull',
-      headers: { authorization: `Bearer ${token}` },
-      payload: { deviceId: 'dev-a', sinceCursor: 1, limit: 100 },
-    });
-    expect(cachedPull.statusCode).toBe(200);
-    expect(cachedPull.headers['x-sync-latest-seq']).toBe('1');
-    expect(JSON.parse(cachedPull.body).deltas).toEqual([]);
-
-    // With bypassCache: true, server hits DB and returns seq=2 + true latestSeq=2.
-    const freshPull = await app.inject({
-      method: 'POST',
-      url: '/api/sync/pull',
-      headers: { authorization: `Bearer ${token}` },
-      payload: { deviceId: 'dev-a', sinceCursor: 1, limit: 100, bypassCache: true },
-    });
-    expect(freshPull.statusCode).toBe(200);
-    expect(freshPull.headers['x-sync-latest-seq']).toBe('2');
-    const body = JSON.parse(freshPull.body) as { deltas: SyncDelta[]; nextCursor: number };
-    expect(body.deltas.map((d) => d.id)).toEqual(['d-2']);
-    expect(body.nextCursor).toBe(2);
-  });
-
-  it('marks user cache poisoned when advanceSyncLatestSeq fails after push', async () => {
-    process.env['ENABLE_SYNC_SEQ_CACHE'] = 'true';
-    const db = new TesseraDatabase(':memory:');
-    const userId = '55555555-5555-4555-8555-555555555555';
-    await db.createUser({
-      id: userId,
-      email: 'poison@example.com',
-      authKeyHash: 'b'.repeat(64),
-      authKeySalt: '',
-      wrappedMasterKey: 'wmk',
-      wrappedMasterKeyNonce: 'nonce',
-    });
-
-    const cache = new MemoryCacheStore();
-    await cache.advanceSyncLatestSeq(userId, 1, 60);
-    await db.appendUserDeltas(userId, [makeDelta('d-init', 'dev-a', 'b-0')]);
-
-    // Simulate Upstash timing out on advanceSyncLatestSeq (and leaving stale seq=1 behind).
-    const origAdvance = cache.advanceSyncLatestSeq.bind(cache);
-    let failNextAdvance = true;
-    cache.advanceSyncLatestSeq = async (...args) => {
-      if (failNextAdvance) {
-        failNextAdvance = false;
-        return null;
-      }
-      return origAdvance(...args);
-    };
+    await db.appendUserDeltas(userId, [
+      makeDelta('d-1', 'dev-a', 'b-1'),
+      makeDelta('d-2', 'dev-b', 'b-2'),
+    ]);
 
     const app = await buildServer({ db, cache });
-    const token = signAccessToken(userId, 'poison@example.com', 'dev-b');
+    const token = signAccessToken(userId, 'source@example.com', 'dev-a');
 
-    const pushRes = await app.inject({
-      method: 'POST',
-      url: '/api/sync/push',
-      headers: { authorization: `Bearer ${token}` },
-      payload: { deviceId: 'dev-b', clientCursor: 1, deltas: [makeDelta('d-new', 'dev-b', 'b-9')] },
-    });
-    expect(pushRes.statusCode).toBe(200);
-
-    // Even WITHOUT bypassCache, the poisoned-cache guard reads DB and delivers d-new.
+    // Even with stale cache=1 and no bypassCache flag, pull reads DB directly.
     const pullRes = await app.inject({
       method: 'POST',
       url: '/api/sync/pull',
@@ -125,7 +63,7 @@ describe('Sync seq cache resilience and X-Sync-Latest-Seq', () => {
     expect(pullRes.statusCode).toBe(200);
     expect(pullRes.headers['x-sync-latest-seq']).toBe('2');
     const body = JSON.parse(pullRes.body) as { deltas: SyncDelta[]; nextCursor: number };
-    expect(body.deltas.map((d) => d.id)).toEqual(['d-new']);
+    expect(body.deltas.map((d) => d.id)).toEqual(['d-2']);
     expect(body.nextCursor).toBe(2);
   });
 
@@ -159,5 +97,31 @@ describe('Sync seq cache resilience and X-Sync-Latest-Seq', () => {
       nextCursor: 99,
       hasMore: false,
     });
+  });
+
+  it('serializes concurrent appendUserDeltas writes atomically in SQLite', async () => {
+    const db = new TesseraDatabase(':memory:');
+    const userId = '77777777-7777-4777-8777-777777777777';
+    await db.createUser({
+      id: userId,
+      email: 'concurrent@example.com',
+      authKeyHash: 'd'.repeat(64),
+      authKeySalt: '',
+      wrappedMasterKey: 'wmk',
+      wrappedMasterKeyNonce: 'nonce',
+    });
+
+    const results = await Promise.all([
+      db.appendUserDeltas(userId, [makeDelta('d-p1', 'dev-a', 'b-1')]),
+      db.appendUserDeltas(userId, [makeDelta('d-p2', 'dev-b', 'b-2')]),
+      db.appendUserDeltas(userId, [makeDelta('d-p3', 'dev-c', 'b-3')]),
+    ]);
+
+    const totalAccepted = results.reduce((sum, r) => sum + r.accepted, 0);
+    expect(totalAccepted).toBe(3);
+
+    const pull = await db.getUserDeltasSince(userId, 0, 100);
+    expect(pull.latestSeq).toBe(3);
+    expect(pull.deltas.map((d) => d.id).sort()).toEqual(['d-p1', 'd-p2', 'd-p3']);
   });
 });

@@ -66,7 +66,13 @@ import {
   pushEncryptedGistBackup,
   type GistConfig,
 } from '../backup/gist-backup.js';
-import { MutationLog } from './mutation-log.js';
+import { MutationLog, VAULT_CONFIG_ENTITY_ID, USER_PREFS_ENTITY_ID } from './mutation-log.js';
+import {
+  deriveBookmarkIdFromKey,
+  deriveCollectionId,
+  deriveIdempotentDeltaId,
+  deriveTagId,
+} from './entity-ids.js';
 import { normalizeCollectionIcon } from './collection-icons.js';
 import { RelayHttpTransport, type SyncTransport } from '../sync/transport.js';
 
@@ -3044,8 +3050,20 @@ export class LocalStoreEngine {
 
   // --- Mutation Operations ---
 
-  public addBookmark(input: CreateBookmarkInput): Bookmark {
-    const id = (input as any).id || crypto.randomUUID();
+  public addBookmark(input: CreateBookmarkInput & { id?: string; idempotencyKey?: string }): Bookmark {
+    const explicitId =
+      typeof input.id === 'string' && input.id.trim().length > 0 ? input.id.trim() : null;
+    const idempotencyKey =
+      typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim().length > 0
+        ? input.idempotencyKey.trim()
+        : null;
+    const id = explicitId ?? (idempotencyKey ? deriveBookmarkIdFromKey(idempotencyKey) : crypto.randomUUID());
+    if (explicitId || idempotencyKey) {
+      const existing = this.bookmarks.find((b) => b.id === id && !b.deletedAt);
+      if (existing) {
+        return existing;
+      }
+    }
     const isVaultItem = Boolean(input.isVault);
 
     let normalizedUrl = (input.url || '').trim();
@@ -3868,7 +3886,7 @@ export class LocalStoreEngine {
     if (existing) return existing;
 
     const newTag: Tag = {
-      id: `t-${crypto.randomUUID().slice(0, 8)}`,
+      id: deriveTagId(trimmed),
       name: trimmed,
       color,
       createdAt: new Date().toISOString(),
@@ -3978,7 +3996,7 @@ export class LocalStoreEngine {
     ).length;
 
     const newCol: Collection = {
-      id: `c-${crypto.randomUUID().slice(0, 8)}`,
+      id: deriveCollectionId(trimmed, resolvedParentId),
       name: trimmed,
       ...(description ? { description } : {}),
       color: assignedColor,
@@ -4374,66 +4392,98 @@ export class LocalStoreEngine {
           hasPurgedClocks)
       ) {
         const generatedFullDeltas: SyncDelta[] = [];
-        let bookmarksMutated = false;
-        const nextBookmarks = this.bookmarks.map((b) => {
-          if (b.deletedAt || this.mutationLog.isDeleted(b.id)) return b;
-          if (b.isVault && !this.vaultSession.isUnlocked()) return b;
+        for (const b of this.bookmarks) {
+          if (b.deletedAt || this.mutationLog.isDeleted(b.id)) continue;
+          if (b.isVault && !this.vaultSession.isUnlocked()) continue;
           const key = b.isVault
             ? this.vaultSession.getVaultMasterKey()!
             : this.masterKey;
 
-          const { delta, updatedBookmark } = this.mutationLog.recordBookmarkMutation({
+          const { ciphertext: _ct, nonce: _nc, ...stableBookmark } = b as Bookmark & {
+            ciphertext?: string;
+            nonce?: string;
+          };
+          const deltaIdOverride = deriveIdempotentDeltaId(
+            'bookmark',
+            key,
+            JSON.stringify({ deviceId: this.deviceId, bookmark: stableBookmark }),
+          );
+          const { delta } = this.mutationLog.recordBookmarkMutation({
             bookmark: b,
             previousBookmark: b,
             key,
             deviceId: this.deviceId,
+            deltaIdOverride,
+            preserveClock: true,
           });
           deltasToPush.push(delta);
           generatedFullDeltas.push(delta);
-          bookmarksMutated = true;
-          return updatedBookmark;
-        });
-
-        if (bookmarksMutated) {
-          this.bookmarks = nextBookmarks;
-          this.persistBookmarks();
         }
 
         for (const col of this.collections) {
+          const deltaIdOverride = deriveIdempotentDeltaId(
+            'collection',
+            this.masterKey,
+            JSON.stringify({ deviceId: this.deviceId, collection: col }),
+          );
           const delta = this.mutationLog.recordCollectionMutation({
             collection: col,
             masterKey: this.masterKey,
             deviceId: this.deviceId,
+            deltaIdOverride,
+            preserveClock: true,
           });
           deltasToPush.push(delta);
           generatedFullDeltas.push(delta);
         }
 
         for (const tag of this.tags) {
+          const deltaIdOverride = deriveIdempotentDeltaId(
+            'tag',
+            this.masterKey,
+            JSON.stringify({ deviceId: this.deviceId, tag }),
+          );
           const delta = this.mutationLog.recordTagMutation({
             tag,
             masterKey: this.masterKey,
             deviceId: this.deviceId,
+            deltaIdOverride,
+            preserveClock: true,
           });
           deltasToPush.push(delta);
           generatedFullDeltas.push(delta);
         }
 
         if (this.vaultConfig.isConfigured) {
+          const stableVault = { ...this.vaultConfig, failedAttempts: 0 };
+          const deltaIdOverride = deriveIdempotentDeltaId(
+            'vault_config',
+            this.masterKey,
+            JSON.stringify({ deviceId: this.deviceId, id: VAULT_CONFIG_ENTITY_ID, vaultConfig: stableVault }),
+          );
           const delta = this.mutationLog.recordVaultConfigMutation({
             vaultConfig: this.vaultConfig,
             masterKey: this.masterKey,
             deviceId: this.deviceId,
+            deltaIdOverride,
+            preserveClock: true,
           });
           deltasToPush.push(delta);
           generatedFullDeltas.push(delta);
         }
 
         if (this.userPreferences.updatedAt) {
+          const deltaIdOverride = deriveIdempotentDeltaId(
+            'user_prefs',
+            this.masterKey,
+            JSON.stringify({ deviceId: this.deviceId, id: USER_PREFS_ENTITY_ID, userPreferences: this.userPreferences }),
+          );
           const delta = this.mutationLog.recordUserPreferencesMutation({
             preferences: this.userPreferences,
             masterKey: this.masterKey,
             deviceId: this.deviceId,
+            deltaIdOverride,
+            preserveClock: true,
           });
           deltasToPush.push(delta);
           generatedFullDeltas.push(delta);
@@ -4457,7 +4507,11 @@ export class LocalStoreEngine {
             buildDeltaAad('tombstone', entityId),
           );
           const purgeDelta: SyncDelta = {
-            id: crypto.randomUUID(),
+            id: deriveIdempotentDeltaId(
+              'tombstone-purge',
+              this.masterKey,
+              JSON.stringify({ entityId, deviceId: this.deviceId, purgeClock }),
+            ),
             entityType: 'tombstone',
             entityId,
             deviceId: this.deviceId,

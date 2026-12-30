@@ -5,6 +5,8 @@ import {
   MemoryStorageAdapter,
   RelayHttpTransport,
   SyncEventStream,
+  deriveCollectionId,
+  deriveTagId,
   type SyncTransport,
   type TransportPullPayload,
   type TransportPullResult,
@@ -296,5 +298,82 @@ describe('Sync Integrity & Recovery', () => {
     expect(repull.success).toBe(true);
     expect(zen.getBookmarks().length).toBe(5);
     expect(zen.getTrashedBookmarks().length).toBe(0);
+  });
+
+  test('forceFullPush is idempotent on repeated calls for unchanged state', async () => {
+    const relay = new InMemoryRelay();
+    const sharedKey = 'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=';
+
+    const engine = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      prefix: 'ffp_',
+      deviceId: 'dev-ffp',
+      syncTransport: relay.makeTransport(),
+    });
+    engine.setMasterKey(sharedKey);
+    const col = engine.addCollection('Defense');
+    const tag = engine.addTag('notams');
+    const bm = engine.addBookmark({
+      url: 'https://example.com/item',
+      title: 'Item',
+      collectionId: col.id,
+      tags: [tag.name],
+    });
+    await engine.sync(false);
+    const updatedAtBefore = engine.getBookmarks()[0]!.updatedAt;
+
+    // First forceFullPush emits deterministic ffp-* IDs without advancing bookmark clocks.
+    const first = await engine.sync(true);
+    expect(first.success).toBe(true);
+    const countAfterFirst = relay.deltas.length;
+    expect(engine.getBookmarks()[0]!.updatedAt).toBe(updatedAtBefore);
+
+    // Second forceFullPush with zero changes MUST deduplicate to 0 new relay entries.
+    const second = await engine.sync(true);
+    expect(second.success).toBe(true);
+    expect(relay.deltas.length).toBe(countAfterFirst);
+
+    // Editing the bookmark advances its clock and produces a fresh delta ID.
+    engine.updateBookmark(bm.id, { title: 'Item Edited' });
+    const third = await engine.sync(true);
+    expect(third.success).toBe(true);
+    expect(relay.deltas.length).toBeGreaterThan(countAfterFirst);
+  });
+
+  test('uses deterministic tag/collection IDs and deduplicates addBookmark by idempotencyKey', () => {
+    const devA = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      prefix: 'id_a_',
+      deviceId: 'dev-a',
+    });
+    const devB = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      prefix: 'id_b_',
+      deviceId: 'dev-b',
+    });
+
+    const colA = devA.addCollection('Defense');
+    const colB = devB.addCollection('defense');
+    expect(colA.id).toBe(colB.id);
+    expect(colA.id).toBe(deriveCollectionId('Defense', null));
+
+    const tagA = devA.addTag('NOTAMS');
+    const tagB = devB.addTag('notams');
+    expect(tagA.id).toBe(tagB.id);
+    expect(tagA.id).toBe(deriveTagId('notams'));
+
+    const first = devA.addBookmark({
+      url: 'https://example.com/once',
+      title: 'Once',
+      idempotencyKey: 'modal-open-123',
+    });
+    const retry = devA.addBookmark({
+      url: 'https://example.com/once',
+      title: 'Once',
+      idempotencyKey: 'modal-open-123',
+    });
+    expect(retry.id).toBe(first.id);
+    expect(devA.getBookmarks().length).toBe(1);
+    expect(devA.getPendingDeltasCount()).toBe(3); // 1 col + 1 tag + 1 bookmark (no duplicate!)
   });
 });

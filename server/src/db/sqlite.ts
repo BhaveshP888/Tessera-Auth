@@ -36,6 +36,7 @@ export interface StoredUserDeltaEntry {
 export class TesseraDatabase implements ITesseraDatabase {
   private client: Client;
   private initPromise: Promise<void> | null = null;
+  private appendDeltaChain: Promise<unknown> = Promise.resolve();
 
   constructor(connectionUrlOrPath?: string, authToken?: string) {
     let url = connectionUrlOrPath;
@@ -839,6 +840,17 @@ export class TesseraDatabase implements ITesseraDatabase {
     userId: string,
     deltas: SyncDelta[],
   ): Promise<PushDeltasResult> {
+    const run = this.appendDeltaChain.then(() =>
+      this.appendUserDeltasSerialized(userId, deltas),
+    );
+    this.appendDeltaChain = run.catch(() => {});
+    return run;
+  }
+
+  private async appendUserDeltasSerialized(
+    userId: string,
+    deltas: SyncDelta[],
+  ): Promise<PushDeltasResult> {
     await this.initTables();
     if (deltas.length === 0) {
       return {
@@ -853,105 +865,115 @@ export class TesseraDatabase implements ITesseraDatabase {
     }
 
     const now = new Date().toISOString();
-    await this.client.execute({
-      sql: `
-        INSERT INTO user_sync_state (user_id, latest_seq, updated_at)
-        VALUES (?, 0, ?)
-        ON CONFLICT(user_id) DO NOTHING
-      `,
-      args: [userId, now],
-    });
+    const tx = await this.client.transaction('write');
+    try {
+      await tx.execute({
+        sql: `
+          INSERT INTO user_sync_state (user_id, latest_seq, updated_at)
+          VALUES (?, 0, ?)
+          ON CONFLICT(user_id) DO NOTHING
+        `,
+        args: [userId, now],
+      });
 
-    const stateRes = await this.client.execute({
-      sql: `SELECT latest_seq FROM user_sync_state WHERE user_id = ?`,
-      args: [userId],
-    });
-    const currentLatestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
+      const stateRes = await tx.execute({
+        sql: `SELECT latest_seq FROM user_sync_state WHERE user_id = ?`,
+        args: [userId],
+      });
+      const currentLatestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
 
-    const uniqueBatch: SyncDelta[] = [];
-    const seenBatchIds = new Set<string>();
-    for (const d of deltas) {
-      if (seenBatchIds.has(d.id)) continue;
-      seenBatchIds.add(d.id);
-      uniqueBatch.push(d);
-    }
+      const uniqueBatch: SyncDelta[] = [];
+      const seenBatchIds = new Set<string>();
+      for (const d of deltas) {
+        if (seenBatchIds.has(d.id)) continue;
+        seenBatchIds.add(d.id);
+        uniqueBatch.push(d);
+      }
 
-    const placeholders = uniqueBatch.map(() => '?').join(', ');
-    const existingRes = await this.client.execute({
-      sql: `SELECT delta_id FROM sync_changelog WHERE user_id = ? AND delta_id IN (${placeholders})`,
-      args: [userId, ...uniqueBatch.map((d) => d.id)],
-    });
-    const existingIds = new Set(existingRes.rows.map((r) => String(r['delta_id'])));
+      const placeholders = uniqueBatch.map(() => '?').join(', ');
+      const existingRes = await tx.execute({
+        sql: `SELECT delta_id FROM sync_changelog WHERE user_id = ? AND delta_id IN (${placeholders})`,
+        args: [userId, ...uniqueBatch.map((d) => d.id)],
+      });
+      const existingIds = new Set(existingRes.rows.map((r) => String(r['delta_id'])));
 
-    const newDeltas = uniqueBatch.filter((d) => !existingIds.has(d.id));
-    const duplicates = deltas.length - newDeltas.length;
+      const newDeltas = uniqueBatch.filter((d) => !existingIds.has(d.id));
+      const duplicates = deltas.length - newDeltas.length;
 
-    if (newDeltas.length === 0) {
+      if (newDeltas.length === 0) {
+        await tx.commit();
+        return {
+          startSeq: null,
+          endSeq: null,
+          latestSeq: currentLatestSeq,
+          accepted: 0,
+          duplicates,
+          nextCursor: currentLatestSeq,
+          count: 0,
+        };
+      }
+
+      const startSeq = currentLatestSeq + 1;
+      const endSeq = currentLatestSeq + newDeltas.length;
+
+      const serialized = newDeltas.map((d) => JSON.stringify(d));
+      const quotaBytes = Number(process.env['SYNC_CHANGELOG_QUOTA_BYTES'] || 50 * 1024 * 1024);
+      const usageRes = await tx.execute({
+        sql: `SELECT COALESCE(SUM(byte_length), 0) AS used FROM sync_changelog WHERE user_id = ?`,
+        args: [userId],
+      });
+      const usedBytes = Number(usageRes.rows[0]?.['used'] ?? 0);
+      const incomingBytes = serialized.reduce((sum, s) => sum + Buffer.byteLength(s, 'utf8'), 0);
+      if (usedBytes + incomingBytes > quotaBytes) {
+        await tx.rollback();
+        return {
+          startSeq: null,
+          endSeq: null,
+          latestSeq: currentLatestSeq,
+          accepted: 0,
+          duplicates,
+          nextCursor: currentLatestSeq,
+          count: 0,
+          quotaExceeded: true,
+          quotaBytes,
+          usedBytes,
+        };
+      }
+
+      for (let idx = 0; idx < newDeltas.length; idx++) {
+        const d = newDeltas[idx]!;
+        await tx.execute({
+          sql: `INSERT INTO sync_changelog (user_id, seq, delta_id, device_id, delta, byte_length, received_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, delta_id) DO NOTHING`,
+          args: [
+            userId,
+            startSeq + idx,
+            d.id,
+            d.deviceId,
+            serialized[idx]!,
+            Buffer.byteLength(serialized[idx]!, 'utf8'),
+            now,
+          ],
+        });
+      }
+      await tx.execute({
+        sql: `UPDATE user_sync_state SET latest_seq = ?, updated_at = ? WHERE user_id = ?`,
+        args: [endSeq, now, userId],
+      });
+
+      await tx.commit();
       return {
-        startSeq: null,
-        endSeq: null,
-        latestSeq: currentLatestSeq,
-        accepted: 0,
+        startSeq,
+        endSeq,
+        latestSeq: endSeq,
+        accepted: newDeltas.length,
         duplicates,
-        nextCursor: currentLatestSeq,
-        count: 0,
+        nextCursor: endSeq,
+        count: newDeltas.length,
       };
+    } catch (err) {
+      await tx.rollback();
+      throw err;
     }
-
-    const startSeq = currentLatestSeq + 1;
-    const endSeq = currentLatestSeq + newDeltas.length;
-
-    const serialized = newDeltas.map((d) => JSON.stringify(d));
-    const quotaBytes = Number(process.env['SYNC_CHANGELOG_QUOTA_BYTES'] || 50 * 1024 * 1024);
-    const usageRes = await this.client.execute({
-      sql: `SELECT COALESCE(SUM(byte_length), 0) AS used FROM sync_changelog WHERE user_id = ?`,
-      args: [userId],
-    });
-    const usedBytes = Number(usageRes.rows[0]?.['used'] ?? 0);
-    const incomingBytes = serialized.reduce((sum, s) => sum + Buffer.byteLength(s, 'utf8'), 0);
-    if (usedBytes + incomingBytes > quotaBytes) {
-      return {
-        startSeq: null,
-        endSeq: null,
-        latestSeq: currentLatestSeq,
-        accepted: 0,
-        duplicates,
-        nextCursor: currentLatestSeq,
-        count: 0,
-        quotaExceeded: true,
-        quotaBytes,
-        usedBytes,
-      };
-    }
-
-    const stmts = newDeltas.map((d, idx) => ({
-      sql: `INSERT INTO sync_changelog (user_id, seq, delta_id, device_id, delta, byte_length, received_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, delta_id) DO NOTHING`,
-      args: [
-        userId,
-        startSeq + idx,
-        d.id,
-        d.deviceId,
-        serialized[idx]!,
-        Buffer.byteLength(serialized[idx]!, 'utf8'),
-        now,
-      ],
-    }));
-    stmts.push({
-      sql: `UPDATE user_sync_state SET latest_seq = ?, updated_at = ? WHERE user_id = ?`,
-      args: [endSeq, now, userId],
-    });
-
-    await this.client.batch(stmts, 'write');
-
-    return {
-      startSeq,
-      endSeq,
-      latestSeq: endSeq,
-      accepted: newDeltas.length,
-      duplicates,
-      nextCursor: endSeq,
-      count: newDeltas.length,
-    };
   }
 
   public async getUserDeltasSince(

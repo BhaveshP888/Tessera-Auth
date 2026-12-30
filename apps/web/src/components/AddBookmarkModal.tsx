@@ -54,6 +54,7 @@ export interface BookmarkFormPayload {
   noteBody?: string;
   embeddedImage?: string;
   mimeType?: string;
+  idempotencyKey?: string;
 }
 
 export interface AddBookmarkModalProps {
@@ -150,6 +151,8 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const [autofillStatus, setAutofillStatus] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const lastFetchedUrlRef = useRef<string>('');
+  const draftIdempotencyKeyRef = useRef<string>('');
+  const isSubmittingRef = useRef<boolean>(false);
   const [failedPreviewImg, setFailedPreviewImg] = useState<string | null>(null);
 
   const isEditingVaultLocked = Boolean(bookmarkToEdit?.isVault) && !isVaultUnlocked;
@@ -251,6 +254,8 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
     setIsCompressingImage(false);
     setFailedPreviewImg(null);
     lastFetchedUrlRef.current = '';
+    draftIdempotencyKeyRef.current = crypto.randomUUID();
+    isSubmittingRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, bookmarkToEdit, defaultIsVault, shareDraft, isVaultUnlocked, isEditingVaultLocked]);
 
@@ -458,6 +463,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
     setFormError(null);
 
     if (isVault && !isVaultUnlocked) {
@@ -532,10 +538,14 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       ...(kind === 'pdf' ? { mimeType: 'application/pdf' } : {}),
     };
 
+    isSubmittingRef.current = true;
     if (bookmarkToEdit && onUpdate) {
       onUpdate(bookmarkToEdit.id, payload);
     } else {
-      onAdd(payload);
+      onAdd({
+        ...payload,
+        idempotencyKey: draftIdempotencyKeyRef.current || crypto.randomUUID(),
+      });
     }
     onClose();
   };
