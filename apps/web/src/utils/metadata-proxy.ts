@@ -122,9 +122,16 @@ export async function fetchMetadataViaProxy(
     }
 
     if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as { errorCode?: unknown; upstreamStatus?: unknown } | null;
+      const detail =
+        typeof errBody?.upstreamStatus === 'number'
+          ? `HTTP ${errBody.upstreamStatus}`
+          : typeof errBody?.errorCode === 'string' && errBody.errorCode
+            ? `HTTP ${res.status} (${errBody.errorCode})`
+            : `HTTP ${res.status}`;
       return {
         status: 'failed',
-        reason: `Proxy returned HTTP ${res.status}`,
+        reason: `Proxy returned ${detail}`,
         isCorsOrNetwork: false,
       };
     }

@@ -1,8 +1,5 @@
-import http from 'node:http';
-import https from 'node:https';
 import dns from 'node:dns';
 import net from 'node:net';
-import zlib from 'node:zlib';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import {
@@ -12,7 +9,6 @@ import {
 } from '@tessera/core';
 
 const UNFURL_TIMEOUT_MS = 6_500;
-const UNFURL_MAX_RAW_BYTES = 1_500_000;
 const UNFURL_MAX_DECOMPRESSED_BYTES = 1_500_000;
 const UNFURL_MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -243,12 +239,70 @@ export function resolveOEmbedEndpoint(rawUrl: string): URL | null {
   return null;
 }
 
-function createBoundedDecompressor(encoding: string): zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress | null {
-  const enc = encoding.toLowerCase().trim();
-  if (enc === 'gzip' || enc === 'x-gzip') return zlib.createGunzip();
-  if (enc === 'deflate') return zlib.createInflate();
-  if (enc === 'br') return zlib.createBrotliDecompress();
-  return null;
+async function assertPublicDns(hostname: string): Promise<void> {
+  const cleanHost = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (net.isIP(cleanHost) !== 0) {
+    if (isBlockedIpAddress(cleanHost)) {
+      throw new Error('Blocked non-public IP address');
+    }
+    return;
+  }
+  const addresses = await dns.promises.lookup(cleanHost, { all: true, verbatim: true });
+  if (!addresses || addresses.length === 0) {
+    throw new Error('DNS lookup returned no addresses');
+  }
+  for (const entry of addresses) {
+    if (isBlockedIpAddress(entry.address)) {
+      throw new Error('Blocked non-public IP address');
+    }
+  }
+}
+
+async function readBoundedWebStream(
+  response: Response,
+  contentType: string,
+  stopAtHeadClose: boolean,
+): Promise<string> {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const raw = Buffer.from(await response.arrayBuffer());
+    const sliced =
+      raw.byteLength > UNFURL_MAX_DECOMPRESSED_BYTES
+        ? raw.subarray(0, UNFURL_MAX_DECOMPRESSED_BYTES)
+        : raw;
+    return contentType.includes('application/json')
+      ? sliced.toString('utf-8')
+      : decodeHtmlBuffer(sliced, contentType);
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (total < UNFURL_MAX_DECOMPRESSED_BYTES) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const remaining = UNFURL_MAX_DECOMPRESSED_BYTES - total;
+      const piece = value.byteLength <= remaining ? value : value.subarray(0, remaining);
+      chunks.push(piece);
+      total += piece.byteLength;
+      if (piece.byteLength < value.byteLength) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      if (stopAtHeadClose && total >= 16_384 && /<\/head\s*>/i.test(Buffer.from(piece).toString('latin1'))) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = Buffer.concat(chunks);
+  return contentType.includes('application/json')
+    ? merged.toString('utf-8')
+    : decodeHtmlBuffer(merged, contentType);
 }
 
 async function fetchBoundedBodyOnce(
@@ -259,132 +313,56 @@ async function fetchBoundedBodyOnce(
   | { kind: 'redirect'; location: string }
   | { kind: 'ok'; contentType: string; body: string; statusCode: number }
 > {
-  const remainingMs = Math.max(200, deadlineMs - Date.now());
-  const transport = target.protocol === 'https:' ? https : http;
+  await assertPublicDns(target.hostname);
 
-  return new Promise((resolve, reject) => {
-    const req = transport.request(
-      target,
-      {
-        method: 'GET',
-        timeout: remainingMs,
-        lookup: safeDnsLookup,
-        headers: {
-          'User-Agent': options.userAgent,
-          Accept: options.accept,
-          'Accept-Language': 'en-US,en;q=0.9',
-          'Accept-Encoding': 'gzip, deflate, br',
-          Connection: 'close',
-        },
+  const remainingMs = Math.max(250, deadlineMs - Date.now());
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), remainingMs);
+
+  try {
+    // Native fetch works consistently across Bun 1.2+, Bun 1.4+, and Node 20+
+    // (avoiding Bun 1.2 node:https custom `lookup` BoringSSL/socket bugs).
+    const res = await fetch(target.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': options.userAgent,
+        Accept: options.accept,
+        'Accept-Language': 'en-US,en;q=0.9',
       },
-      (res) => {
-        const statusCode = res.statusCode ?? 0;
-        const location = typeof res.headers.location === 'string' ? res.headers.location : '';
-        if (REDIRECT_STATUSES.has(statusCode) && location) {
-          res.resume();
-          resolve({ kind: 'redirect', location });
-          return;
-        }
-
-        const contentType = String(res.headers['content-type'] ?? '').toLowerCase();
-        const isBinaryMedia =
-          contentType.includes('application/pdf') || contentType.startsWith('image/');
-        if (statusCode < 200 || statusCode >= 300 || isBinaryMedia) {
-          res.resume();
-          resolve({ kind: 'ok', contentType, body: '', statusCode });
-          return;
-        }
-
-        const isAllowedText =
-          !contentType ||
-          contentType.includes('text/html') ||
-          contentType.includes('application/xhtml+xml') ||
-          contentType.includes('application/json');
-        if (!isAllowedText) {
-          res.resume();
-          resolve({ kind: 'ok', contentType, body: '', statusCode });
-          return;
-        }
-
-        const encoding = String(res.headers['content-encoding'] ?? '');
-        const decompressor = createBoundedDecompressor(encoding);
-        const stream = decompressor ? res.pipe(decompressor) : res;
-
-        const chunks: Buffer[] = [];
-        let rawBytes = 0;
-        let decodedBytes = 0;
-        let finished = false;
-
-        const cleanupStreams = () => {
-          decompressor?.destroy();
-          res.destroy();
-        };
-
-        const done = () => {
-          if (finished) return;
-          finished = true;
-          const merged = Buffer.concat(chunks);
-          const body = contentType.includes('application/json')
-            ? merged.toString('utf-8')
-            : decodeHtmlBuffer(merged, contentType);
-          resolve({ kind: 'ok', contentType, body, statusCode });
-        };
-
-        res.on('data', (chunk: Buffer) => {
-          rawBytes += chunk.byteLength;
-          if (rawBytes > UNFURL_MAX_RAW_BYTES && !finished) {
-            done();
-            cleanupStreams();
-          }
-        });
-
-        stream.on('data', (chunk: Buffer) => {
-          if (finished) return;
-          const remaining = UNFURL_MAX_DECOMPRESSED_BYTES - decodedBytes;
-          if (chunk.byteLength <= remaining) {
-            chunks.push(chunk);
-            decodedBytes += chunk.byteLength;
-          } else {
-            if (remaining > 0) {
-              chunks.push(chunk.subarray(0, remaining));
-              decodedBytes += remaining;
-            }
-            done();
-            cleanupStreams();
-            return;
-          }
-
-          if (options.stopAtHeadClose && decodedBytes >= 16_384 && /<\/head\s*>/i.test(chunk.toString('latin1'))) {
-            done();
-            cleanupStreams();
-          }
-        });
-        stream.on('end', done);
-        stream.on('close', done);
-        stream.on('error', () => {
-          // Graceful fallback if upstream sends malformed compressed tail after head bytes.
-          if (chunks.length > 0) done();
-          else if (!finished) {
-            finished = true;
-            reject(new Error('Stream decode failed'));
-          }
-        });
-        res.on('error', (err) => {
-          if (chunks.length > 0) done();
-          else if (!finished) {
-            finished = true;
-            reject(err);
-          }
-        });
-      },
-    );
-
-    req.on('timeout', () => {
-      req.destroy(new Error('Upstream request timed out'));
     });
-    req.on('error', reject);
-    req.end();
-  });
+
+    const statusCode = res.status;
+    const location = res.headers.get('location') ?? '';
+    if (REDIRECT_STATUSES.has(statusCode) && location) {
+      await res.body?.cancel?.().catch(() => {});
+      return { kind: 'redirect', location };
+    }
+
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    const isBinaryMedia =
+      contentType.includes('application/pdf') || contentType.startsWith('image/');
+    if (statusCode < 200 || statusCode >= 300 || isBinaryMedia) {
+      await res.body?.cancel?.().catch(() => {});
+      return { kind: 'ok', contentType, body: '', statusCode };
+    }
+
+    const isAllowedText =
+      !contentType ||
+      contentType.includes('text/html') ||
+      contentType.includes('application/xhtml+xml') ||
+      contentType.includes('application/json');
+    if (!isAllowedText) {
+      await res.body?.cancel?.().catch(() => {});
+      return { kind: 'ok', contentType, body: '', statusCode };
+    }
+
+    const body = await readBoundedWebStream(res, contentType, options.stopAtHeadClose);
+    return { kind: 'ok', contentType, body, statusCode };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function fetchPublicWithRedirects(
@@ -606,11 +584,28 @@ export function registerUnfurlRoutes(app: FastifyInstance, deps: UnfurlRouteDeps
       return { metadata, detectedKind: 'link' as const };
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'Preview fetch failed';
-      // Never echo the target URL or upstream stack details back in errors or logs.
-      const isBlocked = /blocked|non-public|unsupported/i.test(msg);
-      return reply
-        .status(isBlocked ? 400 : 502)
-        .send({ error: isBlocked ? 'Blocked destination URL' : 'Failed to fetch preview metadata' });
+      const rawCode =
+        error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code
+          : '';
+      // Never echo or log the target URL; emit only a coarse failure category.
+      const errorCode = /blocked|non-public|unsupported/i.test(msg)
+        ? 'blocked_destination'
+        : /abort|timeout|timed out/i.test(msg)
+          ? 'timeout'
+          : /too many redirects/i.test(msg)
+            ? 'too_many_redirects'
+            : /dns|enotfound|eai_again/i.test(msg + rawCode)
+              ? 'dns_failed'
+              : /cert|tls|ssl/i.test(msg + rawCode)
+                ? 'tls_error'
+                : rawCode || 'fetch_failed';
+      const isBlocked = errorCode === 'blocked_destination';
+      console.warn('[unfurl] failed:', errorCode);
+      return reply.status(isBlocked ? 400 : 502).send({
+        error: isBlocked ? 'Blocked destination URL' : 'Failed to fetch preview metadata',
+        errorCode,
+      });
     }
   });
 }

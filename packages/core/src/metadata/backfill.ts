@@ -449,8 +449,8 @@ function safeHostLabel(rawUrl: string): string {
 }
 
 function classifyFailureBucket(reason: string, isCorsOrNetwork?: boolean): string {
-  const httpMatch = reason.match(/HTTP\s+(\d{3})/i);
-  if (httpMatch?.[1]) return `HTTP ${httpMatch[1]}`;
+  const httpWithDetail = reason.match(/HTTP\s+(\d{3}(?:\s*\([^)]+\))?)/i);
+  if (httpWithDetail?.[1]) return `HTTP ${httpWithDetail[1]}`;
   if (/abort|timeout|timed out/i.test(reason)) return 'Timeout';
   if (isCorsOrNetwork) return 'CORS / network';
   if (/invalid/i.test(reason)) return 'Invalid response';
