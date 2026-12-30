@@ -88,9 +88,9 @@ const TAB_META: Array<{
   {
     id: 'sync',
     label: 'Sync & Devices',
-    subtitle: 'Zero-knowledge relay server, resync controls, and device identity.',
+    subtitle: 'Sync status, resync controls, and device identity.',
     icon: <RefreshCw size={15} />,
-    keywords: 'sync server relay device resync demo bookmarks',
+    keywords: 'sync status device resync repull cursor demo bookmarks',
   },
   {
     id: 'data',
@@ -139,8 +139,6 @@ export const SettingsModal: React.FC = () => {
   const usePreviewProxy = useUIStore((s) => s.usePreviewProxy);
   const setUsePreviewProxy = useUIStore((s) => s.setUsePreviewProxy);
 
-  const syncServerUrl = useLibraryStore((s) => s.syncServerUrl);
-  const setSyncServerUrl = useLibraryStore((s) => s.setSyncServerUrl);
   const performSync = useLibraryStore((s) => s.performSync);
   const fullRepullFromServer = useLibraryStore((s) => s.fullRepullFromServer);
   const isSyncing = useLibraryStore((s) => s.isSyncing);
@@ -163,14 +161,10 @@ export const SettingsModal: React.FC = () => {
   const isMobile = useIsMobile();
   const [tab, setTab] = useState<SettingsTab>('appearance');
   const [searchQuery, setSearchQuery] = useState('');
-  const [serverDraft, setServerDraft] = useState(syncServerUrl);
-  const [savedServerNote, setSavedServerNote] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
-    setServerDraft(syncServerUrl);
-    setSavedServerNote('');
     setSearchQuery('');
     preloadAllFontPreviews();
     const onKeyDown = (e: KeyboardEvent) => {
@@ -187,7 +181,7 @@ export const SettingsModal: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, syncServerUrl, closeModal]);
+  }, [isOpen, closeModal]);
 
   const filteredTabs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -823,58 +817,6 @@ export const SettingsModal: React.FC = () => {
 
             {tab === 'sync' && (
               <>
-                <section>
-                  <div style={sectionLabelStyle}>Zero-Knowledge Relay</div>
-                  <div style={cardStyle}>
-                    <div style={cardBodyStyle}>
-                      <div>
-                        <div style={{ fontSize: '13px', fontWeight: 600 }}>Relay Server URL</div>
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                          Endpoint used to store and pull end-to-end encrypted sync deltas.
-                        </div>
-                      </div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexDirection: isMobile ? 'column' : 'row',
-                          gap: '8px',
-                        }}
-                      >
-                        <input
-                          type="url"
-                          value={serverDraft}
-                          onChange={(e) => setServerDraft(e.target.value)}
-                          placeholder="https://tessera-auth.onrender.com"
-                          style={{
-                            flex: 1,
-                            minWidth: 0,
-                            padding: '7px 10px',
-                            borderRadius: 'var(--radius-sm)',
-                            background: 'var(--bg-secondary)',
-                            border: '1px solid var(--border)',
-                            color: 'var(--text-primary)',
-                            fontSize: '12px',
-                            fontFamily: 'var(--font-mono)',
-                          }}
-                        />
-                        <button
-                          type="button"
-                          style={secondaryBtnStyle}
-                          onClick={() => {
-                            setSyncServerUrl(serverDraft.trim());
-                            setSavedServerNote('Saved relay URL.');
-                          }}
-                        >
-                          Save
-                        </button>
-                      </div>
-                      {savedServerNote && (
-                        <div style={{ fontSize: '11px', color: 'var(--green)' }}>{savedServerNote}</div>
-                      )}
-                    </div>
-                  </div>
-                </section>
-
                 <section>
                   <div style={sectionLabelStyle}>Sync Status & Diagnostics</div>
                   <div style={cardStyle}>
