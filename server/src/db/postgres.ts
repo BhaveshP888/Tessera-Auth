@@ -16,7 +16,7 @@ import type {
   RotateSessionResult,
 } from './types.js';
 
-const DEFAULT_GRACE_WINDOW_MS = 15_000;
+const DEFAULT_GRACE_WINDOW_MS = 60_000;
 const DEFAULT_MAX_SESSIONS_PER_USER = 20;
 
 function toIsoString(val: unknown): string {
@@ -514,25 +514,26 @@ export class PostgresDatabase implements ITesseraDatabase {
           };
         }
 
-        // Replay outside grace window -> revoke entire session family for this user
+        // Replay outside grace window -> revoke ONLY this session so other devices stay logged in.
         await client.query(
-          `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
-          [prevSession.user_id],
+          `UPDATE sessions SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL`,
+          [prevSession.id],
         );
         await client.query('COMMIT');
         return { status: 'reused', userId: prevSession.user_id };
       }
 
-      // 3. Older historical token replay -> revoke entire session family for this user
+      // 3. Older historical token replay -> revoke ONLY the owning session.
       const historyRes = await client.query(
-        `SELECT user_id FROM session_token_history WHERE token_hash = $1`,
+        `SELECT session_id, user_id FROM session_token_history WHERE token_hash = $1`,
         [params.presentedTokenHash],
       );
       if (historyRes.rows[0]) {
+        const sessionId = String(historyRes.rows[0]['session_id']);
         const userId = String(historyRes.rows[0]['user_id']);
         await client.query(
-          `UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
-          [userId],
+          `UPDATE sessions SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL`,
+          [sessionId],
         );
         await client.query('COMMIT');
         return { status: 'reused', userId };

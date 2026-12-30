@@ -34,6 +34,7 @@ import {
 import type { DbUser, ITesseraDatabase } from '../db/types.js';
 import type { ICacheStore } from '../cache/redis.js';
 import {
+  ACCESS_TOKEN_TTL_SECONDS,
   signAccessToken,
   verifyAccessToken,
   sign2FAChallengeToken,
@@ -585,7 +586,7 @@ export const registerAuthRoutes = (
     return reply.status(201).send({
       accessToken,
       refreshToken,
-      expiresIn: 900,
+      expiresIn: ACCESS_TOKEN_TTL_SECONDS,
       user: formatUserProfile(user),
       wrappedMasterKey: user.wrapped_master_key,
       wrappedMasterKeyNonce: user.wrapped_master_key_nonce,
@@ -699,7 +700,7 @@ export const registerAuthRoutes = (
     return reply.send({
       accessToken,
       refreshToken,
-      expiresIn: 900,
+      expiresIn: ACCESS_TOKEN_TTL_SECONDS,
       user: formatUserProfile(user),
       wrappedMasterKey: user.wrapped_master_key,
       wrappedMasterKeyNonce: user.wrapped_master_key_nonce,
@@ -799,7 +800,7 @@ export const registerAuthRoutes = (
     return reply.send({
       accessToken,
       refreshToken,
-      expiresIn: 900,
+      expiresIn: ACCESS_TOKEN_TTL_SECONDS,
       user: formatUserProfile(user),
       wrappedMasterKey: user.wrapped_master_key,
       wrappedMasterKeyNonce: user.wrapped_master_key_nonce,
@@ -967,7 +968,7 @@ export const registerAuthRoutes = (
           JSON.stringify({
             accessToken,
             refreshToken: newRefreshToken,
-            expiresIn: 900,
+            expiresIn: ACCESS_TOKEN_TTL_SECONDS,
           }),
         );
       }
@@ -1027,7 +1028,7 @@ export const registerAuthRoutes = (
     return reply.send({
       accessToken,
       refreshToken: newRefreshToken,
-      expiresIn: 900,
+      expiresIn: ACCESS_TOKEN_TTL_SECONDS,
     });
   });
 
@@ -1300,7 +1301,7 @@ export const registerAuthRoutes = (
         success: true,
         accessToken,
         refreshToken,
-        expiresIn: 900,
+        expiresIn: ACCESS_TOKEN_TTL_SECONDS,
         user: updated ? formatUserProfile(updated) : null,
       });
     },

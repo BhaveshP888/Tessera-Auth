@@ -451,7 +451,9 @@ export async function saveBookmarkUrl(
       return;
     }
 
-    const sessionResult = await engine.checkAuthSession();
+    const sessionResult = await engine.checkAuthSession({
+      onTokensRotated: () => adapter.flush(),
+    });
     await adapter.flush();
 
     if (
@@ -609,7 +611,9 @@ export async function saveAllOpenTabs(
       return { saved: 0, skipped: tabs.length, authRequired: true };
     }
 
-    const sessionResult = await engine.checkAuthSession();
+    const sessionResult = await engine.checkAuthSession({
+      onTokensRotated: () => adapter.flush(),
+    });
     await adapter.flush();
     if (
       !engine.getAuthToken() ||
@@ -809,7 +813,9 @@ async function runAuthenticatedSyncCycle(
   try {
     if (context.engine.getAuthToken()) {
       if (!skipPrecheck) {
-        await context.engine.checkAuthSession();
+        await context.engine.checkAuthSession({
+          onTokensRotated: () => context.adapter.flush(),
+        });
       }
       if (context.engine.getAuthToken()) {
         const syncResult = await context.engine.sync();

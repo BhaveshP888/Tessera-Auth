@@ -142,8 +142,10 @@ const verifyJwt = <T extends { exp: number }>(token: string): T | null => {
   }
 };
 
+export const ACCESS_TOKEN_TTL_SECONDS = 2 * 60 * 60; // 2 hours
+
 /**
- * Signs a 15-minute access token bound to the user's current token_version.
+ * Signs a 2-hour access token bound to the user's current token_version.
  */
 export const signAccessToken = (
   userId: string,
@@ -159,7 +161,7 @@ export const signAccessToken = (
       ver: tokenVersion,
       purpose: 'access',
     },
-    15 * 60, // 15 minutes
+    ACCESS_TOKEN_TTL_SECONDS,
   );
 };
 

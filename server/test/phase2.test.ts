@@ -233,7 +233,7 @@ describe('Phase 2 Server Scaling & Hardening', () => {
     expect(await db.getSessionByTokenHash('hash-v2')).not.toBeNull();
     expect(await db.getSessionByTokenHash('hash-v3')).toBeNull();
 
-    // Replay outside grace window (0ms) revokes all sessions for user
+    // Replay outside grace window revokes ONLY the replayed session, keeping other devices active.
     const rReuse = await db.rotateSession({
       presentedTokenHash: 'hash-v1',
       newRefreshTokenHash: 'hash-v4',
@@ -241,7 +241,8 @@ describe('Phase 2 Server Scaling & Hardening', () => {
       graceWindowMs: -1,
     });
     expect(rReuse).toEqual({ status: 'reused', userId });
-    expect(await db.getSessionByTokenHash('hash-dev2')).toBeNull();
+    expect(await db.getSessionByTokenHash('hash-v2')).toBeNull();
+    expect(await db.getSessionByTokenHash('hash-dev2')).not.toBeNull();
   });
 
   it('verifies HMAC-SHA256 authKeyHash and legacy Argon2id hashes, and serves /healthz + /readyz', async () => {

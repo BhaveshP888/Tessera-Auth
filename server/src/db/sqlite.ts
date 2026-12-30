@@ -23,7 +23,7 @@ import type {
 export type { DbDevice, DbEmailOtp, DbSession, DbUser };
 
 const require = createRequire(import.meta.url);
-const DEFAULT_GRACE_WINDOW_MS = 15_000;
+const DEFAULT_GRACE_WINDOW_MS = 60_000;
 const DEFAULT_MAX_SESSIONS_PER_USER = 20;
 
 export interface StoredUserDeltaEntry {
@@ -720,22 +720,23 @@ export class TesseraDatabase implements ITesseraDatabase {
       }
 
       await this.client.execute({
-        sql: `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
-        args: [nowIso, prevSession.user_id],
+        sql: `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
+        args: [nowIso, prevSession.id],
       });
       return { status: 'reused', userId: prevSession.user_id };
     }
 
-    // Older historical token replay -> revoke entire session family for this user
+    // Older historical token replay -> revoke ONLY the owning session.
     const historyRes = await this.client.execute({
-      sql: `SELECT user_id FROM session_token_history WHERE token_hash = ?`,
+      sql: `SELECT session_id, user_id FROM session_token_history WHERE token_hash = ?`,
       args: [params.presentedTokenHash],
     });
     if (historyRes.rows.length > 0) {
+      const sessionId = String(historyRes.rows[0]!['session_id']);
       const userId = String(historyRes.rows[0]!['user_id']);
       await this.client.execute({
-        sql: `UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
-        args: [nowIso, userId],
+        sql: `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
+        args: [nowIso, sessionId],
       });
       return { status: 'reused', userId };
     }

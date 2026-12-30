@@ -776,7 +776,9 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
         return { success: false, error: 'No active session' };
       }
 
-      const result = await engine.checkAuthSession();
+      const result = await engine.checkAuthSession({
+        onTokensRotated: () => adapter?.flush(),
+      });
       if (!result.success && !engine.getAuthToken()) {
         const vaultConfig = engine.getVaultConfig();
         const hasLocalOnlyVault = Boolean(vaultConfig.isConfigured && !vaultConfig.isSyncEnabled);
@@ -1140,7 +1142,9 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
       try {
         let res = await engine.sync(forceFullPush);
         if (!res.success && res.statusCode === 401) {
-          const refreshed = await engine.checkAuthSession();
+          const refreshed = await engine.checkAuthSession({
+            onTokensRotated: () => adapter?.flush(),
+          });
           if (refreshed.success && engine.getAuthToken()) {
             res = await engine.sync(forceFullPush);
           }

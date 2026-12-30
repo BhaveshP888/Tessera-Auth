@@ -2844,7 +2844,9 @@ export class LocalStoreEngine {
     }
   }
 
-  public async checkAuthSession(): Promise<{ success: boolean; user?: User; error?: string }> {
+  public async checkAuthSession(options?: {
+    onTokensRotated?: () => Promise<void> | void;
+  }): Promise<{ success: boolean; user?: User; error?: string }> {
     const serverUrl = this.getSyncServerUrl();
     if (!serverUrl || !this.authToken) {
       return { success: false, error: 'No active session' };
@@ -2908,6 +2910,9 @@ export class LocalStoreEngine {
             this.setAuthToken(refreshData.accessToken);
             if (refreshData.refreshToken) {
               this.storage.setItem(`${this.prefix}refreshToken`, refreshData.refreshToken);
+            }
+            if (options?.onTokensRotated) {
+              await options.onTokensRotated();
             }
             this.notify();
             const profileRes = await fetchFn(`${serverUrl}/api/auth/me`, {
