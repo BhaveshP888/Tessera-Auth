@@ -816,7 +816,7 @@ select {
   --rose-dim: rgba(255, 85, 85, 0.15);
 }
 
-:root[data-theme='monokai'] {
+:root[data-theme='chartreuse-dark'] {
   --bg: #272822;
   --bg-secondary: #1e1f1c;
   --surface: #32332c;

@@ -1173,12 +1173,11 @@ export const SettingsModal: React.FC = () => {
                   <div style={sectionLabelStyle}>Theme Credits</div>
                   <div style={cardStyle}>
                     {[
-                      { name: 'Catppuccin Mocha & Latte', url: 'https://github.com/catppuccin/catppuccin', label: 'github.com/catppuccin/catppuccin' },
-                      { name: 'Tokyo Night', url: 'https://github.com/tokyo-night/tokyo-night-vscode-theme', label: 'github.com/tokyo-night/tokyo-night-vscode-theme' },
-                      { name: 'Nord', url: 'https://www.nordtheme.com', label: 'nordtheme.com' },
-                      { name: 'Gruvbox Dark', url: 'https://github.com/morhetz/gruvbox', label: 'github.com/morhetz/gruvbox' },
-                      { name: 'Dracula', url: 'https://draculatheme.com', label: 'draculatheme.com' },
-                      { name: 'Monokai', url: 'https://monokai.pro', label: 'monokai.pro' },
+                      { name: 'Catppuccin Mocha & Latte (MIT)', url: 'https://github.com/catppuccin/catppuccin', label: 'github.com/catppuccin/catppuccin' },
+                      { name: 'Tokyo Night (MIT)', url: 'https://github.com/tokyo-night/tokyo-night-vscode-theme', label: 'github.com/tokyo-night/tokyo-night-vscode-theme' },
+                      { name: 'Nord (MIT)', url: 'https://www.nordtheme.com', label: 'nordtheme.com' },
+                      { name: 'Gruvbox Dark (MIT)', url: 'https://github.com/morhetz/gruvbox', label: 'github.com/morhetz/gruvbox' },
+                      { name: 'Dracula (MIT)', url: 'https://draculatheme.com', label: 'draculatheme.com' },
                     ].map((themeCredit) => (
                       <div
                         key={themeCredit.name}

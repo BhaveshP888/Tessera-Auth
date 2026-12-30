@@ -339,11 +339,10 @@ bun run build
 
 Color palettes adapted from the following upstream themes:
 
-- **Catppuccin Mocha & Latte** — [catppuccin/catppuccin](https://github.com/catppuccin/catppuccin)
-- **Tokyo Night** — [tokyo-night/tokyo-night-vscode-theme](https://github.com/tokyo-night/tokyo-night-vscode-theme)
-- **Nord** — [nordtheme.com](https://www.nordtheme.com)
-- **Gruvbox Dark** — [morhetz/gruvbox](https://github.com/morhetz/gruvbox)
-- **Dracula** — [draculatheme.com](https://draculatheme.com)
-- **Monokai** — [monokai.pro](https://monokai.pro)
+- **Catppuccin Mocha & Latte** (MIT) — [catppuccin/catppuccin](https://github.com/catppuccin/catppuccin)
+- **Tokyo Night** (MIT) — [tokyo-night/tokyo-night-vscode-theme](https://github.com/tokyo-night/tokyo-night-vscode-theme)
+- **Nord** (MIT) — [nordtheme.com](https://www.nordtheme.com)
+- **Gruvbox Dark** (MIT) — [morhetz/gruvbox](https://github.com/morhetz/gruvbox)
+- **Dracula** (MIT) — [draculatheme.com](https://draculatheme.com)
 
 Tessera is not affiliated with or endorsed by the authors of these themes.

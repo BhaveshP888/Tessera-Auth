@@ -247,7 +247,7 @@
   --rose-dim: rgba(255, 85, 85, 0.15);
 }
 
-:root[data-theme='monokai'] {
+:root[data-theme='chartreuse-dark'] {
   --bg: #272822;
   --bg-secondary: #1e1f1c;
   --surface: #32332c;
@@ -548,7 +548,7 @@ kbd {
 }
 
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme='catppuccin-mocha']):not([data-theme='tokyo-night']):not([data-theme='nord']):not([data-theme='gruvbox-dark']):not([data-theme='dracula']):not([data-theme='monokai'])
+  :root:not([data-theme='catppuccin-mocha']):not([data-theme='tokyo-night']):not([data-theme='nord']):not([data-theme='gruvbox-dark']):not([data-theme='dracula']):not([data-theme='chartreuse-dark'])
     .mosaic-document[data-mosaic-theme='tessera'] {
     --mosaic-accent-text: var(--mosaic-accent-light);
   }

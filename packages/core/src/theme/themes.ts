@@ -6,7 +6,7 @@ export type TesseraThemeId =
   | 'nord'
   | 'gruvbox-dark'
   | 'dracula'
-  | 'monokai';
+  | 'chartreuse-dark';
 
 export interface TesseraThemeOption {
   id: TesseraThemeId;
@@ -75,9 +75,9 @@ export const TESSERA_THEMES: readonly TesseraThemeOption[] = [
     previewAccent: '#bd93f9',
   },
   {
-    id: 'monokai',
-    name: 'Monokai',
-    description: 'Charcoal editor theme with vivid chartreuse',
+    id: 'chartreuse-dark',
+    name: 'Chartreuse Dark',
+    description: 'Charcoal dark theme with vivid chartreuse accents',
     previewBg: '#272822',
     previewSurface: '#32332c',
     previewAccent: '#a6e22e',
