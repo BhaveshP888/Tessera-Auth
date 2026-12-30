@@ -1269,7 +1269,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '3px 6px 3px 10px',
+            padding: '7px 10px',
             borderRadius: 'var(--radius-sm)',
             background: activeSection === 'vault' ? 'var(--surface-active)' : 'transparent',
             boxShadow: activeSection === 'vault' ? 'inset 0 0 0 1px var(--border)' : 'none',
