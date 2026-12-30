@@ -4,6 +4,7 @@ import {
   Palette,
   Database,
   RefreshCw,
+  RotateCcw,
   Keyboard,
   LayoutGrid,
   Image as ImageIcon,
@@ -141,8 +142,16 @@ export const SettingsModal: React.FC = () => {
   const syncServerUrl = useLibraryStore((s) => s.syncServerUrl);
   const setSyncServerUrl = useLibraryStore((s) => s.setSyncServerUrl);
   const performSync = useLibraryStore((s) => s.performSync);
+  const fullRepullFromServer = useLibraryStore((s) => s.fullRepullFromServer);
   const isSyncing = useLibraryStore((s) => s.isSyncing);
   const deviceId = useLibraryStore((s) => s.deviceId);
+  const syncCursor = useLibraryStore((s) => s.syncCursor);
+  const serverLatestSeq = useLibraryStore((s) => s.serverLatestSeq);
+  const lastSyncedAt = useLibraryStore((s) => s.lastSyncedAt);
+  const isRealtimeConnected = useLibraryStore((s) => s.isRealtimeConnected);
+  const pendingDeltasCount = useLibraryStore((s) => s.pendingDeltasCount);
+  const deferredDeltasCount = useLibraryStore((s) => s.deferredDeltasCount);
+  const deadLetterCount = useLibraryStore((s) => s.deadLetterCount);
   const bookmarkCount = useLibraryStore((s) => s.bookmarks.length);
   const collectionCount = useLibraryStore((s) => s.collections.length);
   const tagCount = useLibraryStore((s) => s.tags.length);
@@ -867,6 +876,104 @@ export const SettingsModal: React.FC = () => {
                 </section>
 
                 <section>
+                  <div style={sectionLabelStyle}>Sync Status & Diagnostics</div>
+                  <div style={cardStyle}>
+                    <div
+                      style={{
+                        padding: '12px 16px',
+                        display: 'grid',
+                        gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(4, minmax(0, 1fr))',
+                        gap: '12px',
+                        borderBottom: '1px solid var(--border)',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>Realtime</div>
+                        <div
+                          style={{
+                            marginTop: '2px',
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            color: isRealtimeConnected ? 'var(--green)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: '7px',
+                              height: '7px',
+                              borderRadius: '50%',
+                              background: isRealtimeConnected ? 'var(--green)' : '#f59e0b',
+                            }}
+                          />
+                          <span>{isRealtimeConnected ? 'Connected' : 'Polling'}</span>
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>Cursor / Server</div>
+                        <div
+                          style={{
+                            marginTop: '2px',
+                            fontSize: '12px',
+                            fontFamily: 'var(--font-mono)',
+                            fontWeight: 600,
+                            color:
+                              serverLatestSeq !== null && syncCursor !== serverLatestSeq
+                                ? '#f59e0b'
+                                : 'var(--text-primary)',
+                          }}
+                        >
+                          {syncCursor} / {serverLatestSeq ?? '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>Queues (P / D / S)</div>
+                        <div
+                          style={{
+                            marginTop: '2px',
+                            fontSize: '12px',
+                            fontFamily: 'var(--font-mono)',
+                            fontWeight: 600,
+                            color:
+                              deferredDeltasCount > 0 || deadLetterCount > 0
+                                ? '#f59e0b'
+                                : 'var(--text-primary)',
+                          }}
+                        >
+                          {pendingDeltasCount} / {deferredDeltasCount} / {deadLetterCount}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>Last synced</div>
+                        <div
+                          style={{
+                            marginTop: '2px',
+                            fontSize: '12px',
+                            color: 'var(--text-secondary)',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {lastSyncedAt ? new Date(lastSyncedAt).toLocaleTimeString() : 'Never'}
+                        </div>
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        padding: '8px 16px',
+                        fontSize: '11px',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      Queues: Pending upload / Deferred (waiting on Vault unlock or base record) / Skipped.
+                    </div>
+                  </div>
+                </section>
+
+                <section>
                   <div style={sectionLabelStyle}>Actions & Device</div>
                   <div style={cardStyle}>
                     <div
@@ -883,7 +990,7 @@ export const SettingsModal: React.FC = () => {
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: '13px', fontWeight: 600 }}>Force Full Resync</div>
                         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                          Re-push all local bookmarks, collections, and tags to the relay.
+                          Re-push all local bookmarks, collections, tags, and purged tombstones to the relay.
                         </div>
                       </div>
                       <button
@@ -894,6 +1001,34 @@ export const SettingsModal: React.FC = () => {
                       >
                         <RefreshCw size={12} />
                         <span>{isSyncing ? 'Syncing...' : 'Resync'}</span>
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '12px',
+                        borderBottom: '1px solid var(--border)',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>Full Re-pull from Server</div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          Reset local cursor to 0 and replay all remote deltas without losing newer local edits.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        style={secondaryBtnStyle}
+                        disabled={isSyncing}
+                        onClick={() => void fullRepullFromServer()}
+                      >
+                        <RotateCcw size={12} />
+                        <span>{isSyncing ? 'Pulling...' : 'Re-pull'}</span>
                       </button>
                     </div>
 

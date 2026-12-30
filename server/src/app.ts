@@ -59,6 +59,25 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     options.blobStorage !== undefined ? options.blobStorage : createBlobStorage();
   const syncNotifier = options.syncNotifier || new InMemorySyncNotifier();
   const activeStreamClosers = new Set<() => void>();
+  const poisonedSeqCacheUntil = new Map<string, number>();
+  const markSeqCachePoisoned = (userId: string) => {
+    const now = Date.now();
+    if (poisonedSeqCacheUntil.size >= 500) {
+      for (const [k, expiresAt] of poisonedSeqCacheUntil) {
+        if (expiresAt <= now) poisonedSeqCacheUntil.delete(k);
+      }
+    }
+    poisonedSeqCacheUntil.set(userId, now + 60_000);
+  };
+  const isSeqCachePoisoned = (userId: string): boolean => {
+    const expiresAt = poisonedSeqCacheUntil.get(userId);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= Date.now()) {
+      poisonedSeqCacheUntil.delete(userId);
+      return false;
+    }
+    return true;
+  };
   const rawMaxTotalSse = Number.parseInt(process.env['MAX_TOTAL_SSE_CONNECTIONS'] || '500', 10);
   const maxTotalSseConnections =
     Number.isFinite(rawMaxTotalSse) && rawMaxTotalSse > 0 ? rawMaxTotalSse : 500;
@@ -157,7 +176,7 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
           'X-Client-Version',
           'Last-Event-ID',
         ],
-        exposedHeaders: ['Retry-After'],
+        exposedHeaders: ['Retry-After', 'X-Sync-Latest-Seq'],
         credentials: true,
       };
     },
@@ -429,7 +448,12 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       }
 
       if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' && result.latestSeq > 0) {
-        await cache.advanceSyncLatestSeq(authenticatedUser.userId, result.latestSeq);
+        const advanced = await cache.advanceSyncLatestSeq(authenticatedUser.userId, result.latestSeq);
+        if (advanced === null) {
+          markSeqCachePoisoned(authenticatedUser.userId);
+        } else {
+          poisonedSeqCacheUntil.delete(authenticatedUser.userId);
+        }
       }
       if (result.latestSeq > 0 && result.accepted > 0) {
         syncNotifier.publish(authenticatedUser.userId, result.latestSeq);
@@ -699,25 +723,42 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       return reply.status(400).send({ error: parsed.error.message });
     }
 
-    const { sinceCursor, limit } = parsed.data;
+    const { sinceCursor, limit, bypassCache } = parsed.data;
 
-    if (process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true') {
+    if (
+      !bypassCache &&
+      process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' &&
+      !isSeqCachePoisoned(authenticatedUser.userId)
+    ) {
       const cachedSeq = await cache.getSyncLatestSeq(authenticatedUser.userId);
       if (cachedSeq !== null && sinceCursor >= cachedSeq) {
+        reply.header('X-Sync-Latest-Seq', String(cachedSeq));
         return { deltas: [], nextCursor: sinceCursor, hasMore: false };
       }
     }
 
     const result = await db.getUserDeltasSince(authenticatedUser.userId, sinceCursor, limit);
+    const { latestSeq, ...body } = result;
+    if (typeof latestSeq === 'number' && Number.isFinite(latestSeq) && latestSeq >= 0) {
+      reply.header('X-Sync-Latest-Seq', String(latestSeq));
+    }
     if (
       process.env['ENABLE_SYNC_SEQ_CACHE'] === 'true' &&
       !result.hasMore &&
-      !result.resetRequired &&
-      result.deltas.length > 0
+      !result.resetRequired
     ) {
-      await cache.advanceSyncLatestSeq(authenticatedUser.userId, result.nextCursor);
+      const seqToCache =
+        typeof latestSeq === 'number' && latestSeq > 0 ? latestSeq : result.nextCursor;
+      if (seqToCache > 0) {
+        const advanced = await cache.advanceSyncLatestSeq(authenticatedUser.userId, seqToCache);
+        if (advanced === null) {
+          markSeqCachePoisoned(authenticatedUser.userId);
+        } else {
+          poisonedSeqCacheUntil.delete(authenticatedUser.userId);
+        }
+      }
     }
-    return result;
+    return body;
   });
 
   // Device Registry (authentication required)

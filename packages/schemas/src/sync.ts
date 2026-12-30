@@ -81,6 +81,7 @@ export const SyncPullRequestSchema = z.object({
   deviceId: z.string().min(1).max(128),
   sinceCursor: z.number().int().nonnegative().default(0),
   limit: z.number().int().min(1).max(1000).default(100),
+  bypassCache: z.boolean().optional(),
 });
 export type SyncPullRequest = z.infer<typeof SyncPullRequestSchema>;
 

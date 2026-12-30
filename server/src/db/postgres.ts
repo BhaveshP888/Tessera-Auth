@@ -780,10 +780,11 @@ export class PostgresDatabase implements ITesseraDatabase {
     limit = 100,
   ): Promise<PullDeltasResult> {
     const stateRes = await this.pool.query(
-      `SELECT min_retained_seq, snapshot_key, snapshot_seq FROM user_sync_state WHERE user_id = $1`,
+      `SELECT latest_seq, min_retained_seq, snapshot_key, snapshot_seq FROM user_sync_state WHERE user_id = $1`,
       [userId],
     );
     const stateRow = stateRes.rows[0];
+    const latestSeq = Number(stateRow?.['latest_seq'] ?? 0);
     if (stateRow) {
       const minRetainedSeq = Number(stateRow['min_retained_seq'] ?? 0);
       if (minRetainedSeq > 1 && sinceCursor < minRetainedSeq - 1) {
@@ -791,6 +792,7 @@ export class PostgresDatabase implements ITesseraDatabase {
           deltas: [],
           nextCursor: Number(stateRow['snapshot_seq'] ?? minRetainedSeq),
           hasMore: false,
+          latestSeq,
           resetRequired: true,
           ...(stateRow['snapshot_key'] != null
             ? { snapshotKey: String(stateRow['snapshot_key']) }
@@ -798,6 +800,15 @@ export class PostgresDatabase implements ITesseraDatabase {
           snapshotSeq: Number(stateRow['snapshot_seq'] ?? minRetainedSeq),
         };
       }
+    }
+
+    if (!stateRow || sinceCursor >= latestSeq) {
+      return {
+        deltas: [],
+        nextCursor: sinceCursor,
+        hasMore: false,
+        latestSeq,
+      };
     }
 
     const res = await this.pool.query(
@@ -824,6 +835,7 @@ export class PostgresDatabase implements ITesseraDatabase {
       deltas,
       nextCursor,
       hasMore,
+      latestSeq,
     };
   }
 

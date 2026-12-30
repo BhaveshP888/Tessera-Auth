@@ -453,6 +453,8 @@ export class LocalStoreEngine {
   private deferredVaultDeltas: SyncDelta[] = [];
   private deadLetterCount = 0;
   private syncCursor = 0;
+  private lastServerLatestSeq: number | null = null;
+  private lastSyncedAt: string | null = null;
   private lastCompactedSeq = 0;
   private isCompacting = false;
   private compactionCooldownUntil = 0;
@@ -668,6 +670,10 @@ export class LocalStoreEngine {
       typeof rawCursor === 'number' && Number.isFinite(rawCursor) && rawCursor >= 0
         ? Math.floor(rawCursor)
         : 0;
+    const rawLastSyncedAt = this.safeJsonParse<string | null>('lastSyncedAt', null);
+    this.lastSyncedAt = typeof rawLastSyncedAt === 'string' && rawLastSyncedAt.length > 0
+      ? rawLastSyncedAt
+      : null;
     const rawCompacted = this.safeJsonParse<number>('lastCompactedSeq', 0);
     this.lastCompactedSeq =
       typeof rawCompacted === 'number' && Number.isFinite(rawCompacted) && rawCompacted >= 0
@@ -916,7 +922,11 @@ export class LocalStoreEngine {
     if (!vaultKey && !allowLockedNonVault) return;
 
     const MAX_REPLAY_PASSES = 3;
+    const initialDeferredLen = this.deferredVaultDeltas.length;
+    const prevBookmarkCount = this.bookmarks.length;
+    const changedBookmarkIds = new Set<string>();
     let changed = false;
+    let prefsChanged = false;
     for (let pass = 0; pass < MAX_REPLAY_PASSES; pass++) {
       if (this.deferredVaultDeltas.length === 0) break;
       const prevLen = this.deferredVaultDeltas.length;
@@ -932,6 +942,8 @@ export class LocalStoreEngine {
         localTags: this.tags,
         localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
         localVaultConfigHlc: this.vaultConfig.hlc,
+        localUserPrefsUpdatedAt: this.userPreferences.updatedAt,
+        localUserPrefsHlc: this.userPreferences.hlc,
         evictUndecryptable: Boolean(vaultKey),
         masterKey: this.masterKey,
         vaultMasterKey: vaultKey,
@@ -944,17 +956,36 @@ export class LocalStoreEngine {
       if (result.updatedVaultConfig) {
         this.applyRemoteVaultConfig(result.updatedVaultConfig);
       }
+      if (result.updatedUserPreferences) {
+        this.userPreferences = { ...result.updatedUserPreferences };
+        prefsChanged = true;
+      }
+      if (result.changedBookmarkIds) {
+        for (const id of result.changedBookmarkIds) {
+          changedBookmarkIds.add(id);
+        }
+      }
       this.deferredVaultDeltas = result.deferredVaultDeltas;
       if (result.pulledCount > 0) changed = true;
       if (this.deferredVaultDeltas.length >= prevLen) break;
     }
 
-    if (changed || !allowLockedNonVault) {
+    if (changed) {
+      if (changedBookmarkIds.size > 0) {
+        this.persistBookmarks(Array.from(changedBookmarkIds));
+      } else if (this.bookmarks.length !== prevBookmarkCount) {
+        this.persistBookmarks();
+      }
       this.persist('collections', this.collections);
       this.persist('tags', this.tags);
+      if (prefsChanged) {
+        this.persist('userPreferences', this.userPreferences);
+      }
       this.persistTombstones();
-      this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
       this.persist('lastHlc', this.mutationLog.getHlc());
+    }
+    if (changed || !allowLockedNonVault || this.deferredVaultDeltas.length !== initialDeferredLen) {
+      this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
     }
   }
 
@@ -1670,6 +1701,38 @@ export class LocalStoreEngine {
 
   public getSyncCursor(): number {
     return this.syncCursor;
+  }
+
+  public getLastServerLatestSeq(): number | null {
+    return this.lastServerLatestSeq;
+  }
+
+  public getLastSyncedAt(): string | null {
+    return this.lastSyncedAt;
+  }
+
+  public resetSyncCursorForFullPull(): void {
+    this.syncCursor = 0;
+    this.recentPushedIds = [];
+    this.recentPushedSet.clear();
+    this.persist('syncCursor', 0);
+    this.persist('recentPushedIds', []);
+    this.notify();
+  }
+
+  public async fullRepull(): Promise<{
+    success: boolean;
+    pulledCount: number;
+    pushedCount: number;
+    skipped?: boolean;
+    reason?: 'already_syncing' | 'lock_busy';
+    statusCode?: number;
+    retryAfterMs?: number;
+    upgradeRequired?: boolean;
+    error?: string;
+  }> {
+    this.resetSyncCursorForFullPull();
+    return this.sync(false, { bypassCache: true });
   }
 
   public getLastCompactedSeq(): number {
@@ -4135,6 +4198,8 @@ export class LocalStoreEngine {
 
   private clearSyncTrackingState(): void {
     this.syncCursor = 0;
+    this.lastServerLatestSeq = null;
+    this.lastSyncedAt = null;
     this.lastCompactedSeq = 0;
     this.compactionCooldownUntil = 0;
     this.hasCompletedInitialPull = false;
@@ -4142,6 +4207,7 @@ export class LocalStoreEngine {
     this.recentPushedSet.clear();
     this.deferredVaultDeltas = [];
     this.persist('syncCursor', 0);
+    this.storage.removeItem(`${this.prefix}lastSyncedAt`);
     this.persist('lastCompactedSeq', 0);
     this.persist('hasCompletedInitialPull', false);
     this.persist('recentPushedIds', []);
@@ -4198,7 +4264,10 @@ export class LocalStoreEngine {
 
   // --- Synchronization via SyncTransport Seam ---
 
-  public async sync(forceFullPush = false): Promise<{
+  public async sync(
+    forceFullPush = false,
+    options?: { bypassCache?: boolean },
+  ): Promise<{
     success: boolean;
     pulledCount: number;
     pushedCount: number;
@@ -4220,7 +4289,7 @@ export class LocalStoreEngine {
     }
 
     const lockResult = await this.withCrossTabSyncLock(async () => {
-      const first = await this.runSyncCycle(forceFullPush);
+      const first = await this.runSyncCycle(forceFullPush, options);
       if (
         !first.success &&
         first.statusCode === 401 &&
@@ -4229,7 +4298,7 @@ export class LocalStoreEngine {
       ) {
         const refreshed = await this.checkAuthSession();
         if (refreshed.success && this.authToken) {
-          return this.runSyncCycle(forceFullPush);
+          return this.runSyncCycle(forceFullPush, options);
         }
       }
       return first;
@@ -4246,7 +4315,10 @@ export class LocalStoreEngine {
     return lockResult.value;
   }
 
-  private async runSyncCycle(forceFullPush: boolean): Promise<{
+  private async runSyncCycle(
+    forceFullPush: boolean,
+    options?: { bypassCache?: boolean },
+  ): Promise<{
     success: boolean;
     pulledCount: number;
     pushedCount: number;
@@ -4509,6 +4581,9 @@ export class LocalStoreEngine {
             this.pendingDeltas = this.pendingDeltas.filter((d) => !pushedIds.has(d.id));
             pendingDirty = true;
             this.recordRecentPushedIds(pushedIds);
+            if (typeof pushRes.latestSeq === 'number' && Number.isFinite(pushRes.latestSeq)) {
+              this.lastServerLatestSeq = pushRes.latestSeq;
+            }
 
             if (
               typeof pushRes.startSeq === 'number' &&
@@ -4549,11 +4624,14 @@ export class LocalStoreEngine {
           !this.vaultConfig.updatedAt && !this.vaultConfig.hlc;
 
         let didSnapshotReset = false;
+        let didSelfHealCursorReset = false;
+        const shouldBypassPullCache = Boolean(options?.bypassCache || forceFullPush || pushedCount > 0);
         for (let page = 0; page < SYNC_PULL_MAX_PAGES; page++) {
           const pullRes = await transport.pull({
             deviceId: this.deviceId,
             sinceCursor: this.syncCursor,
             limit: 500,
+            ...(shouldBypassPullCache || didSelfHealCursorReset ? { bypassCache: true } : {}),
           });
 
           if (!pullRes.success) {
@@ -4562,6 +4640,22 @@ export class LocalStoreEngine {
             retryAfterMs = retryAfterMs ?? pullRes.retryAfterMs;
             if (pullRes.statusCode === 426) upgradeRequired = true;
             break;
+          }
+
+          if (typeof pullRes.latestSeq === 'number' && Number.isFinite(pullRes.latestSeq)) {
+            this.lastServerLatestSeq = pullRes.latestSeq;
+            if (
+              !pullRes.resetRequired &&
+              !didSelfHealCursorReset &&
+              this.syncCursor > pullRes.latestSeq
+            ) {
+              console.warn(
+                `[LocalStoreEngine] Local syncCursor (${this.syncCursor}) exceeds server latestSeq (${pullRes.latestSeq}); resetting to 0 to re-pull.`,
+              );
+              this.resetSyncCursorForFullPull();
+              didSelfHealCursorReset = true;
+              continue;
+            }
           }
 
           if (pullRes.resetRequired) {
@@ -4694,6 +4788,11 @@ export class LocalStoreEngine {
         if (this.deferredVaultDeltas.length > 0) {
           this.replayDeferredVaultDeltas(true);
         }
+      }
+
+      if (!syncError) {
+        this.lastSyncedAt = new Date().toISOString();
+        this.persist('lastSyncedAt', this.lastSyncedAt);
       }
 
       if (forceFullPush && !syncError && this.deadLetterCount > 0) {

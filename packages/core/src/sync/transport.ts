@@ -33,6 +33,7 @@ export interface TransportPullPayload {
   deviceId: string;
   sinceCursor: number;
   limit: number;
+  bypassCache?: boolean;
 }
 
 export interface TransportPullResult {
@@ -40,6 +41,7 @@ export interface TransportPullResult {
   deltas: SyncDelta[];
   nextCursor: number;
   hasMore?: boolean;
+  latestSeq?: number;
   resetRequired?: boolean;
   snapshotKey?: string;
   snapshotSeq?: number;
@@ -256,6 +258,7 @@ export class RelayHttpTransport implements SyncTransport {
           deviceId: payload.deviceId,
           sinceCursor: payload.sinceCursor,
           limit: payload.limit,
+          ...(payload.bypassCache ? { bypassCache: true } : {}),
         }),
       });
 
@@ -286,6 +289,7 @@ export class RelayHttpTransport implements SyncTransport {
         deltas?: unknown;
         nextCursor?: unknown;
         hasMore?: unknown;
+        latestSeq?: unknown;
         resetRequired?: unknown;
         snapshotKey?: unknown;
         snapshotSeq?: unknown;
@@ -300,11 +304,24 @@ export class RelayHttpTransport implements SyncTransport {
         };
       }
 
+      const rawLatestHeader = res.headers?.get?.('X-Sync-Latest-Seq');
+      const parsedHeaderSeq =
+        rawLatestHeader && /^\d+$/.test(rawLatestHeader.trim())
+          ? Number.parseInt(rawLatestHeader.trim(), 10)
+          : undefined;
+      const latestSeq =
+        parsedHeaderSeq !== undefined && Number.isFinite(parsedHeaderSeq)
+          ? parsedHeaderSeq
+          : typeof data.latestSeq === 'number' && Number.isFinite(data.latestSeq) && data.latestSeq >= 0
+            ? Math.floor(data.latestSeq)
+            : undefined;
+
       return {
         success: true,
         deltas: data.deltas as SyncDelta[],
         nextCursor: data.nextCursor,
         hasMore: Boolean(data.hasMore),
+        ...(latestSeq !== undefined ? { latestSeq } : {}),
         ...(data.resetRequired !== undefined ? { resetRequired: Boolean(data.resetRequired) } : {}),
         ...(typeof data.snapshotKey === 'string' ? { snapshotKey: data.snapshotKey } : {}),
         ...(typeof data.snapshotSeq === 'number' ? { snapshotSeq: data.snapshotSeq } : {}),

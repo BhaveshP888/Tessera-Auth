@@ -24,7 +24,7 @@ export interface ICacheStore {
   invalidateSyncLatestSeq(userId: string): Promise<void>;
 }
 
-const DEFAULT_SEQ_CACHE_TTL_SECONDS = 6 * 60 * 60; // 6 hours
+const DEFAULT_SEQ_CACHE_TTL_SECONDS = 30; // Short TTL prevents prolonged staleness if Redis misses a push advance
 
 const RATE_LIMIT_LUA = `
 local c = redis.call('INCR', KEYS[1])

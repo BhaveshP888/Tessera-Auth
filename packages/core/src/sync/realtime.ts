@@ -12,7 +12,8 @@ const MIN_RECONNECT_DELAY_MS = 1000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const CONNECT_TIMEOUT_MS = 15_000;
 const KEEPALIVE_WATCHDOG_MS = 65_000;
-const PERMANENT_STOP_STATUSES = new Set([401, 403, 404, 405, 501]);
+const PERMANENT_STOP_STATUSES = new Set([403, 404, 405, 501]);
+const AUTH_RETRY_COOLDOWN_MS = 15_000;
 
 /**
  * Parses SSE `data:` payloads from a single blank-line-delimited event block.
@@ -49,6 +50,7 @@ export class SyncEventStream {
   private connected = false;
   private connecting = false;
   private permanentlyHalted = false;
+  private authPausedUntilMs = 0;
   private backoffAttempt = 0;
 
   constructor(options: SyncEventStreamOptions) {
@@ -63,6 +65,7 @@ export class SyncEventStream {
     if (this.running) return;
     this.running = true;
     this.permanentlyHalted = false;
+    this.authPausedUntilMs = 0;
     this.backoffAttempt = 0;
     void this.connectLoop();
   }
@@ -71,6 +74,7 @@ export class SyncEventStream {
     this.running = false;
     this.connecting = false;
     this.permanentlyHalted = false;
+    this.authPausedUntilMs = 0;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -84,6 +88,7 @@ export class SyncEventStream {
 
   public reconnectNow(): void {
     if (this.permanentlyHalted) return;
+    if (Date.now() < this.authPausedUntilMs) return;
     if (!this.running) {
       this.start();
       return;
@@ -167,13 +172,18 @@ export class SyncEventStream {
 
       if (!response.ok || !response.body) {
         this.setConnected(false);
+        // Pause briefly on 401 so token refresh can run without bricking SSE permanently
+        // if the refresh attempt fails transiently (e.g. network hiccup or 502).
+        if (response.status === 401) {
+          this.running = false;
+          this.authPausedUntilMs = Date.now() + AUTH_RETRY_COOLDOWN_MS;
+          this.options.onAuthExpired?.();
+          return;
+        }
         // Stop retrying on permanent auth/unsupported-endpoint rejections until restarted.
         if (PERMANENT_STOP_STATUSES.has(response.status)) {
           this.running = false;
           this.permanentlyHalted = true;
-          if (response.status === 401) {
-            this.options.onAuthExpired?.();
-          }
           return;
         }
         if (response.status === 429) {

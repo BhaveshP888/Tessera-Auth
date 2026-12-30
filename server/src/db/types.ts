@@ -117,6 +117,7 @@ export interface PullDeltasResult {
   deltas: SyncDelta[];
   nextCursor: number;
   hasMore: boolean;
+  latestSeq?: number;
   resetRequired?: boolean;
   snapshotKey?: string;
   snapshotSeq?: number;

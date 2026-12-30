@@ -181,7 +181,25 @@ const TAB_SYNC_CHANNEL_NAME = 'tessera-state-sync';
 
 let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let syncMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+let lockBusyRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingFlushAfterCurrentSync = false;
+
+function clearLockBusyRetry(): void {
+  if (lockBusyRetryTimer) {
+    clearTimeout(lockBusyRetryTimer);
+    lockBusyRetryTimer = null;
+  }
+}
+
+function scheduleLockBusyRetry(retryFn: () => void): void {
+  clearLockBusyRetry();
+  lockBusyRetryTimer = setTimeout(() => {
+    lockBusyRetryTimer = null;
+    if (!engine.getAuthToken()) return;
+    if (Date.now() < syncRateLimitUntil) return;
+    retryFn();
+  }, 1200);
+}
 
 const tabSyncChannel: BroadcastChannel | null =
   typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
@@ -253,15 +271,20 @@ function flushScheduledSync(): void {
   }
 
   pendingFlushAfterCurrentSync = false;
+  clearLockBusyRetry();
   void engine
-    .sync()
+    .sync(false, { bypassCache: true })
     .then((res) => {
       recordSyncOutcome(res);
+      if (res.skipped && res.reason === 'lock_busy') {
+        scheduleLockBusyRetry(flushScheduledSync);
+        return;
+      }
       if (res.success && res.pushedCount > 0) {
         notifyExtensionBridge();
         broadcastTabStateChange();
       }
-      if (pendingFlushAfterCurrentSync && engine.getPendingDeltasCount() > 0) {
+      if (pendingFlushAfterCurrentSync) {
         pendingFlushAfterCurrentSync = false;
         flushScheduledSync();
       }
@@ -340,6 +363,10 @@ export interface LibraryState {
   storageWriteError: string | null;
   syncServerUrl: string;
   deviceId: string;
+  syncCursor: number;
+  serverLatestSeq: number | null;
+  lastSyncedAt: string | null;
+  isRealtimeConnected: boolean;
 
   // Filter & Section UI State
   searchQuery: string;
@@ -439,6 +466,14 @@ export interface LibraryState {
     reason?: 'already_syncing' | 'lock_busy';
     error?: string;
   }>;
+  fullRepullFromServer: () => Promise<{
+    success: boolean;
+    pulledCount?: number;
+    pushedCount?: number;
+    skipped?: boolean;
+    reason?: 'already_syncing' | 'lock_busy';
+    error?: string;
+  }>;
   exportFullBackup: (options?: ExportBackupOptions) => FullBackupPayload;
   restoreFullBackup: (
     backup: FullBackupPayload,
@@ -471,6 +506,10 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   storageWriteError: getLastStorageWriteError(),
   syncServerUrl: getInitialServerUrl(),
   deviceId: engine.getDeviceId(),
+  syncCursor: engine.getSyncCursor(),
+  serverLatestSeq: engine.getLastServerLatestSeq(),
+  lastSyncedAt: engine.getLastSyncedAt(),
+  isRealtimeConnected: false,
 
   searchQuery: '',
   selectedTag: null,
@@ -861,9 +900,12 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   },
 
   performSync: async (forceFullPush = false) => {
-    const res = await engine.sync(forceFullPush);
+    const res = await engine.sync(forceFullPush, { bypassCache: true });
     recordSyncOutcome(res);
     if (res.skipped) {
+      if (res.reason === 'already_syncing') {
+        pendingFlushAfterCurrentSync = true;
+      }
       return res;
     }
     if (res.success) {
@@ -871,6 +913,26 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
       if (res.pushedCount > 0) get().logAudit('sync_push', 'success', { pushedCount: res.pushedCount });
     } else {
       get().logAudit('sync_pull', 'error', {}, res.error);
+    }
+    return res;
+  },
+
+  fullRepullFromServer: async () => {
+    const res = await engine.fullRepull();
+    recordSyncOutcome(res);
+    if (res.skipped) {
+      if (res.reason === 'already_syncing') {
+        pendingFlushAfterCurrentSync = true;
+      }
+      return res;
+    }
+    if (res.success) {
+      get().logAudit('sync_pull', 'success', {
+        action: 'full_repull',
+        pulledCount: res.pulledCount,
+      });
+    } else {
+      get().logAudit('sync_pull', 'error', { action: 'full_repull' }, res.error);
     }
     return res;
   },
@@ -959,6 +1021,9 @@ engine.subscribe(() => {
     masterKeyBase64: engine.getMasterKeyBase64(),
     isSyncing: engine.getIsSyncing(),
     hasCompletedInitialPull: engine.getHasCompletedInitialPull(),
+    syncCursor: engine.getSyncCursor(),
+    serverLatestSeq: engine.getLastServerLatestSeq(),
+    lastSyncedAt: engine.getLastSyncedAt(),
     isVaultUnlocked: isUnlocked,
     vaultConfig: engine.getVaultConfig(),
     gistConfig: engine.getGistConfig(),
@@ -1035,10 +1100,19 @@ if (typeof window !== 'undefined') {
       return;
     }
     pendingFlushAfterCurrentSync = false;
+    clearLockBusyRetry();
     void engine
-      .sync()
+      .sync(false, { bypassCache: true })
       .then((res) => {
         recordSyncOutcome(res);
+        if (res.skipped) {
+          if (res.reason === 'lock_busy') {
+            scheduleLockBusyRetry(syncIfSignedIn);
+          } else if (res.reason === 'already_syncing') {
+            pendingFlushAfterCurrentSync = true;
+          }
+          return;
+        }
         // Only ping extension/other tabs when this tab actually pushed new mutations;
         // broadcasting on empty pulls creates a cross-tab/extension 429 feedback loop.
         if (res.success && res.pushedCount > 0) {
@@ -1066,6 +1140,9 @@ if (typeof window !== 'undefined') {
     },
     onAuthExpired: () => {
       void engine.checkAuthSession().catch(() => {});
+    },
+    onConnectionChange: (isConnected) => {
+      useLibraryStore.setState({ isRealtimeConnected: isConnected });
     },
   });
 
