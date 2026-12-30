@@ -8,13 +8,15 @@ import {
   type BackfillPageMetadata,
 } from '@tessera/core';
 
-const UNFURL_TIMEOUT_MS = 6_500;
+const UNFURL_TIMEOUT_MS = 10_000;
 const UNFURL_MAX_DECOMPRESSED_BYTES = 1_500_000;
 const UNFURL_MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const PRIMARY_UA = 'TesseraMetadataPreview/1.0 (+https://tesserabm.pages.dev)';
 const SOCIAL_FALLBACK_UA =
   'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)';
+const BROWSER_FALLBACK_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const UnfurlRequestSchema = z.object({
   url: z.string().trim().min(1).max(2048),
@@ -446,7 +448,7 @@ async function fetchPublicHtmlWithRedirects(
   initialUrl: URL,
 ): Promise<{ finalUrl: string; contentType: string; html: string; statusCode: number }> {
   const deadlineMs = Date.now() + UNFURL_TIMEOUT_MS;
-  const accept = 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1';
+  const accept = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
   const primary = await fetchPublicWithRedirects(initialUrl, deadlineMs, {
     userAgent: PRIMARY_UA,
     accept,
@@ -464,23 +466,30 @@ async function fetchPublicHtmlWithRedirects(
       primary.html.length < 32_768 &&
       !/og:image|twitter:image/i.test(primary.html));
 
-  if (!needsBotRetry || Date.now() >= deadlineMs - 600) {
+  if (!needsBotRetry || Date.now() >= deadlineMs - 800) {
     return primary;
   }
 
-  try {
-    const fallback = await fetchPublicWithRedirects(initialUrl, deadlineMs, {
-      userAgent: SOCIAL_FALLBACK_UA,
-      accept,
-      stopAtHeadClose: true,
-    });
-    if (fallback.statusCode >= 200 && fallback.statusCode < 300 && fallback.html) {
-      return fallback;
+  let best = primary;
+  for (const fallbackUa of [SOCIAL_FALLBACK_UA, BROWSER_FALLBACK_UA]) {
+    if (Date.now() >= deadlineMs - 800) break;
+    try {
+      const attempt = await fetchPublicWithRedirects(initialUrl, deadlineMs, {
+        userAgent: fallbackUa,
+        accept,
+        stopAtHeadClose: true,
+      });
+      if (attempt.statusCode >= 200 && attempt.statusCode < 300 && attempt.html) {
+        return attempt;
+      }
+      if (best.statusCode >= 400 && attempt.statusCode < 400) {
+        best = attempt;
+      }
+    } catch {
+      // Keep best result so far and try next fallback.
     }
-  } catch {
-    // Keep primary result.
   }
-  return primary;
+  return best;
 }
 
 function setPrivacyHeaders(reply: FastifyReply): void {

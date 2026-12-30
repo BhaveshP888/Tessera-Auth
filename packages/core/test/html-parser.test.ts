@@ -57,4 +57,29 @@ describe('parseHtmlMetadata (pure worker/server HTML parser)', () => {
     expect(meta.description).toBe('Found past 240KB');
     expect(meta.previewImageUrl).toBe('https://cdn.example.com/deep.jpg');
   });
+
+  test('falls back to JSON-LD, itemprop, and link[rel="image_src"] when OG tags are absent', () => {
+    const html = `
+      <html><head>
+        <title>News Article</title>
+        <script type="application/ld+json">
+          {"@type":"Article","description":"Schema.org summary","image":[{"url":"https://cdn.example.com/ld.jpg"}]}
+        </script>
+      </head></html>
+    `;
+    const ldMeta = parseHtmlMetadata(html, 'https://example.com/news/1');
+    expect(ldMeta.description).toBe('Schema.org summary');
+    expect(ldMeta.previewImageUrl).toBe('https://cdn.example.com/ld.jpg');
+
+    const linkHtml = `
+      <html><head>
+        <title>Legacy Page</title>
+        <link rel="image_src" href="/legacy-thumb.jpg">
+        <meta itemprop="description" content="Itemprop summary">
+      </head></html>
+    `;
+    const linkMeta = parseHtmlMetadata(linkHtml, 'https://example.com/old');
+    expect(linkMeta.description).toBe('Itemprop summary');
+    expect(linkMeta.previewImageUrl).toBe('https://example.com/legacy-thumb.jpg');
+  });
 });

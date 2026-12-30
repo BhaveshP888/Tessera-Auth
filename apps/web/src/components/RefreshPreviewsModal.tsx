@@ -261,69 +261,90 @@ export const RefreshPreviewsModal: React.FC = () => {
               </div>
             )}
 
-            {progress && progress.failed > 0 && !isRunning && (
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '8px',
-                  padding: '10px 12px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'rgba(245, 158, 11, 0.1)',
-                  border: '1px solid rgba(245, 158, 11, 0.28)',
-                  color: '#fcd34d',
-                  fontSize: '12px',
-                  lineHeight: 1.45,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
-                  <AlertCircle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-                  <span>
-                    {progress.corsOrNetworkFailed > 0 && !usePreviewProxy ? (
-                      <>
-                        {progress.corsOrNetworkFailed} site
-                        {progress.corsOrNetworkFailed === 1 ? '' : 's'} blocked direct browser
-                        requests (CORS/network). Enable the stateless proxy or run{' '}
-                        <strong>Previews</strong> in the Tessera browser extension.
-                      </>
-                    ) : (
-                      <>
-                        Failure breakdown:{' '}
-                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px' }}>
-                          {Object.entries(progress.failureCounts ?? {})
-                            .sort((a, b) => b[1] - a[1])
-                            .map(([k, v]) => `${k} ×${v}`)
-                            .join(' · ') || `${progress.failed} failed`}
+            {progress && progress.failed > 0 && !isRunning && (() => {
+              const deadPattern = /HTTP 404|HTTP 410|ESERVFAIL|ENOTFOUND|ConnectionRefused|dns_failed/i;
+              const entries = Object.entries(progress.failureCounts ?? {}).sort((a, b) => b[1] - a[1]);
+              const deadEntries = entries.filter(([k]) => deadPattern.test(k));
+              const blockedEntries = entries.filter(([k]) => !deadPattern.test(k));
+              const deadCount = deadEntries.reduce((sum, [, v]) => sum + v, 0);
+              const blockedCount = blockedEntries.reduce((sum, [, v]) => sum + v, 0);
+
+              return (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                    padding: '10px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'rgba(245, 158, 11, 0.1)',
+                    border: '1px solid rgba(245, 158, 11, 0.28)',
+                    color: '#fcd34d',
+                    fontSize: '12px',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                    <AlertCircle size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      {progress.corsOrNetworkFailed > 0 && !usePreviewProxy ? (
+                        <span>
+                          {progress.corsOrNetworkFailed} site
+                          {progress.corsOrNetworkFailed === 1 ? '' : 's'} blocked direct browser
+                          requests (CORS/network). Enable the stateless proxy or run{' '}
+                          <strong>Previews</strong> in the Tessera browser extension.
                         </span>
-                      </>
-                    )}
-                  </span>
-                </div>
-                {progress.corsOrNetworkFailed > 0 && !usePreviewProxy && getEngine().getAuthToken() && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUsePreviewProxy(true);
-                        void handleStart(true);
-                      }}
-                      style={{
-                        padding: '5px 10px',
-                        borderRadius: 'var(--radius-sm)',
-                        background: 'var(--accent)',
-                        color: 'var(--accent-contrast)',
-                        fontSize: '11.5px',
-                        fontWeight: 600,
-                        border: 'none',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Enable Stateless Proxy &amp; Retry
-                    </button>
+                      ) : (
+                        <>
+                          {blockedCount > 0 && (
+                            <span>
+                              Blocked / transient ({blockedCount}):{' '}
+                              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px' }}>
+                                {blockedEntries.map(([k, v]) => `${k} ×${v}`).join(' · ')}
+                              </span>
+                              . Run <strong>Previews</strong> in the Tessera browser extension to fetch
+                              firewall-blocked (403) and legacy TLS sites locally.
+                            </span>
+                          )}
+                          {deadCount > 0 && (
+                            <span style={{ opacity: 0.9 }}>
+                              Dead / unreachable ({deadCount}):{' '}
+                              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px' }}>
+                                {deadEntries.map(([k, v]) => `${k} ×${v}`).join(' · ')}
+                              </span>
+                            </span>
+                          )}
+                          {entries.length === 0 && <span>{progress.failed} failed</span>}
+                        </>
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
-            )}
+                  {progress.corsOrNetworkFailed > 0 && !usePreviewProxy && getEngine().getAuthToken() && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUsePreviewProxy(true);
+                          void handleStart(true);
+                        }}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--accent)',
+                          color: 'var(--accent-contrast)',
+                          fontSize: '11.5px',
+                          fontWeight: 600,
+                          border: 'none',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Enable Stateless Proxy &amp; Retry
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </>
         )}
 
