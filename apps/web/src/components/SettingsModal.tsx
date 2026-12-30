@@ -26,6 +26,7 @@ import {
 import { useUIStore } from '../store/useUIStore.js';
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { DEMO_BOOKMARK_PREFIX } from '../store/demo-data.js';
+import { useIsMobile } from '../hooks/useIsMobile.js';
 import { ExtensionManagerModal } from './ExtensionManagerModal.js';
 import { MyMosaicsPanel } from './MyMosaicsPanel.js';
 
@@ -150,6 +151,7 @@ export const SettingsModal: React.FC = () => {
   );
   const clearDemoData = useLibraryStore((s) => s.clearDemoData);
 
+  const isMobile = useIsMobile();
   const [tab, setTab] = useState<SettingsTab>('appearance');
   const [searchQuery, setSearchQuery] = useState('');
   const [serverDraft, setServerDraft] = useState(syncServerUrl);
@@ -214,7 +216,7 @@ export const SettingsModal: React.FC = () => {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '16px',
+        padding: isMobile ? 0 : '16px',
       }}
     >
       <div
@@ -222,41 +224,61 @@ export const SettingsModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',
-          maxWidth: '920px',
-          height: 'min(680px, 88vh)',
+          maxWidth: isMobile ? '100%' : '920px',
+          height: isMobile ? '100dvh' : 'min(680px, 88vh)',
           display: 'flex',
-          flexDirection: 'row',
-          borderRadius: 'var(--radius-lg)',
+          flexDirection: isMobile ? 'column' : 'row',
+          borderRadius: isMobile ? 0 : 'var(--radius-lg)',
           background: 'var(--bg-secondary)',
-          border: '1px solid var(--border-hover)',
+          border: isMobile ? 'none' : '1px solid var(--border-hover)',
           boxShadow: 'var(--shadow-lg)',
           overflow: 'hidden',
         }}
       >
-        {/* Left Navigation Sidebar */}
+        {/* Navigation Sidebar (desktop) / Top Tab Strip (mobile) */}
         <aside
           style={{
-            width: '232px',
+            width: isMobile ? '100%' : '232px',
             flexShrink: 0,
             background: 'var(--bg)',
-            borderRight: '1px solid var(--border)',
+            borderRight: isMobile ? 'none' : '1px solid var(--border)',
+            borderBottom: isMobile ? '1px solid var(--border)' : 'none',
             display: 'flex',
             flexDirection: 'column',
-            padding: '18px 12px 14px',
-            gap: '14px',
+            padding: isMobile ? '12px 12px 10px' : '18px 12px 14px',
+            gap: isMobile ? '10px' : '14px',
           }}
         >
-          <h2
+          <div
             style={{
-              fontSize: '18px',
-              fontWeight: 700,
-              color: 'var(--text-primary)',
-              padding: '0 8px',
-              letterSpacing: '-0.02em',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
             }}
           >
-            Settings
-          </h2>
+            <h2
+              style={{
+                fontSize: isMobile ? '16px' : '18px',
+                fontWeight: 700,
+                color: 'var(--text-primary)',
+                padding: isMobile ? '0 2px' : '0 8px',
+                letterSpacing: '-0.02em',
+              }}
+            >
+              Settings
+            </h2>
+            {isMobile && (
+              <button
+                type="button"
+                onClick={closeModal}
+                aria-label="Close Settings"
+                style={{ padding: '4px', color: 'var(--text-muted)', cursor: 'pointer', flexShrink: 0 }}
+              >
+                <X size={18} />
+              </button>
+            )}
+          </div>
 
           <div
             style={{
@@ -284,7 +306,7 @@ export const SettingsModal: React.FC = () => {
               aria-label="Search settings"
               style={{
                 width: '100%',
-                padding: '7px 28px 7px 31px',
+                padding: isMobile ? '7px 12px 7px 31px' : '7px 28px 7px 31px',
                 borderRadius: 'var(--radius-sm)',
                 background: 'var(--surface)',
                 border: '1px solid var(--border)',
@@ -293,32 +315,37 @@ export const SettingsModal: React.FC = () => {
                 outline: 'none',
               }}
             />
-            <span
-              aria-hidden="true"
-              style={{
-                position: 'absolute',
-                right: '8px',
-                fontSize: '10.5px',
-                color: 'var(--text-muted)',
-                padding: '1px 5px',
-                borderRadius: '4px',
-                border: '1px solid var(--border)',
-                background: 'var(--bg-secondary)',
-                pointerEvents: 'none',
-              }}
-            >
-              /
-            </span>
+            {!isMobile && (
+              <span
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  right: '8px',
+                  fontSize: '10.5px',
+                  color: 'var(--text-muted)',
+                  padding: '1px 5px',
+                  borderRadius: '4px',
+                  border: '1px solid var(--border)',
+                  background: 'var(--bg-secondary)',
+                  pointerEvents: 'none',
+                }}
+              >
+                /
+              </span>
+            )}
           </div>
 
           <nav
             aria-label="Settings sections"
             style={{
               display: 'flex',
-              flexDirection: 'column',
-              gap: '2px',
-              flex: 1,
-              overflowY: 'auto',
+              flexDirection: isMobile ? 'row' : 'column',
+              gap: isMobile ? '6px' : '2px',
+              flex: isMobile ? 'none' : 1,
+              overflowX: isMobile ? 'auto' : 'visible',
+              overflowY: isMobile ? 'hidden' : 'auto',
+              paddingBottom: isMobile ? '2px' : 0,
+              WebkitOverflowScrolling: 'touch',
             }}
           >
             {filteredTabs.map((t) => {
@@ -331,13 +358,18 @@ export const SettingsModal: React.FC = () => {
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '10px',
-                    width: '100%',
-                    padding: '9px 11px',
+                    gap: isMobile ? '6px' : '10px',
+                    width: isMobile ? 'auto' : '100%',
+                    flexShrink: isMobile ? 0 : undefined,
+                    whiteSpace: isMobile ? 'nowrap' : undefined,
+                    padding: isMobile ? '7px 11px' : '9px 11px',
                     borderRadius: 'var(--radius-sm)',
-                    background: active ? 'var(--surface-active)' : 'transparent',
+                    border: isMobile
+                      ? `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`
+                      : 'none',
+                    background: active ? 'var(--surface-active)' : isMobile ? 'var(--surface)' : 'transparent',
                     color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                    fontSize: '13px',
+                    fontSize: isMobile ? '12.5px' : '13px',
                     fontWeight: active ? 600 : 500,
                     textAlign: 'left',
                     cursor: 'pointer',
@@ -352,30 +384,33 @@ export const SettingsModal: React.FC = () => {
               );
             })}
             {filteredTabs.length === 0 && (
-              <div style={{ padding: '12px 10px', fontSize: '12px', color: 'var(--text-muted)' }}>
+              <div style={{ padding: '12px 10px', fontSize: '12px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
                 No matching sections.
               </div>
             )}
           </nav>
 
-          <div
-            style={{
-              padding: '8px 10px 0',
-              borderTop: '1px solid var(--border)',
-              fontSize: '11px',
-              color: 'var(--text-muted)',
-              fontFamily: 'var(--font-mono)',
-            }}
-          >
-            Tessera Web · E2EE
-          </div>
+          {!isMobile && (
+            <div
+              style={{
+                padding: '8px 10px 0',
+                borderTop: '1px solid var(--border)',
+                fontSize: '11px',
+                color: 'var(--text-muted)',
+                fontFamily: 'var(--font-mono)',
+              }}
+            >
+              Tessera Web · E2EE
+            </div>
+          )}
         </aside>
 
-        {/* Right Content Pane */}
+        {/* Right / Bottom Content Pane */}
         <div
           style={{
             flex: 1,
             minWidth: 0,
+            minHeight: 0,
             display: 'flex',
             flexDirection: 'column',
             overflow: 'hidden',
@@ -387,37 +422,40 @@ export const SettingsModal: React.FC = () => {
               alignItems: 'flex-start',
               justifyContent: 'space-between',
               gap: '12px',
-              padding: '18px 24px 14px',
+              padding: isMobile ? '12px 14px 10px' : '18px 24px 14px',
               borderBottom: '1px solid var(--border)',
               flexShrink: 0,
             }}
           >
             <div style={{ minWidth: 0 }}>
-              <h3 style={{ fontSize: '16.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
+              <h3 style={{ fontSize: isMobile ? '15px' : '16.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
                 {activeMeta.label}
               </h3>
               <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
                 {activeMeta.subtitle}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={closeModal}
-              aria-label="Close Settings"
-              style={{ padding: '5px', color: 'var(--text-muted)', cursor: 'pointer', flexShrink: 0 }}
-            >
-              <X size={18} />
-            </button>
+            {!isMobile && (
+              <button
+                type="button"
+                onClick={closeModal}
+                aria-label="Close Settings"
+                style={{ padding: '5px', color: 'var(--text-muted)', cursor: 'pointer', flexShrink: 0 }}
+              >
+                <X size={18} />
+              </button>
+            )}
           </header>
 
           <div
             style={{
               flex: 1,
+              minHeight: 0,
               overflowY: 'auto',
-              padding: '20px 24px 28px',
+              padding: isMobile ? '14px 14px 28px' : '20px 24px 28px',
               display: 'flex',
               flexDirection: 'column',
-              gap: '22px',
+              gap: isMobile ? '16px' : '22px',
             }}
           >
             {tab === 'appearance' && (
@@ -429,7 +467,7 @@ export const SettingsModal: React.FC = () => {
                       <div
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                          gridTemplateColumns: isMobile ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))',
                           gap: '8px',
                         }}
                       >
@@ -514,7 +552,7 @@ export const SettingsModal: React.FC = () => {
                       <div
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                          gridTemplateColumns: isMobile ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))',
                           gap: '8px',
                         }}
                       >
@@ -573,7 +611,7 @@ export const SettingsModal: React.FC = () => {
                       <div
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                          gridTemplateColumns: isMobile ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))',
                           gap: '6px',
                         }}
                       >
@@ -636,7 +674,13 @@ export const SettingsModal: React.FC = () => {
                           Choose how bookmarks are displayed across views.
                         </div>
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '6px' }}>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, minmax(0, 1fr))',
+                          gap: '6px',
+                        }}
+                      >
                         {(
                           [
                             { id: 'grid', label: 'Grid', icon: <LayoutGrid size={13} /> },
@@ -780,7 +824,13 @@ export const SettingsModal: React.FC = () => {
                           Endpoint used to store and pull end-to-end encrypted sync deltas.
                         </div>
                       </div>
-                      <div style={{ display: 'flex', gap: '8px' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: isMobile ? 'column' : 'row',
+                          gap: '8px',
+                        }}
+                      >
                         <input
                           type="url"
                           value={serverDraft}
@@ -788,6 +838,7 @@ export const SettingsModal: React.FC = () => {
                           placeholder="https://tessera-auth.onrender.com"
                           style={{
                             flex: 1,
+                            minWidth: 0,
                             padding: '7px 10px',
                             borderRadius: 'var(--radius-sm)',
                             background: 'var(--bg-secondary)',
@@ -824,11 +875,12 @@ export const SettingsModal: React.FC = () => {
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        flexWrap: 'wrap',
                         gap: '12px',
                         borderBottom: '1px solid var(--border)',
                       }}
                     >
-                      <div>
+                      <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: '13px', fontWeight: 600 }}>Force Full Resync</div>
                         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                           Re-push all local bookmarks, collections, and tags to the relay.
@@ -851,11 +903,12 @@ export const SettingsModal: React.FC = () => {
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        flexWrap: 'wrap',
                         gap: '12px',
                         borderBottom: hasDemoBookmarks ? '1px solid var(--border)' : undefined,
                       }}
                     >
-                      <div>
+                      <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: '13px', fontWeight: 600 }}>Device ID</div>
                         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                           Identifier stamped into Hybrid Logical Clocks on this browser.
@@ -869,6 +922,7 @@ export const SettingsModal: React.FC = () => {
                           fontFamily: 'var(--font-mono)',
                           fontSize: '12px',
                           color: 'var(--text-secondary)',
+                          wordBreak: 'break-all',
                         }}
                       >
                         <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: 'var(--green)' }} />
@@ -923,11 +977,12 @@ export const SettingsModal: React.FC = () => {
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        flexWrap: 'wrap',
                         gap: '12px',
                         borderBottom: '1px solid var(--border)',
                       }}
                     >
-                      <div>
+                      <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: '13px', fontWeight: 600 }}>Local Audit Log</div>
                         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                           Inspect sync, backup, export, and key-management events on this device.
@@ -945,10 +1000,11 @@ export const SettingsModal: React.FC = () => {
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        flexWrap: 'wrap',
                         gap: '12px',
                       }}
                     >
-                      <div>
+                      <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: '13px', fontWeight: 600 }}>Master Encryption Key</div>
                         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                           View, back up, or import the 256-bit key that encrypts your library.
@@ -986,6 +1042,8 @@ export const SettingsModal: React.FC = () => {
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '8px',
                         padding: '13px 16px',
                         borderBottom: idx < arr.length - 1 ? '1px solid var(--border)' : undefined,
                         fontSize: '12.5px',
