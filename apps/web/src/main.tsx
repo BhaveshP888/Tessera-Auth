@@ -1,7 +1,16 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { parseMosaicUrlPath } from '@tessera/core';
+import { ErrorBoundary, attemptChunkReloadOnce } from './components/ErrorBoundary.js';
 import './index.css';
+
+// Recover automatically once when a lazy-loaded chunk hash disappears after a deploy.
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    attemptChunkReloadOnce();
+  });
+}
 
 const bootstrap = async () => {
   const rootElement = document.getElementById('root');
@@ -13,7 +22,9 @@ const bootstrap = async () => {
     const { MosaicViewer } = await import('./components/MosaicViewer.js');
     ReactDOM.createRoot(rootElement).render(
       <React.StrictMode>
-        <MosaicViewer mosaicId={mosaicId} />
+        <ErrorBoundary variant="app">
+          <MosaicViewer mosaicId={mosaicId} />
+        </ErrorBoundary>
       </React.StrictMode>,
     );
     return;
@@ -27,7 +38,9 @@ const bootstrap = async () => {
   const { App } = await import('./App.js');
   ReactDOM.createRoot(rootElement).render(
     <React.StrictMode>
-      <App />
+      <ErrorBoundary variant="app">
+        <App />
+      </ErrorBoundary>
     </React.StrictMode>,
   );
 

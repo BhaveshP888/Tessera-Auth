@@ -1,5 +1,5 @@
 /* Tessera PWA service worker: offline app shell + static asset + public image caching. */
-const CACHE_NAME = 'tessera-shell-v1';
+const CACHE_NAME = 'tessera-shell-v2';
 const MEDIA_CACHE_NAME = 'tessera-media-v1';
 const MAX_MEDIA_CACHE_ENTRIES = 100;
 const MAX_MEDIA_CACHE_ENTRY_BYTES = 512 * 1024;
@@ -151,16 +151,29 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     caches.match(request).then((cached) => {
-      if (cached) return cached;
+      if (cached) {
+        const cachedType = (cached.headers.get('content-type') || '').toLowerCase();
+        if (!cachedType.includes('text/html')) {
+          return cached;
+        }
+        // Evict poisoned SPA-fallback HTML cached under a static asset URL.
+        void caches.open(CACHE_NAME).then((cache) => cache.delete(request));
+      }
       return fetch(request)
         .then((response) => {
-          if (response && response.ok) {
+          const contentType = (response?.headers?.get('content-type') || '').toLowerCase();
+          if (response && response.ok && !contentType.includes('text/html')) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            return response;
+          }
+          // SPA fallback returned index.html for a deleted hashed chunk — do not cache it.
+          if (contentType.includes('text/html')) {
+            return Response.error();
           }
           return response;
         })
-        .catch(() => cached || Response.error());
+        .catch(() => Response.error());
     }),
   );
 });

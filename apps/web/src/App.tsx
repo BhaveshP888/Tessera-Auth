@@ -15,6 +15,7 @@ import { SettingsModal } from './components/SettingsModal.js';
 import { RefreshPreviewsModal } from './components/RefreshPreviewsModal.js';
 import { DuplicatesModal } from './components/DuplicatesModal.js';
 import { MyMosaicsPanel } from './components/MyMosaicsPanel.js';
+import { ErrorBoundary } from './components/ErrorBoundary.js';
 
 // Lazy-loaded modals for fast initial page load and true on-demand code splitting
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal.js').then((m) => ({ default: m.AddBookmarkModal })));
@@ -57,6 +58,7 @@ export const App: React.FC = () => {
 
   const activeModal = useUIStore((s) => s.activeModal);
   const openModal = useUIStore((s) => s.openModal);
+  const closeModal = useUIStore((s) => s.closeModal);
   const checkSession = useAuthStore((s) => s.checkSession);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const allBookmarks = useLibraryStore((s) => s.bookmarks);
@@ -523,20 +525,22 @@ export const App: React.FC = () => {
       {activeModal === 'duplicates' && <DuplicatesModal />}
 
       {/* Remaining modals load strictly on demand so they never block each other */}
-      <Suspense fallback={null}>
-        {activeModal === 'command-palette' && <CommandPalette />}
-        {activeModal === 'add' && <AddBookmarkModal />}
-        {activeModal === 'key' && <KeyManagementModal />}
-        {activeModal === 'audit' && <AuditLogModal />}
-        {activeModal === 'extension' && <ExtensionManagerModal />}
-        {activeModal === 'vault-pin' && <VaultPinModal />}
-        {activeModal === 'vault-settings' && <VaultSettingsModal />}
-        {activeModal === 'auth' && <AuthModal />}
-        {activeModal === '2fa-settings' && <TwoFactorSettingsModal />}
-        {activeModal === 'create-mosaic' && <CreateMosaicModal />}
-        {activeModal === 'add-to-mosaic' && <AddToMosaicModal />}
-        {activeModal === 'viewer' && <ItemViewerModal />}
-      </Suspense>
+      <ErrorBoundary variant="modal" resetKey={activeModal ?? ''} onDismiss={closeModal}>
+        <Suspense fallback={null}>
+          {activeModal === 'command-palette' && <CommandPalette />}
+          {activeModal === 'add' && <AddBookmarkModal />}
+          {activeModal === 'key' && <KeyManagementModal />}
+          {activeModal === 'audit' && <AuditLogModal />}
+          {activeModal === 'extension' && <ExtensionManagerModal />}
+          {activeModal === 'vault-pin' && <VaultPinModal />}
+          {activeModal === 'vault-settings' && <VaultSettingsModal />}
+          {activeModal === 'auth' && <AuthModal />}
+          {activeModal === '2fa-settings' && <TwoFactorSettingsModal />}
+          {activeModal === 'create-mosaic' && <CreateMosaicModal />}
+          {activeModal === 'add-to-mosaic' && <AddToMosaicModal />}
+          {activeModal === 'viewer' && <ItemViewerModal />}
+        </Suspense>
+      </ErrorBoundary>
 
       {/* Undo toast for soft-deleted bookmarks */}
       {trashToast && (
