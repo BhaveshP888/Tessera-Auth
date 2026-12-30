@@ -1396,6 +1396,7 @@ export class MutationLog {
           const existingIndex = bookmarkIndexById.get(delta.entityId) ?? -1;
           if (existingIndex >= 0 && !bookmarks[existingIndex]!.isVault) {
             removeBookmarkById(delta.entityId);
+            changedBookmarkIdSet.add(delta.entityId);
             pulledCount++;
           }
           continue;
@@ -1430,9 +1431,15 @@ export class MutationLog {
               this.recordPurge(delta.entityId, delHlc);
               if (existingIndex >= 0) {
                 removeBookmarkById(delta.entityId);
+                changedBookmarkIdSet.add(delta.entityId);
               }
               pulledCount++;
             }
+            continue;
+          }
+
+          // Permanently purged items must never be re-inserted into Trash by older/replayed tombstones.
+          if (this.isPurged(delta.entityId)) {
             continue;
           }
 

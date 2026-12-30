@@ -450,4 +450,72 @@ describe('Sync Audit Batch B', () => {
     expect(freshDevice.getDeferredDeltasCount()).toBe(0);
     expect(freshDevice.getBookmarks().map((b) => b.url)).toContain('https://guest-bm.example.com');
   });
+
+  test('forceFullPush re-emits purgedClocks and purged items never resurrect into Trash on stale tombstones', async () => {
+    const sharedKey = generateMasterKey();
+    const sharedKeyB64 = uint8ArrayToBase64(sharedKey);
+    const serverDeltas: SyncDelta[] = [];
+
+    const makeTransport = () => ({
+      name: 'SharedRelay',
+      async push(payload: { deltas: SyncDelta[] }) {
+        const startSeq = serverDeltas.length + 1;
+        serverDeltas.push(...payload.deltas);
+        return {
+          success: true,
+          pushedCount: payload.deltas.length,
+          startSeq,
+          endSeq: serverDeltas.length,
+          latestSeq: serverDeltas.length,
+        };
+      },
+      async pull(payload: { sinceCursor: number }) {
+        const slice = serverDeltas.slice(payload.sinceCursor);
+        return {
+          success: true,
+          deltas: slice,
+          nextCursor: serverDeltas.length,
+          hasMore: false,
+        };
+      },
+    });
+
+    const brave = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      prefix: `test_purge_brave_${crypto.randomUUID().slice(0, 6)}_`,
+      deviceId: 'dev-brave',
+      syncTransport: makeTransport(),
+    });
+    brave.setMasterKey(sharedKeyB64);
+
+    const added = brave.addBookmark({ url: 'https://trash-test.example.com', title: 'Trash Test' });
+    brave.deleteBookmark(added.id);
+    // Push soft-delete tombstone BEFORE purging (simulating a peer that saw Trash first).
+    await brave.sync(false);
+    const softDeleteSnapshot = [...serverDeltas];
+
+    // Brave empties Trash and flushes, then clicks Force Sync to verify purgedClocks are re-emitted.
+    brave.emptyTrash();
+    expect(brave.getBookmarks().length).toBe(0);
+    await brave.sync(false);
+    const countAfterNormalSync = serverDeltas.length;
+    await brave.sync(true);
+    expect(serverDeltas.length).toBeGreaterThan(countAfterNormalSync);
+
+    // Zen pulls the re-emitted deltas and must end with Trash = 0.
+    const zen = new LocalStoreEngine({
+      storage: new MemoryStorageAdapter(),
+      prefix: `test_purge_zen_${crypto.randomUUID().slice(0, 6)}_`,
+      deviceId: 'dev-zen',
+      syncTransport: makeTransport(),
+    });
+    zen.setMasterKey(sharedKeyB64);
+    await zen.sync(false);
+    expect(zen.getBookmarks().length).toBe(0);
+
+    // Even replaying the old soft-delete tombstone must NOT resurrect the purged item into Trash.
+    serverDeltas.push(...softDeleteSnapshot.filter((d) => d.entityType === 'tombstone'));
+    await zen.sync(false);
+    expect(zen.getBookmarks().length).toBe(0);
+  });
 });

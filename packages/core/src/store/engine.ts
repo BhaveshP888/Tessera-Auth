@@ -4290,8 +4290,17 @@ export class LocalStoreEngine {
     try {
       const deltasToPush = [...this.pendingDeltas];
 
-      // Full push: package all local non-deleted bookmarks and collections
-      if (forceFullPush && (this.bookmarks.length > 0 || this.collections.length > 0)) {
+      // Full push: package all local non-deleted bookmarks, collections, tags, config, prefs, and purged tombstones
+      const hasPurgedClocks = Object.keys(this.mutationLog.getPurgedClocks()).length > 0;
+      if (
+        forceFullPush &&
+        (this.bookmarks.length > 0 ||
+          this.collections.length > 0 ||
+          this.tags.length > 0 ||
+          this.vaultConfig.isConfigured ||
+          Boolean(this.userPreferences.updatedAt) ||
+          hasPurgedClocks)
+      ) {
         const generatedFullDeltas: SyncDelta[] = [];
         let bookmarksMutated = false;
         const nextBookmarks = this.bookmarks.map((b) => {
@@ -4346,6 +4355,48 @@ export class LocalStoreEngine {
           });
           deltasToPush.push(delta);
           generatedFullDeltas.push(delta);
+        }
+
+        if (this.userPreferences.updatedAt) {
+          const delta = this.mutationLog.recordUserPreferencesMutation({
+            preferences: this.userPreferences,
+            masterKey: this.masterKey,
+            deviceId: this.deviceId,
+          });
+          deltasToPush.push(delta);
+          generatedFullDeltas.push(delta);
+        }
+
+        // Re-emit permanent purge tombstones on full resync so peers that missed an
+        // earlier Empty Trash / Delete Forever cannot keep stale items in Trash.
+        const purgedEntries = Object.entries(this.mutationLog.getPurgedClocks());
+        for (const [entityId, purgeClock] of purgedEntries) {
+          if (!purgeClock) continue;
+          const purgedAt = new Date(purgeClock.physical).toISOString();
+          const recordKey = deriveRecordKey(this.masterKey, entityId);
+          const sealed = sealRecord(
+            recordKey,
+            {
+              id: entityId,
+              purged: true,
+              deletedAt: purgedAt,
+              fieldClocks: { deletedAt: purgeClock },
+            },
+            buildDeltaAad('tombstone', entityId),
+          );
+          const purgeDelta: SyncDelta = {
+            id: crypto.randomUUID(),
+            entityType: 'tombstone',
+            entityId,
+            deviceId: this.deviceId,
+            lamportTs: purgeClock.logical || 1,
+            vectorClock: { [this.deviceId]: purgeClock.logical || 1 },
+            ciphertext: sealed.ciphertext,
+            nonce: sealed.nonce,
+            createdAt: purgedAt,
+          };
+          deltasToPush.push(purgeDelta);
+          generatedFullDeltas.push(purgeDelta);
         }
 
         if (generatedFullDeltas.length > 0) {
