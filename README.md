@@ -332,3 +332,18 @@ bun run build
 
 > [!NOTE]
 > `server/test/postgres.integration.test.ts` runs **only** when `TEST_DATABASE_URL` is explicitly set (separate from `DATABASE_URL`). Never point `TEST_DATABASE_URL` at production data — create a dedicated schema-only Neon branch instead (`neon branches create --name ci-test --parent main --schema-only`).
+
+---
+
+## Theme Credits
+
+Color palettes adapted from the following upstream themes:
+
+- **Catppuccin Mocha & Latte** — [catppuccin/catppuccin](https://github.com/catppuccin/catppuccin)
+- **Tokyo Night** — [tokyo-night/tokyo-night-vscode-theme](https://github.com/tokyo-night/tokyo-night-vscode-theme)
+- **Nord** — [nordtheme.com](https://www.nordtheme.com)
+- **Gruvbox Dark** — [morhetz/gruvbox](https://github.com/morhetz/gruvbox)
+- **Dracula** — [draculatheme.com](https://draculatheme.com)
+- **Monokai** — [monokai.pro](https://monokai.pro)
+
+Tessera is not affiliated with or endorsed by the authors of these themes.

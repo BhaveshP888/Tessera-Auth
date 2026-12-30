@@ -118,7 +118,7 @@ const TAB_META: Array<{
     label: 'About',
     subtitle: 'Application details and end-to-end encryption architecture.',
     icon: <Info size={15} />,
-    keywords: 'about version e2ee encryption privacy',
+    keywords: 'about version e2ee encryption privacy theme credits attribution',
   },
 ];
 
@@ -1193,38 +1193,94 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {tab === 'about' && (
-              <section>
-                <div style={sectionLabelStyle}>Library Summary</div>
-                <div style={cardStyle}>
-                  <div
-                    style={{
-                      padding: '14px 16px',
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                      gap: '12px',
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {bookmarkCount}
+              <>
+                <section>
+                  <div style={sectionLabelStyle}>Library Summary</div>
+                  <div style={cardStyle}>
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                        gap: '12px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {bookmarkCount}
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Bookmarks</div>
                       </div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Bookmarks</div>
-                    </div>
-                    <div>
-                      <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {collectionCount}
+                      <div>
+                        <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {collectionCount}
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Collections</div>
                       </div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Collections</div>
-                    </div>
-                    <div>
-                      <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {tagCount}
+                      <div>
+                        <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {tagCount}
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Tags</div>
                       </div>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Tags</div>
                     </div>
                   </div>
-                </div>
-              </section>
+                </section>
+
+                <section>
+                  <div style={sectionLabelStyle}>Theme Credits</div>
+                  <div style={cardStyle}>
+                    {[
+                      { name: 'Catppuccin Mocha & Latte', url: 'https://github.com/catppuccin/catppuccin', label: 'github.com/catppuccin/catppuccin' },
+                      { name: 'Tokyo Night', url: 'https://github.com/tokyo-night/tokyo-night-vscode-theme', label: 'github.com/tokyo-night/tokyo-night-vscode-theme' },
+                      { name: 'Nord', url: 'https://www.nordtheme.com', label: 'nordtheme.com' },
+                      { name: 'Gruvbox Dark', url: 'https://github.com/morhetz/gruvbox', label: 'github.com/morhetz/gruvbox' },
+                      { name: 'Dracula', url: 'https://draculatheme.com', label: 'draculatheme.com' },
+                      { name: 'Monokai', url: 'https://monokai.pro', label: 'monokai.pro' },
+                    ].map((themeCredit) => (
+                      <div
+                        key={themeCredit.name}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: '8px',
+                          padding: '11px 16px',
+                          borderBottom: '1px solid var(--border)',
+                          fontSize: '12.5px',
+                        }}
+                      >
+                        <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
+                          {themeCredit.name}
+                        </span>
+                        <a
+                          href={themeCredit.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            color: 'var(--text-secondary)',
+                            fontSize: '11.5px',
+                            textDecoration: 'underline',
+                            textUnderlineOffset: '2px',
+                          }}
+                        >
+                          {themeCredit.label}
+                        </a>
+                      </div>
+                    ))}
+                    <div
+                      style={{
+                        padding: '10px 16px',
+                        fontSize: '11px',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      Tessera is not affiliated with or endorsed by the authors of these themes.
+                    </div>
+                  </div>
+                </section>
+              </>
             )}
           </div>
         </div>
