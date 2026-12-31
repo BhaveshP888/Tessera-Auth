@@ -136,6 +136,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
   const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
   const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
 
   const kind = getEffectiveBookmarkKind(bookmark);
   const isRichViewable = kind === 'note' || kind === 'image' || kind === 'pdf';
@@ -176,10 +177,12 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
 
   return (
     <article
+      data-bookmark-drag-item
       style={{
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
+        opacity: isDragging ? 0.55 : 1,
         borderRadius: 'var(--radius-md)',
         background: isSelected ? 'var(--surface-active)' : 'var(--surface)',
         border: `1px solid ${
@@ -296,6 +299,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
         {/* Corner drag handle */}
         <BookmarkDragHandle
           bookmark={bookmark}
+          onDragStateChange={setIsDragging}
           overlay
           style={{
             position: 'absolute',
@@ -884,6 +888,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
             return (
               <div
                 key={bookmark.id}
+                data-bookmark-drag-item
                 style={{
                   padding: '10px 10px 8px 10px',
                   borderBottom: isLast ? 'none' : '1px solid var(--border)',
@@ -1364,6 +1369,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
             return (
               <tr
                 key={bookmark.id}
+                data-bookmark-drag-item
                 style={{
                   background: isSelected ? 'var(--surface-active)' : 'transparent',
                 }}

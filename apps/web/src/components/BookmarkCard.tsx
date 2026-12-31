@@ -196,6 +196,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   if (isCompact) {
     return (
       <div
+        data-bookmark-drag-item
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
         style={{
@@ -539,6 +540,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   // Grid Card Layout
   return (
     <div
+      data-bookmark-drag-item
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{

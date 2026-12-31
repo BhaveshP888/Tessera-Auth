@@ -32,6 +32,13 @@ export const BookmarkDragHandle: React.FC<BookmarkDragHandleProps> = ({
       onDragStart={(e) => {
         e.stopPropagation();
         startBookmarkDrag(e, bookmark);
+        const dragItem = e.currentTarget.closest<HTMLElement>('[data-bookmark-drag-item]');
+        if (dragItem && typeof e.dataTransfer.setDragImage === 'function') {
+          const rect = dragItem.getBoundingClientRect();
+          const offsetX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+          const offsetY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+          e.dataTransfer.setDragImage(dragItem, offsetX, offsetY);
+        }
         onDragStateChange?.(true);
       }}
       onDragEnd={(e) => {
