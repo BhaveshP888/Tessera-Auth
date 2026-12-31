@@ -29,8 +29,8 @@ export const VaultModeSelector: React.FC<VaultModeSelectorProps> = ({
       <span
         style={{
           display: 'block',
-          fontSize: '11px',
-          fontWeight: 600,
+          fontSize: '12px',
+          fontWeight: 500,
           color: 'var(--text-secondary)',
           marginBottom: '6px',
         }}
@@ -54,7 +54,7 @@ export const VaultModeSelector: React.FC<VaultModeSelectorProps> = ({
           onClick={() => onChange('password')}
           style={{
             textAlign: 'left',
-            padding: '10px 11px',
+            padding: '10px 12px',
             borderRadius: 'var(--radius-sm)',
             background:
               value === 'password' ? 'rgba(16, 185, 129, 0.08)' : 'var(--surface)',
@@ -64,22 +64,22 @@ export const VaultModeSelector: React.FC<VaultModeSelectorProps> = ({
                 : '1px solid var(--border)',
             display: 'flex',
             flexDirection: 'column',
-            gap: '4px',
+            gap: '3px',
             cursor: disabled ? 'not-allowed' : 'pointer',
             transition: 'border-color 140ms ease, background 140ms ease',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>
-              <ShieldCheck size={13} style={{ color: value === 'password' ? 'var(--green)' : 'var(--text-muted)' }} />
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 600, color: 'var(--text-primary)' }}>
+              <ShieldCheck size={14} style={{ color: value === 'password' ? 'var(--green)' : 'var(--text-muted)' }} />
               Strong Password
             </span>
+            <span style={{ fontSize: '9.5px', fontWeight: 600, color: 'var(--green)', letterSpacing: '0.02em' }}>
+              Best
+            </span>
           </div>
-          <span style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--green)', letterSpacing: '0.03em' }}>
-            RECOMMENDED
-          </span>
-          <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', lineHeight: 1.35 }}>
-            Protects against offline brute-force attacks.
+          <span style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+            Blocks offline brute-force attacks.
           </span>
         </button>
 
@@ -91,7 +91,7 @@ export const VaultModeSelector: React.FC<VaultModeSelectorProps> = ({
           onClick={() => onChange('pin')}
           style={{
             textAlign: 'left',
-            padding: '10px 11px',
+            padding: '10px 12px',
             borderRadius: 'var(--radius-sm)',
             background:
               value === 'pin' ? 'var(--amber-dim)' : 'var(--surface)',
@@ -101,22 +101,22 @@ export const VaultModeSelector: React.FC<VaultModeSelectorProps> = ({
                 : '1px solid var(--border)',
             display: 'flex',
             flexDirection: 'column',
-            gap: '4px',
+            gap: '3px',
             cursor: disabled ? 'not-allowed' : 'pointer',
             transition: 'border-color 140ms ease, background 140ms ease',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>
-              <KeyRound size={13} style={{ color: value === 'pin' ? 'var(--amber)' : 'var(--text-muted)' }} />
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 600, color: 'var(--text-primary)' }}>
+              <KeyRound size={14} style={{ color: value === 'pin' ? 'var(--amber)' : 'var(--text-muted)' }} />
               7-Digit PIN
             </span>
+            <span style={{ fontSize: '9.5px', fontWeight: 500, color: 'var(--text-muted)' }}>
+              Weaker
+            </span>
           </div>
-          <span style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.03em' }}>
-            CONVENIENCE ONLY
-          </span>
-          <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', lineHeight: 1.35 }}>
-            Faster to type, weaker offline protection.
+          <span style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+            Faster to type; convenience only.
           </span>
         </button>
       </div>
@@ -131,31 +131,29 @@ export const VaultPinWarning: React.FC<{ compact?: boolean }> = ({ compact = fal
       display: 'flex',
       alignItems: 'flex-start',
       gap: '8px',
-      padding: compact ? '8px 10px' : '10px 12px',
+      padding: compact ? '9px 11px' : '10px 12px',
       borderRadius: 'var(--radius-sm)',
       background: 'rgba(245, 158, 11, 0.1)',
       border: '1px solid rgba(245, 158, 11, 0.35)',
-      color: 'var(--text-secondary)',
-      fontSize: compact ? '10.5px' : '11.5px',
+      color: 'var(--text-primary)',
+      fontSize: compact ? '11px' : '11.5px',
       lineHeight: 1.45,
       textAlign: 'left',
     }}
   >
     <AlertTriangle
-      size={compact ? 13 : 15}
-      style={{ color: 'var(--amber)', flexShrink: 0, marginTop: '1px' }}
+      size={compact ? 14 : 15}
+      style={{ color: 'var(--amber)', flexShrink: 0, marginTop: '2px' }}
     />
     <div>
-      <strong style={{ color: 'var(--amber)', fontWeight: 600 }}>
-        {compact ? 'Limited brute-force protection: ' : 'Limited brute-force protection'}
+      <strong style={{ fontWeight: 600 }}>
+        Limited brute-force protection
       </strong>
-      {!compact && <br />}
-      <span>
-        A 7-digit PIN has only 10 million combinations and cannot protect against offline
-        brute-force attacks if someone gains access to your device, backup, or account key. For
-        stronger security, choose a password or passphrase with a mix of uppercase/lowercase
-        letters, numbers, and symbols (12+ characters).
-      </span>
+      <p style={{ margin: '2px 0 0', color: 'var(--text-secondary)' }}>
+        A 7-digit PIN has only 10 million combinations and cannot stop offline brute-force attacks
+        if someone gets access to your device, backup, or account key. For stronger protection, use
+        a 12+ character password with mixed letters, numbers, and symbols.
+      </p>
     </div>
   </div>
 );
@@ -203,12 +201,12 @@ export const VaultPasswordInput: React.FC<VaultPasswordInputProps> = ({
         placeholder={placeholder}
         style={{
           width: '100%',
-          padding: '8px 34px 8px 10px',
+          padding: '9px 36px 9px 11px',
           borderRadius: 'var(--radius-sm)',
           background: 'var(--surface)',
           border: '1px solid var(--border)',
           color: 'var(--text-primary)',
-          fontSize: '12.5px',
+          fontSize: '13px',
           outline: 'none',
         }}
       />
@@ -220,15 +218,15 @@ export const VaultPasswordInput: React.FC<VaultPasswordInputProps> = ({
         style={{
           position: 'absolute',
           right: '6px',
-          padding: '4px',
-          color: 'var(--text-muted)',
+          padding: '5px',
+          color: 'var(--text-secondary)',
           display: 'inline-flex',
           alignItems: 'center',
           justifyContent: 'center',
           cursor: disabled ? 'not-allowed' : 'pointer',
         }}
       >
-        {visible ? <EyeOff size={14} /> : <Eye size={14} />}
+        {visible ? <EyeOff size={15} /> : <Eye size={15} />}
       </button>
     </div>
   );
@@ -241,12 +239,21 @@ export interface VaultPasswordStrengthMeterProps {
 export const VaultPasswordStrengthMeter: React.FC<VaultPasswordStrengthMeterProps> = ({
   password,
 }) => {
-  const strength = evaluateVaultPasswordStrength(password);
-  const activeColor = STRENGTH_COLORS[strength.score];
   const hasInput = password.trim().length > 0;
 
+  if (!hasInput) {
+    return (
+      <p style={{ fontSize: '11px', color: 'var(--text-muted)', margin: '5px 0 0', lineHeight: 1.35 }}>
+        At least 12 characters, not numbers only. Tip: a password manager or 4+ random words works best.
+      </p>
+    );
+  }
+
+  const strength = evaluateVaultPasswordStrength(password);
+  const activeColor = STRENGTH_COLORS[strength.score];
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginTop: '6px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
         <div
           aria-hidden="true"
@@ -263,8 +270,7 @@ export const VaultPasswordStrengthMeter: React.FC<VaultPasswordStrengthMeterProp
               style={{
                 height: '4px',
                 borderRadius: '999px',
-                background:
-                  hasInput && strength.score >= segment ? activeColor : 'var(--border)',
+                background: strength.score >= segment ? activeColor : 'var(--border)',
                 transition: 'background 150ms ease',
               }}
             />
@@ -272,35 +278,31 @@ export const VaultPasswordStrengthMeter: React.FC<VaultPasswordStrengthMeterProp
         </div>
         <span
           style={{
-            fontSize: '10.5px',
+            fontSize: '11px',
             fontWeight: 600,
-            color: hasInput ? activeColor : 'var(--text-muted)',
-            minWidth: '66px',
+            color: activeColor,
+            minWidth: '68px',
             textAlign: 'right',
           }}
         >
-          {hasInput ? strength.label : 'Min 12 chars'}
+          {strength.label}
         </span>
       </div>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 10px', fontSize: '10.5px' }}>
-        <span style={{ color: strength.checks.minLength ? 'var(--green)' : 'var(--text-muted)' }}>
-          {strength.checks.minLength ? '✓' : '○'} 12+ chars
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 10px', fontSize: '11px', color: 'var(--text-secondary)' }}>
+        <span style={{ color: strength.checks.minLength ? 'var(--green)' : 'var(--text-secondary)' }}>
+          {strength.checks.minLength ? '✓' : '·'} 12+ chars
         </span>
-        <span style={{ color: strength.checks.notNumericOnly ? 'var(--green)' : 'var(--text-muted)' }}>
-          {strength.checks.notNumericOnly ? '✓' : '○'} Not numbers only
+        <span style={{ color: strength.checks.notNumericOnly ? 'var(--green)' : 'var(--text-secondary)' }}>
+          {strength.checks.notNumericOnly ? '✓' : '·'} Not numbers only
         </span>
         <span style={{ color: strength.checks.mixedCase ? 'var(--green)' : 'var(--text-muted)' }}>
-          {strength.checks.mixedCase ? '✓' : '○'} Upper &amp; lower
+          {strength.checks.mixedCase ? '✓' : '·'} Upper &amp; lower
         </span>
         <span style={{ color: strength.checks.hasNumberOrSymbol ? 'var(--green)' : 'var(--text-muted)' }}>
-          {strength.checks.hasNumberOrSymbol ? '✓' : '○'} Number / symbol
+          {strength.checks.hasNumberOrSymbol ? '✓' : '·'} Number / symbol
         </span>
       </div>
-
-      <p style={{ fontSize: '10.5px', color: 'var(--text-muted)', lineHeight: 1.35, margin: 0 }}>
-        Tip: use a password manager or 4+ random words — length beats forced symbols.
-      </p>
     </div>
   );
 };

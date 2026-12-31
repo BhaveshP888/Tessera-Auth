@@ -12,6 +12,8 @@ import {
   PlusCircle,
   Loader2,
   AlertTriangle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type { VaultConfig, VaultUnlockMode } from '@tessera/schemas';
 import {
@@ -100,13 +102,16 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
   const isLegacyKdf = vaultConfig.isConfigured && !isVaultArgon2Config(vaultConfig);
   const kdfLabel = formatVaultKdfLabel(vaultConfig);
 
-  const [activeTab, setActiveTab] = useState<'create' | 'restore'>('create');
+  const [setupTab, setSetupTab] = useState<'create' | 'restore'>('create');
+  const [manageTab, setManageTab] = useState<'security' | 'sync'>('security');
+  const [isChangeFormOpen, setIsChangeFormOpen] = useState(false);
+
   const [selectedMode, setSelectedMode] = useState<VaultUnlockMode>('password');
   const [currentSecret, setCurrentSecret] = useState('');
   const [secret, setSecret] = useState('');
   const [confirmSecret, setConfirmSecret] = useState('');
   const [restorePassphrase, setRestorePassphrase] = useState('');
-  const [wipeThreshold, setWipeThreshold] = useState<number>(vaultConfig.wipeAfterAttempts || 5);
+  const [wipeThreshold, setWipeThreshold] = useState<number>(vaultConfig.wipeAfterAttempts ?? 5);
   const [autoLockMinutes, setAutoLockMinutes] = useState<number>(vaultConfig.autoLockTimeoutMinutes || 5);
   const [syncPassphrase, setSyncPassphrase] = useState('');
   const [syncAuthSecret, setSyncAuthSecret] = useState('');
@@ -116,6 +121,8 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
 
   useEffect(() => {
     if (isOpen) {
+      setManageTab('security');
+      setIsChangeFormOpen(false);
       setSelectedMode('password');
       setCurrentSecret('');
       setSecret('');
@@ -145,9 +152,9 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
     setErrorMessage(null);
     setSuccessMessage(null);
 
-    if (!vaultConfig.isConfigured && activeTab === 'create' && isWaitingForInitialCloudSync) {
+    if (!vaultConfig.isConfigured && setupTab === 'create' && isWaitingForInitialCloudSync) {
       setErrorMessage(
-        'Still checking your account for an existing cloud vault. Wait for initial sync to complete before creating a new vault.',
+        'Still checking your account for an existing cloud vault. Wait for initial sync to finish first.',
       );
       return;
     }
@@ -193,19 +200,20 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
         if (res.success) {
           setSuccessMessage(
             selectedMode === 'password'
-              ? 'Vault upgraded to Strong Password (Argon2id). All items preserved.'
+              ? 'Vault updated to Strong Password (Argon2id). All items preserved.'
               : 'Vault updated to 7-digit PIN (Argon2id). All items preserved.',
           );
           setCurrentSecret('');
           setSecret('');
           setConfirmSecret('');
+          setIsChangeFormOpen(false);
         } else {
           setErrorMessage(res.error || 'Failed to update Vault unlock method.');
         }
         return;
       }
 
-      if (activeTab === 'restore') {
+      if (setupTab === 'restore') {
         if (!isValidSyncPassphrase(restorePassphrase)) {
           setErrorMessage('Sync passphrase must be at least 12 characters and not purely numeric.');
           return;
@@ -235,8 +243,8 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
       if (res.success) {
         setSuccessMessage(
           selectedMode === 'password'
-            ? 'Vault initialized with Strong Password (Argon2id)!'
-            : 'Vault initialized with 7-digit PIN (Argon2id).',
+            ? 'Vault created with Strong Password (Argon2id).'
+            : 'Vault created with 7-digit PIN (Argon2id).',
         );
         setSecret('');
         setConfirmSecret('');
@@ -256,7 +264,7 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
       autoLockMinutes,
     });
     if (res.success) {
-      setSuccessMessage('Vault lock & wipe policies updated.');
+      setSuccessMessage('Vault policies updated.');
     } else {
       setErrorMessage(res.error || 'Failed to update policies.');
     }
@@ -270,7 +278,7 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
 
     if (vaultConfig.isSyncEnabled) {
       onDisableSync();
-      setSuccessMessage('Vault Cloud Sync disabled. Vault is strictly local.');
+      setSuccessMessage('Vault Cloud Sync disabled. Your vault is now local only.');
       return;
     }
 
@@ -281,8 +289,8 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
     if (!isCurrentModeValid(syncAuthSecret, currentUnlockMode)) {
       setErrorMessage(
         currentUnlockMode === 'password'
-          ? 'Your current Vault password is required to authorize cloud synchronization.'
-          : 'Your current 7-digit PIN is required to authorize cloud synchronization.',
+          ? 'Enter your current Vault password to enable sync.'
+          : 'Enter your current 7-digit PIN to enable sync.',
       );
       return;
     }
@@ -292,7 +300,7 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
     try {
       const res = onEnableSync(syncPassphrase, syncAuthSecret);
       if (res.success) {
-        setSuccessMessage('Vault Cloud Sync enabled with Argon2id encryption!');
+        setSuccessMessage('Vault Cloud Sync enabled.');
         setSyncPassphrase('');
         setSyncAuthSecret('');
       } else {
@@ -303,20 +311,48 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
     }
   };
 
-  const isPassLengthValid = syncPassphrase.trim().length >= 12;
-  const isPassNonNumericValid = !/^\d+$/.test(syncPassphrase.trim()) && syncPassphrase.trim().length > 0;
+  const isPassValid = isValidSyncPassphrase(syncPassphrase);
   const isSyncAuthValid = isCurrentModeValid(syncAuthSecret, currentUnlockMode);
+  const canEnableSync = !isSubmitting && isPassValid && isSyncAuthValid;
   const policiesChanged =
     vaultConfig.isConfigured &&
     (wipeThreshold !== vaultConfig.wipeAfterAttempts ||
       autoLockMinutes !== vaultConfig.autoLockTimeoutMinutes);
+
+  const changeButtonLabel =
+    selectedMode === currentUnlockMode
+      ? selectedMode === 'password'
+        ? 'Update Password'
+        : 'Update PIN'
+      : selectedMode === 'password'
+        ? 'Switch to Password'
+        : 'Switch to PIN';
+
+  const selectStyle: React.CSSProperties = {
+    width: '100%',
+    padding: '8px 10px',
+    borderRadius: 'var(--radius-sm)',
+    background: 'var(--surface)',
+    border: '1px solid var(--border)',
+    color: 'var(--text-primary)',
+    fontSize: '12.5px',
+    outline: 'none',
+  };
+
+  const labelStyle: React.CSSProperties = {
+    display: 'block',
+    fontSize: '12px',
+    fontWeight: 500,
+    color: 'var(--text-secondary)',
+    marginBottom: '5px',
+  };
 
   return (
     <div
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'rgba(5, 9, 18, 0.75)',
+        backgroundColor: 'rgba(5, 9, 18, 0.72)',
         backdropFilter: 'blur(6px)',
         display: 'flex',
         alignItems: 'center',
@@ -333,7 +369,7 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
           border: '1px solid var(--border-hover)',
           borderRadius: 'var(--radius-lg)',
           width: '100%',
-          maxWidth: '560px',
+          maxWidth: '500px',
           maxHeight: '88vh',
           display: 'flex',
           flexDirection: 'column',
@@ -353,12 +389,12 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
             flexShrink: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Shield size={16} style={{ color: 'var(--amber)' }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <Shield size={17} style={{ color: 'var(--amber)' }} />
             <div>
-              <h3 style={{ fontSize: '14.5px', fontWeight: 600 }}>Private Vault Security &amp; Sync</h3>
-              <p style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                Argon2id (19 MiB, t=2) &middot; XChaCha20-Poly1305 &middot; Auto-wipe protection
+              <h3 style={{ fontSize: '15px', fontWeight: 600, margin: 0 }}>Private Vault</h3>
+              <p style={{ fontSize: '11.5px', color: 'var(--text-muted)', margin: '2px 0 0' }}>
+                End-to-end encrypted local vault
               </p>
             </div>
           </div>
@@ -366,13 +402,163 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
             type="button"
             onClick={onClose}
             aria-label="Close vault settings"
-            style={{ color: 'var(--text-muted)', padding: '4px' }}
+            style={{ color: 'var(--text-secondary)', padding: '5px', cursor: 'pointer' }}
           >
             <X size={16} />
           </button>
         </div>
 
-        <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto' }}>
+        {/* Clean Tab Bar */}
+        <div
+          style={{
+            padding: '12px 20px 0',
+            flexShrink: 0,
+          }}
+        >
+          <div
+            role="tablist"
+            aria-label="Vault settings sections"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '4px',
+              background: 'var(--surface)',
+              padding: '3px',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--border)',
+            }}
+          >
+            {vaultConfig.isConfigured ? (
+              <>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={manageTab === 'security'}
+                  onClick={() => {
+                    setManageTab('security');
+                    setErrorMessage(null);
+                    setSuccessMessage(null);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    padding: '7px 10px',
+                    borderRadius: 'calc(var(--radius-sm) - 2px)',
+                    background: manageTab === 'security' ? 'var(--surface-elevated)' : 'transparent',
+                    color: manageTab === 'security' ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    border: manageTab === 'security' ? '1px solid var(--border)' : '1px solid transparent',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <ShieldCheck size={14} />
+                  <span>Security</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={manageTab === 'sync'}
+                  onClick={() => {
+                    setManageTab('sync');
+                    setErrorMessage(null);
+                    setSuccessMessage(null);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    padding: '7px 10px',
+                    borderRadius: 'calc(var(--radius-sm) - 2px)',
+                    background: manageTab === 'sync' ? 'var(--surface-elevated)' : 'transparent',
+                    color: manageTab === 'sync' ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    border: manageTab === 'sync' ? '1px solid var(--border)' : '1px solid transparent',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Cloud size={14} />
+                  <span>Cloud Sync</span>
+                  <span
+                    style={{
+                      fontSize: '9.5px',
+                      fontFamily: 'var(--font-mono)',
+                      padding: '1px 5px',
+                      borderRadius: '3px',
+                      background: vaultConfig.isSyncEnabled ? 'var(--green-dim)' : 'var(--surface)',
+                      color: vaultConfig.isSyncEnabled ? 'var(--green)' : 'var(--text-muted)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    {vaultConfig.isSyncEnabled ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={setupTab === 'create'}
+                  onClick={() => {
+                    setSetupTab('create');
+                    setErrorMessage(null);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    padding: '7px 10px',
+                    borderRadius: 'calc(var(--radius-sm) - 2px)',
+                    background: setupTab === 'create' ? 'var(--surface-elevated)' : 'transparent',
+                    color: setupTab === 'create' ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    border: setupTab === 'create' ? '1px solid var(--border)' : '1px solid transparent',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <PlusCircle size={14} />
+                  <span>Create New</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={setupTab === 'restore'}
+                  onClick={() => {
+                    setSetupTab('restore');
+                    setErrorMessage(null);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    padding: '7px 10px',
+                    borderRadius: 'calc(var(--radius-sm) - 2px)',
+                    background: setupTab === 'restore' ? 'var(--surface-elevated)' : 'transparent',
+                    color: setupTab === 'restore' ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    border: setupTab === 'restore' ? '1px solid var(--border)' : '1px solid transparent',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Link size={14} />
+                  <span>Restore Sync</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Body */}
+        <div style={{ padding: '18px 20px 20px', display: 'flex', flexDirection: 'column', gap: '16px', overflowY: 'auto' }}>
           {errorMessage && (
             <div
               role="alert"
@@ -409,611 +595,362 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
             </div>
           )}
 
-          {/* Active Vault Security Banner when configured */}
-          {vaultConfig.isConfigured && (
-            <div
-              style={{
-                padding: '10px 12px',
-                borderRadius: 'var(--radius-sm)',
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '10px',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {currentUnlockMode === 'password' ? (
-                  <ShieldCheck size={15} style={{ color: 'var(--green)' }} />
-                ) : (
-                  <AlertTriangle size={15} style={{ color: 'var(--amber)' }} />
-                )}
-                <div>
-                  <div style={{ fontSize: '12px', fontWeight: 600 }}>
-                    {currentUnlockMode === 'password'
-                      ? 'Strong Password Active'
-                      : '7-Digit PIN Active'}
-                  </div>
-                  <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
-                    Key derivation: {kdfLabel}
-                    {isLegacyKdf ? ' · Legacy format — re-save below to upgrade to Argon2id' : ''}
-                  </div>
-                </div>
-              </div>
-              <span
+          {/* CONFIGURED — SECURITY TAB */}
+          {vaultConfig.isConfigured && manageTab === 'security' && (
+            <>
+              {/* Current status card */}
+              <div
                 style={{
-                  fontSize: '9.5px',
-                  fontFamily: 'var(--font-mono)',
-                  padding: '2px 6px',
-                  borderRadius: '3px',
-                  background:
-                    currentUnlockMode === 'password' && !isLegacyKdf
-                      ? 'var(--green-dim)'
-                      : 'var(--amber-dim)',
-                  color:
-                    currentUnlockMode === 'password' && !isLegacyKdf
-                      ? 'var(--green)'
-                      : 'var(--amber)',
-                  fontWeight: 600,
-                }}
-              >
-                {currentUnlockMode === 'password' && !isLegacyKdf
-                  ? 'HARDENED'
-                  : isLegacyKdf
-                    ? 'UPGRADE RECOMMENDED'
-                    : 'PIN ONLY'}
-              </span>
-            </div>
-          )}
-
-          {/* Setup waiting banner */}
-          {!vaultConfig.isConfigured && isWaitingForInitialCloudSync && activeTab === 'create' && (
-            <div
-              role="alert"
-              style={{
-                padding: '10px 12px',
-                borderRadius: 'var(--radius-sm)',
-                background: 'rgba(245, 158, 11, 0.12)',
-                border: '1px solid rgba(245, 158, 11, 0.32)',
-                color: '#fcd34d',
-                fontSize: '12px',
-                lineHeight: 1.45,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '10px',
-                flexWrap: 'wrap',
-              }}
-            >
-              <span>
-                Checking your account for an existing cloud vault. Wait for initial sync to finish
-                so you don&apos;t overwrite an existing vault.
-              </span>
-              <button
-                type="button"
-                onClick={() => void performSync(false)}
-                style={{
-                  padding: '4px 10px',
+                  padding: '12px 14px',
                   borderRadius: 'var(--radius-sm)',
-                  border: '1px solid rgba(245, 158, 11, 0.45)',
-                  background: 'transparent',
-                  color: '#fcd34d',
-                  fontSize: '11.5px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                Retry Sync
-              </button>
-            </div>
-          )}
-
-          {/* Setup Tabs if not configured */}
-          {!vaultConfig.isConfigured && (
-            <div
-              style={{
-                display: 'flex',
-                gap: '4px',
-                background: 'var(--surface)',
-                padding: '3px',
-                borderRadius: 'var(--radius-sm)',
-                border: '1px solid var(--border)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('create');
-                  setErrorMessage(null);
-                }}
-                style={{
-                  flex: 1,
+                  background: 'var(--surface)',
+                  border: '1px solid var(--border)',
                   display: 'flex',
                   alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  padding: '7px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: activeTab === 'create' ? 'var(--surface-hover)' : 'transparent',
-                  color: activeTab === 'create' ? 'var(--amber)' : 'var(--text-secondary)',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  border: activeTab === 'create' ? '1px solid var(--border)' : '1px solid transparent',
+                  justifyContent: 'space-between',
+                  gap: '10px',
                 }}
               >
-                <PlusCircle size={13} />
-                <span>Create New Vault</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('restore');
-                  setErrorMessage(null);
-                }}
-                style={{
-                  flex: 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  padding: '7px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: activeTab === 'restore' ? 'var(--surface-hover)' : 'transparent',
-                  color: activeTab === 'restore' ? 'var(--accent)' : 'var(--text-secondary)',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  border: activeTab === 'restore' ? '1px solid var(--border)' : '1px solid transparent',
-                }}
-              >
-                <Link size={13} />
-                <span>Connect Existing Cloud Vault</span>
-              </button>
-            </div>
-          )}
-
-          {/* Section 1: Unlock Setup / Change Method */}
-          <form onSubmit={(e) => void handleSetupOrUpdateSubmit(e)} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <KeyRound size={14} style={{ color: 'var(--amber)' }} />
-              <span style={{ fontSize: '12.5px', fontWeight: 600 }}>
-                {vaultConfig.isConfigured
-                  ? 'Change Unlock Method & Credentials'
-                  : activeTab === 'restore'
-                    ? 'Restore Vault from Cloud Passphrase'
-                    : 'Protect Your Private Vault'}
-              </span>
-            </div>
-
-            {!vaultConfig.isConfigured && activeTab === 'restore' && (
-              <div>
-                <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                  Sync Passphrase (from your other browser / device) *
-                </label>
-                <VaultPasswordInput
-                  value={restorePassphrase}
-                  onChange={setRestorePassphrase}
-                  required
-                  autoComplete="off"
-                  placeholder="Enter your 12+ character sync passphrase..."
-                />
-                <VaultPasswordStrengthMeter password={restorePassphrase} />
-              </div>
-            )}
-
-            {vaultConfig.isConfigured && (
-              <div>
-                <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                  {currentUnlockMode === 'password'
-                    ? 'Current Vault Password *'
-                    : 'Current 7-Digit PIN *'}
-                </label>
-                {currentUnlockMode === 'password' ? (
-                  <VaultPasswordInput
-                    value={currentSecret}
-                    onChange={setCurrentSecret}
-                    required
-                    autoComplete="current-password"
-                    placeholder="Enter your current Vault password"
-                  />
-                ) : (
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={7}
-                    required
-                    autoComplete="off"
-                    value={currentSecret}
-                    onChange={(e) => setCurrentSecret(e.target.value.replace(/\D/g, '').slice(0, 7))}
-                    placeholder="•••••••"
-                    style={{
-                      width: '100%',
-                      padding: '8px 10px',
-                      borderRadius: 'var(--radius-sm)',
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border)',
-                      fontSize: '13px',
-                      fontFamily: 'var(--font-mono)',
-                      letterSpacing: '2px',
-                      outline: 'none',
-                    }}
-                  />
-                )}
-              </div>
-            )}
-
-            <VaultModeSelector
-              value={selectedMode}
-              onChange={(nextMode) => {
-                setSelectedMode(nextMode);
-                setSecret('');
-                setConfirmSecret('');
-                setErrorMessage(null);
-              }}
-              disabled={isSubmitting}
-              label={
-                vaultConfig.isConfigured
-                  ? 'New Unlock Method'
-                  : activeTab === 'restore'
-                    ? 'Local Unlock Method'
-                    : 'Choose Unlock Method'
-              }
-            />
-
-            {selectedMode === 'pin' && <VaultPinWarning />}
-
-            {selectedMode === 'password' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                    {vaultConfig.isConfigured ? 'New Vault Password *' : 'Vault Password / Passphrase *'}
-                  </label>
-                  <VaultPasswordInput
-                    value={secret}
-                    onChange={setSecret}
-                    required
-                    disabled={isSubmitting}
-                    placeholder="e.g. 4+ random words or generated password"
-                  />
-                  <VaultPasswordStrengthMeter password={secret} />
-                </div>
-
-                <div>
-                  <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                    Confirm Password *
-                  </label>
-                  <VaultPasswordInput
-                    value={confirmSecret}
-                    onChange={setConfirmSecret}
-                    required
-                    disabled={isSubmitting}
-                    placeholder="Re-enter your Vault password"
-                  />
-                </div>
-              </div>
-            ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                    {activeTab === 'restore' ? 'Local 7-Digit PIN *' : '7-Digit PIN *'}
-                  </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={7}
-                    required
-                    disabled={isSubmitting}
-                    value={secret}
-                    onChange={(e) => setSecret(e.target.value.replace(/\D/g, '').slice(0, 7))}
-                    placeholder="e.g. 8492015"
-                    style={{
-                      width: '100%',
-                      padding: '8px 10px',
-                      borderRadius: 'var(--radius-sm)',
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border)',
-                      fontSize: '13px',
-                      fontFamily: 'var(--font-mono)',
-                      letterSpacing: '2px',
-                      outline: 'none',
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                    Confirm 7-Digit PIN *
-                  </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={7}
-                    required
-                    disabled={isSubmitting}
-                    value={confirmSecret}
-                    onChange={(e) => setConfirmSecret(e.target.value.replace(/\D/g, '').slice(0, 7))}
-                    placeholder="e.g. 8492015"
-                    style={{
-                      width: '100%',
-                      padding: '8px 10px',
-                      borderRadius: 'var(--radius-sm)',
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border)',
-                      fontSize: '13px',
-                      fontFamily: 'var(--font-mono)',
-                      letterSpacing: '2px',
-                      outline: 'none',
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                  Wipe After Failed Attempts
-                </label>
-                <select
-                  value={wipeThreshold}
-                  onChange={(e) => setWipeThreshold(parseInt(e.target.value, 10))}
-                  style={{
-                    width: '100%',
-                    padding: '7px 8px',
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    fontSize: '12px',
-                    outline: 'none',
-                  }}
-                >
-                  <option value={3}>3 Failed Attempts</option>
-                  <option value={5}>5 Failed Attempts (Default)</option>
-                  <option value={10}>10 Failed Attempts</option>
-                  <option value={0}>Disabled (No Wipe)</option>
-                </select>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>
-                  Auto-Lock Timeout
-                </label>
-                <select
-                  value={autoLockMinutes}
-                  onChange={(e) => setAutoLockMinutes(parseInt(e.target.value, 10))}
-                  style={{
-                    width: '100%',
-                    padding: '7px 8px',
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    fontSize: '12px',
-                    outline: 'none',
-                  }}
-                >
-                  <option value={1}>1 Minute</option>
-                  <option value={5}>5 Minutes</option>
-                  <option value={15}>15 Minutes</option>
-                  <option value={30}>30 Minutes</option>
-                </select>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '2px' }}>
-              {policiesChanged && (
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={handleSavePolicies}
-                  style={{
-                    padding: '7px 12px',
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    color: 'var(--text-primary)',
-                    fontSize: '12px',
-                    fontWeight: 500,
-                  }}
-                >
-                  Save Policies Only
-                </button>
-              )}
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                style={{
-                  padding: '7px 14px',
-                  borderRadius: 'var(--radius-sm)',
-                  background:
-                    activeTab === 'restore'
-                      ? 'var(--accent)'
-                      : selectedMode === 'password'
-                        ? 'var(--green)'
-                        : 'var(--amber)',
-                  color: '#030712',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  cursor: isSubmitting ? 'wait' : 'pointer',
-                }}
-              >
-                {isSubmitting && <Loader2 size={13} className="animate-spin" />}
-                <span>
-                  {isSubmitting
-                    ? 'Encrypting...'
-                    : vaultConfig.isConfigured
-                      ? selectedMode === 'password'
-                        ? 'Switch to Password'
-                        : 'Update PIN & Upgrade'
-                      : activeTab === 'restore'
-                        ? 'Restore & Connect Vault'
-                        : selectedMode === 'password'
-                          ? 'Save Password & Initialize'
-                          : 'Save PIN & Initialize'}
-                </span>
-              </button>
-            </div>
-          </form>
-
-          {/* Section 2: Opt-In Passphrase Cloud Sync */}
-          {vaultConfig.isConfigured && (
-            <div style={{ borderTop: '1px solid var(--border)', paddingTop: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Cloud size={15} style={{ color: 'var(--accent)' }} />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  {currentUnlockMode === 'password' && !isLegacyKdf ? (
+                    <ShieldCheck size={18} style={{ color: 'var(--green)', flexShrink: 0 }} />
+                  ) : (
+                    <AlertTriangle size={18} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+                  )}
                   <div>
-                    <span style={{ fontSize: '12.5px', fontWeight: 600 }}>Opt-In Vault Cloud Sync</span>
-                    <p style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
-                      Enforces strong passphrase encryption when vault leaves device
-                    </p>
+                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                      {currentUnlockMode === 'password' ? 'Strong Password' : '7-Digit PIN'}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '1px' }}>
+                      {kdfLabel}
+                    </div>
                   </div>
                 </div>
                 <span
                   style={{
-                    fontSize: '9.5px',
+                    fontSize: '10px',
                     fontFamily: 'var(--font-mono)',
-                    padding: '2px 5px',
-                    borderRadius: '3px',
-                    background: vaultConfig.isSyncEnabled ? 'var(--green-dim)' : 'var(--surface)',
-                    color: vaultConfig.isSyncEnabled ? 'var(--green)' : 'var(--text-muted)',
+                    padding: '3px 7px',
+                    borderRadius: '4px',
+                    background:
+                      currentUnlockMode === 'password' && !isLegacyKdf
+                        ? 'var(--green-dim)'
+                        : 'var(--amber-dim)',
+                    color:
+                      currentUnlockMode === 'password' && !isLegacyKdf
+                        ? 'var(--green)'
+                        : 'var(--amber)',
                     fontWeight: 600,
+                    letterSpacing: '0.03em',
                   }}
                 >
-                  {vaultConfig.isSyncEnabled ? 'ACTIVE' : 'LOCAL'}
+                  {currentUnlockMode === 'password' && !isLegacyKdf
+                    ? 'HARDENED'
+                    : isLegacyKdf
+                      ? 'LEGACY'
+                      : 'PIN ONLY'}
                 </span>
               </div>
 
-              {vaultConfig.isSyncEnabled ? (
+              {(currentUnlockMode === 'pin' || isLegacyKdf) && !isChangeFormOpen && (
                 <div
+                  role="note"
                   style={{
-                    padding: '10px',
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: '10px',
+                    gap: '12px',
+                    padding: '10px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'rgba(245, 158, 11, 0.1)',
+                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                    fontSize: '11.5px',
+                    color: 'var(--text-secondary)',
+                    lineHeight: 1.4,
                   }}
                 >
-                  <span style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
-                    Sync encrypted with {kdfLabel}.
+                  <span>
+                    {currentUnlockMode === 'pin'
+                      ? '7-digit PINs cannot stop offline brute-force attacks.'
+                      : 'Upgrade to Argon2id v2 for stronger key derivation.'}
                   </span>
                   <button
                     type="button"
-                    onClick={(e) => void handleToggleSync(e)}
+                    onClick={() => {
+                      setSelectedMode('password');
+                      setIsChangeFormOpen(true);
+                    }}
                     style={{
                       padding: '5px 10px',
                       borderRadius: 'var(--radius-sm)',
-                      background: 'var(--rose-dim)',
-                      color: 'var(--rose)',
+                      background: 'var(--amber)',
+                      color: '#030712',
                       fontSize: '11.5px',
                       fontWeight: 600,
+                      whiteSpace: 'nowrap',
+                      cursor: 'pointer',
                     }}
                   >
-                    Disable
+                    Upgrade
                   </button>
                 </div>
-              ) : (
-                <form onSubmit={(e) => void handleToggleSync(e)} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <VaultPasswordInput
-                    value={syncPassphrase}
-                    onChange={setSyncPassphrase}
-                    disabled={isSubmitting}
-                    placeholder="Enter sync passphrase (min 12 characters)..."
-                  />
+              )}
 
-                  <VaultPasswordStrengthMeter password={syncPassphrase} />
-
-                  {currentUnlockMode === 'password' ? (
-                    <VaultPasswordInput
-                      value={syncAuthSecret}
-                      onChange={setSyncAuthSecret}
-                      disabled={isSubmitting}
-                      autoComplete="current-password"
-                      ariaLabel="Current Vault password"
-                      placeholder="Confirm current Vault password"
-                    />
-                  ) : (
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={7}
-                      disabled={isSubmitting}
-                      value={syncAuthSecret}
-                      onChange={(e) => setSyncAuthSecret(e.target.value.replace(/\D/g, '').slice(0, 7))}
-                      placeholder="Confirm current 7-digit Vault PIN"
-                      aria-label="Current 7-digit Vault PIN"
-                      style={{
-                        width: '100%',
-                        padding: '8px 10px',
-                        borderRadius: 'var(--radius-sm)',
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                        fontSize: '12px',
-                        outline: 'none',
-                        fontFamily: 'var(--font-mono)',
-                        letterSpacing: '0.14em',
-                      }}
-                    />
-                  )}
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10.5px', marginTop: '2px' }}>
-                    <span style={{ color: isSyncAuthValid ? 'var(--green)' : 'var(--text-muted)' }}>
-                      {isSyncAuthValid ? '✓' : '○'}{' '}
-                      {currentUnlockMode === 'password' ? 'Current Vault password' : '7-digit PIN'}
-                    </span>
+              {/* Lock & Wipe Policies */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div>
+                    <label style={labelStyle}>Auto-Lock Timeout</label>
+                    <select
+                      value={autoLockMinutes}
+                      onChange={(e) => setAutoLockMinutes(parseInt(e.target.value, 10))}
+                      style={selectStyle}
+                    >
+                      <option value={1}>1 Minute</option>
+                      <option value={5}>5 Minutes</option>
+                      <option value={15}>15 Minutes</option>
+                      <option value={30}>30 Minutes</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={labelStyle}>Wipe After Failed Attempts</label>
+                    <select
+                      value={wipeThreshold}
+                      onChange={(e) => setWipeThreshold(parseInt(e.target.value, 10))}
+                      style={selectStyle}
+                    >
+                      <option value={3}>3 Attempts</option>
+                      <option value={5}>5 Attempts (Default)</option>
+                      <option value={10}>10 Attempts</option>
+                      <option value={0}>Disabled</option>
+                    </select>
+                  </div>
+                </div>
+                {policiesChanged && (
+                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                     <button
-                      type="submit"
-                      disabled={
-                        isSubmitting ||
-                        !isPassLengthValid ||
-                        !isPassNonNumericValid ||
-                        !isSyncAuthValid
-                      }
+                      type="button"
+                      onClick={handleSavePolicies}
                       style={{
-                        padding: '6px 12px',
+                        padding: '7px 14px',
                         borderRadius: 'var(--radius-sm)',
-                        background:
-                          !isSubmitting &&
-                          isPassLengthValid &&
-                          isPassNonNumericValid &&
-                          isSyncAuthValid
-                            ? 'var(--accent)'
-                            : 'var(--surface)',
-                        color:
-                          !isSubmitting &&
-                          isPassLengthValid &&
-                          isPassNonNumericValid &&
-                          isSyncAuthValid
-                            ? '#030712'
-                            : 'var(--text-muted)',
-                        fontSize: '11.5px',
+                        background: 'var(--accent)',
+                        color: 'var(--accent-contrast, #ffffff)',
+                        fontSize: '12px',
                         fontWeight: 600,
+                        cursor: 'pointer',
                       }}
                     >
-                      Enable Vault Sync
+                      Save Policies
                     </button>
                   </div>
-                </form>
-              )}
-            </div>
-          )}
+                )}
+              </div>
 
-          {/* Section 3: Destructive Wipe */}
-          {vaultConfig.isConfigured && (
-            <div style={{ borderTop: '1px solid var(--border)', paddingTop: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div>
-                  <span style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--rose)' }}>
-                    Purge &amp; Wipe Vault
+              {/* Collapsible Change Credentials Section */}
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '14px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsChangeFormOpen((prev) => !prev);
+                    setErrorMessage(null);
+                  }}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '9px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--surface)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-primary)',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                    <KeyRound size={14} style={{ color: 'var(--amber)' }} />
+                    <span>Change Password or Unlock Method</span>
                   </span>
-                  <p style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
-                    Permanently delete all vault items and keys
-                  </p>
+                  {isChangeFormOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                </button>
+
+                {isChangeFormOpen && (
+                  <form
+                    onSubmit={(e) => void handleSetupOrUpdateSubmit(e)}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '12px',
+                      marginTop: '14px',
+                    }}
+                  >
+                    <div>
+                      <label style={labelStyle}>
+                        {currentUnlockMode === 'password'
+                          ? 'Current Vault Password'
+                          : 'Current 7-Digit PIN'}
+                      </label>
+                      {currentUnlockMode === 'password' ? (
+                        <VaultPasswordInput
+                          value={currentSecret}
+                          onChange={setCurrentSecret}
+                          required
+                          autoComplete="current-password"
+                          placeholder="Enter current Vault password"
+                        />
+                      ) : (
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={7}
+                          required
+                          autoComplete="off"
+                          value={currentSecret}
+                          onChange={(e) => setCurrentSecret(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                          placeholder="•••••••"
+                          style={{
+                            ...selectStyle,
+                            fontFamily: 'var(--font-mono)',
+                            letterSpacing: '3px',
+                          }}
+                        />
+                      )}
+                    </div>
+
+                    <VaultModeSelector
+                      value={selectedMode}
+                      onChange={(nextMode) => {
+                        setSelectedMode(nextMode);
+                        setSecret('');
+                        setConfirmSecret('');
+                        setErrorMessage(null);
+                      }}
+                      disabled={isSubmitting}
+                      label="New Unlock Method"
+                    />
+
+                    {selectedMode === 'pin' && <VaultPinWarning compact />}
+
+                    {selectedMode === 'password' ? (
+                      <>
+                        <div>
+                          <label style={labelStyle}>New Vault Password</label>
+                          <VaultPasswordInput
+                            value={secret}
+                            onChange={setSecret}
+                            required
+                            disabled={isSubmitting}
+                            placeholder="12+ chars or 4+ random words"
+                          />
+                          <VaultPasswordStrengthMeter password={secret} />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Confirm New Password</label>
+                          <VaultPasswordInput
+                            value={confirmSecret}
+                            onChange={setConfirmSecret}
+                            required
+                            disabled={isSubmitting}
+                            placeholder="Re-enter new password"
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                        <div>
+                          <label style={labelStyle}>New 7-Digit PIN</label>
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            maxLength={7}
+                            required
+                            disabled={isSubmitting}
+                            value={secret}
+                            onChange={(e) => setSecret(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                            placeholder="•••••••"
+                            style={{ ...selectStyle, fontFamily: 'var(--font-mono)', letterSpacing: '3px' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Confirm PIN</label>
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            maxLength={7}
+                            required
+                            disabled={isSubmitting}
+                            value={confirmSecret}
+                            onChange={(e) => setConfirmSecret(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                            placeholder="•••••••"
+                            style={{ ...selectStyle, fontFamily: 'var(--font-mono)', letterSpacing: '3px' }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => setIsChangeFormOpen(false)}
+                        style={{
+                          padding: '8px 14px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-primary)',
+                          fontSize: '12px',
+                          fontWeight: 500,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isSubmitting}
+                        style={{
+                          padding: '8px 14px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: selectedMode === 'password' ? 'var(--green)' : 'var(--amber)',
+                          color: '#030712',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          cursor: isSubmitting ? 'wait' : 'pointer',
+                        }}
+                      >
+                        {isSubmitting && <Loader2 size={13} className="animate-spin" />}
+                        <span>{isSubmitting ? 'Updating...' : changeButtonLabel}</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* Quiet Danger Zone */}
+              <div
+                style={{
+                  borderTop: '1px solid var(--border)',
+                  paddingTop: '14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--rose)' }}>
+                    Wipe Vault
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                    Permanently delete all vault items and keys.
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -1032,23 +969,350 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
                     })();
                   }}
                   style={{
-                    display: 'flex',
+                    display: 'inline-flex',
                     alignItems: 'center',
                     gap: '5px',
-                    padding: '6px 10px',
+                    padding: '6px 12px',
                     borderRadius: 'var(--radius-sm)',
                     background: 'var(--rose-dim)',
                     border: '1px solid var(--rose)',
                     color: 'var(--rose)',
-                    fontSize: '11.5px',
+                    fontSize: '12px',
                     fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
                   }}
                 >
-                  <Trash2 size={12} />
+                  <Trash2 size={13} />
                   <span>Wipe</span>
                 </button>
               </div>
-            </div>
+            </>
+          )}
+
+          {/* CONFIGURED — CLOUD SYNC TAB */}
+          {vaultConfig.isConfigured && manageTab === 'sync' && (
+            <>
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--surface)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <Cloud
+                    size={18}
+                    style={{ color: vaultConfig.isSyncEnabled ? 'var(--green)' : 'var(--text-muted)', flexShrink: 0 }}
+                  />
+                  <div>
+                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                      {vaultConfig.isSyncEnabled ? 'Cloud Sync Active' : 'Local-Only Vault'}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '1px' }}>
+                      {vaultConfig.isSyncEnabled
+                        ? `Encrypted with ${kdfLabel}.`
+                        : 'Items stay on this device until you enable sync.'}
+                    </div>
+                  </div>
+                </div>
+                {vaultConfig.isSyncEnabled && (
+                  <button
+                    type="button"
+                    onClick={(e) => void handleToggleSync(e)}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--rose-dim)',
+                      border: '1px solid var(--rose)',
+                      color: 'var(--rose)',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Disable
+                  </button>
+                )}
+              </div>
+
+              {!vaultConfig.isSyncEnabled && (
+                <form
+                  onSubmit={(e) => void handleToggleSync(e)}
+                  style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+                >
+                  <div>
+                    <label style={labelStyle}>Sync Passphrase</label>
+                    <VaultPasswordInput
+                      value={syncPassphrase}
+                      onChange={setSyncPassphrase}
+                      disabled={isSubmitting}
+                      placeholder="Enter a 12+ character sync passphrase"
+                    />
+                    <VaultPasswordStrengthMeter password={syncPassphrase} />
+                  </div>
+
+                  <div>
+                    <label style={labelStyle}>
+                      {currentUnlockMode === 'password'
+                        ? 'Confirm Current Vault Password'
+                        : 'Confirm Current 7-Digit PIN'}
+                    </label>
+                    {currentUnlockMode === 'password' ? (
+                      <VaultPasswordInput
+                        value={syncAuthSecret}
+                        onChange={setSyncAuthSecret}
+                        disabled={isSubmitting}
+                        autoComplete="current-password"
+                        ariaLabel="Current Vault password"
+                        placeholder="Enter current Vault password"
+                      />
+                    ) : (
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={7}
+                        disabled={isSubmitting}
+                        value={syncAuthSecret}
+                        onChange={(e) => setSyncAuthSecret(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                        placeholder="•••••••"
+                        aria-label="Current 7-digit Vault PIN"
+                        style={{
+                          ...selectStyle,
+                          fontFamily: 'var(--font-mono)',
+                          letterSpacing: '3px',
+                        }}
+                      />
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '2px' }}>
+                    <button
+                      type="submit"
+                      disabled={!canEnableSync}
+                      style={{
+                        padding: '8px 16px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: canEnableSync ? 'var(--accent)' : 'var(--surface)',
+                        border: canEnableSync ? '1px solid transparent' : '1px solid var(--border)',
+                        color: canEnableSync ? '#ffffff' : 'var(--text-muted)',
+                        fontSize: '12.5px',
+                        fontWeight: 600,
+                        cursor: canEnableSync ? 'pointer' : 'not-allowed',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                      }}
+                    >
+                      {isSubmitting && <Loader2 size={13} className="animate-spin" />}
+                      <span>{isSubmitting ? 'Enabling...' : 'Enable Cloud Sync'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </>
+          )}
+
+          {/* INITIAL SETUP (NOT CONFIGURED) */}
+          {!vaultConfig.isConfigured && (
+            <>
+              {isWaitingForInitialCloudSync && setupTab === 'create' && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'rgba(245, 158, 11, 0.1)',
+                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                    color: 'var(--text-primary)',
+                    fontSize: '12px',
+                    lineHeight: 1.45,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span>Checking your account for an existing cloud vault…</span>
+                  <button
+                    type="button"
+                    onClick={() => void performSync(false)}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid var(--amber)',
+                      background: 'transparent',
+                      color: 'var(--text-primary)',
+                      fontSize: '11.5px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Retry Sync
+                  </button>
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => void handleSetupOrUpdateSubmit(e)}
+                style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+              >
+                {setupTab === 'restore' && (
+                  <div>
+                    <label style={labelStyle}>Sync Passphrase</label>
+                    <VaultPasswordInput
+                      value={restorePassphrase}
+                      onChange={setRestorePassphrase}
+                      required
+                      autoComplete="off"
+                      placeholder="Enter your 12+ character sync passphrase"
+                    />
+                    <VaultPasswordStrengthMeter password={restorePassphrase} />
+                  </div>
+                )}
+
+                <VaultModeSelector
+                  value={selectedMode}
+                  onChange={(nextMode) => {
+                    setSelectedMode(nextMode);
+                    setSecret('');
+                    setConfirmSecret('');
+                    setErrorMessage(null);
+                  }}
+                  disabled={isSubmitting}
+                  label={setupTab === 'restore' ? 'Local Unlock Method' : 'Unlock Method'}
+                />
+
+                {selectedMode === 'pin' && <VaultPinWarning compact />}
+
+                {selectedMode === 'password' ? (
+                  <>
+                    <div>
+                      <label style={labelStyle}>Vault Password</label>
+                      <VaultPasswordInput
+                        value={secret}
+                        onChange={setSecret}
+                        required
+                        disabled={isSubmitting}
+                        placeholder="12+ chars or 4+ random words"
+                      />
+                      <VaultPasswordStrengthMeter password={secret} />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Confirm Password</label>
+                      <VaultPasswordInput
+                        value={confirmSecret}
+                        onChange={setConfirmSecret}
+                        required
+                        disabled={isSubmitting}
+                        placeholder="Re-enter your password"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                    <div>
+                      <label style={labelStyle}>7-Digit PIN</label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={7}
+                        required
+                        disabled={isSubmitting}
+                        value={secret}
+                        onChange={(e) => setSecret(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                        placeholder="•••••••"
+                        style={{ ...selectStyle, fontFamily: 'var(--font-mono)', letterSpacing: '3px' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Confirm PIN</label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={7}
+                        required
+                        disabled={isSubmitting}
+                        value={confirmSecret}
+                        onChange={(e) => setConfirmSecret(e.target.value.replace(/\D/g, '').slice(0, 7))}
+                        placeholder="•••••••"
+                        style={{ ...selectStyle, fontFamily: 'var(--font-mono)', letterSpacing: '3px' }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <label style={labelStyle}>Auto-Lock Timeout</label>
+                    <select
+                      value={autoLockMinutes}
+                      onChange={(e) => setAutoLockMinutes(parseInt(e.target.value, 10))}
+                      style={selectStyle}
+                    >
+                      <option value={1}>1 Minute</option>
+                      <option value={5}>5 Minutes</option>
+                      <option value={15}>15 Minutes</option>
+                      <option value={30}>30 Minutes</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={labelStyle}>Wipe After Fails</label>
+                    <select
+                      value={wipeThreshold}
+                      onChange={(e) => setWipeThreshold(parseInt(e.target.value, 10))}
+                      style={selectStyle}
+                    >
+                      <option value={3}>3 Attempts</option>
+                      <option value={5}>5 Attempts (Default)</option>
+                      <option value={10}>10 Attempts</option>
+                      <option value={0}>Disabled</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '2px' }}>
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    style={{
+                      padding: '8px 16px',
+                      borderRadius: 'var(--radius-sm)',
+                      background:
+                        setupTab === 'restore'
+                          ? 'var(--accent)'
+                          : selectedMode === 'password'
+                            ? 'var(--green)'
+                            : 'var(--amber)',
+                      color: setupTab === 'restore' ? '#ffffff' : '#030712',
+                      fontSize: '12.5px',
+                      fontWeight: 600,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      cursor: isSubmitting ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {isSubmitting && <Loader2 size={13} className="animate-spin" />}
+                    <span>
+                      {isSubmitting
+                        ? 'Encrypting...'
+                        : setupTab === 'restore'
+                          ? 'Restore Vault'
+                          : selectedMode === 'password'
+                            ? 'Create Vault'
+                            : 'Create with PIN'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </>
           )}
         </div>
       </div>
