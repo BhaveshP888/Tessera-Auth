@@ -5,6 +5,7 @@ import { startBookmarkDrag } from '../utils/bookmark-drag.js';
 
 export interface BookmarkDragHandleProps {
   bookmark: Bookmark;
+  parentHovered?: boolean;
   onDragStateChange?: (isDragging: boolean) => void;
   overlay?: boolean;
   style?: React.CSSProperties;
@@ -16,11 +17,13 @@ export interface BookmarkDragHandleProps {
  */
 export const BookmarkDragHandle: React.FC<BookmarkDragHandleProps> = ({
   bookmark,
+  parentHovered,
   onDragStateChange,
   overlay = false,
   style,
 }) => {
   const [isHovered, setIsHovered] = useState(false);
+  const isVisible = parentHovered === undefined || parentHovered || isHovered;
 
   return (
     <span
@@ -55,9 +58,10 @@ export const BookmarkDragHandle: React.FC<BookmarkDragHandleProps> = ({
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
-        width: overlay ? '20px' : '16px',
-        height: overlay ? '20px' : '18px',
-        borderRadius: '4px',
+        width: overlay ? '26px' : '24px',
+        height: overlay ? '26px' : '24px',
+        margin: overlay ? undefined : '-3px -2px -3px -4px',
+        borderRadius: '5px',
         cursor: 'grab',
         flexShrink: 0,
         userSelect: 'none',
@@ -66,20 +70,21 @@ export const BookmarkDragHandle: React.FC<BookmarkDragHandleProps> = ({
           ? '#f8fafc'
           : isHovered
             ? 'var(--text-primary)'
-            : 'var(--text-muted)',
+            : 'var(--text-secondary)',
         background: overlay
           ? isHovered
-            ? 'rgba(15, 23, 42, 0.85)'
-            : 'rgba(15, 23, 42, 0.62)'
+            ? 'rgba(15, 23, 42, 0.9)'
+            : 'rgba(15, 23, 42, 0.68)'
           : isHovered
             ? 'var(--surface-hover)'
             : 'transparent',
-        opacity: overlay ? (isHovered ? 1 : 0.78) : isHovered ? 1 : 0.55,
-        transition: 'opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease',
+        opacity: isVisible ? (overlay ? (isHovered ? 1 : 0.88) : isHovered ? 1 : 0.72) : 0,
+        pointerEvents: isVisible ? 'auto' : 'none',
+        transition: 'opacity 0.14s ease, background-color 0.12s ease, color 0.12s ease',
         ...style,
       }}
     >
-      <GripVertical size={13} />
+      <GripVertical size={15} />
     </span>
   );
 };

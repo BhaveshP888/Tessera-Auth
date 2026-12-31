@@ -227,7 +227,11 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
       >
         <div className="bookmark-compact-row">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0 }}>
-            <BookmarkDragHandle bookmark={bookmark} onDragStateChange={setIsDragging} />
+            <BookmarkDragHandle
+              bookmark={bookmark}
+              parentHovered={isHovered || isDragging}
+              onDragStateChange={setIsDragging}
+            />
             {onToggleSelect && (
               <SelectionCheckbox
                 checked={isSelected}
@@ -570,7 +574,11 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
       {/* Header: domain, badge, action bar */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-          <BookmarkDragHandle bookmark={bookmark} onDragStateChange={setIsDragging} />
+          <BookmarkDragHandle
+              bookmark={bookmark}
+              parentHovered={isHovered || isDragging}
+              onDragStateChange={setIsDragging}
+            />
           {onToggleSelect && (
             <SelectionCheckbox
               checked={isSelected}

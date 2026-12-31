@@ -137,6 +137,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
   const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
 
   const kind = getEffectiveBookmarkKind(bookmark);
   const isRichViewable = kind === 'note' || kind === 'image' || kind === 'pdf';
@@ -178,6 +179,8 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
   return (
     <article
       data-bookmark-drag-item
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -299,12 +302,13 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
         {/* Corner drag handle */}
         <BookmarkDragHandle
           bookmark={bookmark}
+          parentHovered={isHovered || isDragging}
           onDragStateChange={setIsDragging}
           overlay
           style={{
             position: 'absolute',
             top: '8px',
-            left: onToggleSelect ? '32px' : '8px',
+            left: onToggleSelect ? '34px' : '8px',
             zIndex: 2,
           }}
         />
