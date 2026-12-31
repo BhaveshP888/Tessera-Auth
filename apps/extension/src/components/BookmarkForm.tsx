@@ -494,7 +494,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
             </label>
             <textarea
               id={descriptionId}
-              rows={2}
+              rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Page summary or excerpt..."

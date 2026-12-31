@@ -153,7 +153,20 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   const lastFetchedUrlRef = useRef<string>('');
   const draftIdempotencyKeyRef = useRef<string>('');
   const isSubmittingRef = useRef<boolean>(false);
+  const descriptionRef = useRef<HTMLTextAreaElement>(null);
+  const notesRef = useRef<HTMLTextAreaElement>(null);
   const [failedPreviewImg, setFailedPreviewImg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !isAdvancedOpen) return;
+    const resize = (el: HTMLTextAreaElement | null, minPx: number, maxPx: number) => {
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(maxPx, Math.max(minPx, el.scrollHeight + 2))}px`;
+    };
+    resize(descriptionRef.current, 84, 220);
+    resize(notesRef.current, 84, 260);
+  }, [isOpen, isAdvancedOpen, description, notes]);
 
   const isEditingVaultLocked = Boolean(bookmarkToEdit?.isVault) && !isVaultUnlocked;
   const isVaultToggleLocked = !isVaultUnlocked && !isVault;
@@ -1188,44 +1201,73 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                 </div>
 
                 <div>
-                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                    Description
-                  </label>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px' }}>
+                    <label
+                      htmlFor="bookmark-description-input"
+                      style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)' }}
+                    >
+                      Description
+                    </label>
+                    {description.length > 0 && (
+                      <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                        {description.length} chars
+                      </span>
+                    )}
+                  </div>
                   <textarea
-                    rows={2}
+                    ref={descriptionRef}
+                    id="bookmark-description-input"
+                    rows={3}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="Summary or excerpt..."
                     style={{
                       width: '100%',
-                      padding: '8px 12px',
+                      boxSizing: 'border-box',
+                      minHeight: '84px',
+                      maxHeight: '220px',
+                      padding: '10px 12px',
                       borderRadius: 'var(--radius-sm)',
                       background: 'var(--surface)',
                       border: '1px solid var(--border)',
-                      fontSize: '12.5px',
-                      resize: 'none',
+                      color: 'var(--text-primary)',
+                      fontSize: '13px',
+                      lineHeight: 1.55,
+                      resize: 'vertical',
+                      overflowY: 'auto',
                       outline: 'none',
                     }}
                   />
                 </div>
 
                 <div>
-                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
+                  <label
+                    htmlFor="bookmark-notes-input"
+                    style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}
+                  >
                     Encrypted Private Notes
                   </label>
                   <textarea
-                    rows={2}
+                    ref={notesRef}
+                    id="bookmark-notes-input"
+                    rows={3}
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder="Personal notes (end-to-end encrypted)..."
                     style={{
                       width: '100%',
-                      padding: '8px 12px',
+                      boxSizing: 'border-box',
+                      minHeight: '84px',
+                      maxHeight: '260px',
+                      padding: '10px 12px',
                       borderRadius: 'var(--radius-sm)',
                       background: 'var(--surface)',
                       border: '1px solid var(--border)',
-                      fontSize: '12px',
-                      resize: 'none',
+                      color: 'var(--text-primary)',
+                      fontSize: '12.5px',
+                      lineHeight: 1.55,
+                      resize: 'vertical',
+                      overflowY: 'auto',
                       outline: 'none',
                       fontFamily: 'var(--font-mono)',
                     }}
