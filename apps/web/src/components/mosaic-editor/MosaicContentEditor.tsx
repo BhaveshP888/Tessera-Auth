@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { confirmChoice } from '../ConfirmDialog.js';
 import {
   ArrowDown,
   ArrowUp,
@@ -97,21 +98,32 @@ export const MosaicContentEditor: React.FC<MosaicContentEditorProps> = ({
     const target = sections[idx];
     if (!target || sections.length <= 1) return;
     if (target.items.length > 0) {
-      const moveToPrev = window.confirm(
-        `Move "${target.heading || 'this section'}"'s ${target.items.length} tile(s) into the previous section?\n\nClick OK to keep the tiles, or Cancel to delete them.`,
-      );
-      if (moveToPrev) {
-        const destIdx = idx > 0 ? idx - 1 : 1;
-        const dest = sections[destIdx];
-        if (!dest) return;
-        const moved = target.items.map((item) => ({ ...item, sectionId: dest.id }));
-        onChange(
-          sections
-            .map((s, i) => (i === destIdx ? { ...s, items: [...s.items, ...moved] } : s))
-            .filter((_, i) => i !== idx),
-        );
-        return;
-      }
+      void (async () => {
+        const choice = await confirmChoice({
+          title: 'Delete Section',
+          message: `"${target.heading || 'This section'}" has ${target.items.length} tile${
+            target.items.length === 1 ? '' : 's'
+          }. Move them into the adjacent section or delete them?`,
+          primaryLabel: 'Move Tiles',
+          secondaryLabel: 'Delete Tiles',
+          destructiveSecondary: true,
+        });
+        if (choice === 'cancel') return;
+        if (choice === 'primary') {
+          const destIdx = idx > 0 ? idx - 1 : 1;
+          const dest = sections[destIdx];
+          if (!dest) return;
+          const moved = target.items.map((item) => ({ ...item, sectionId: dest.id }));
+          onChange(
+            sections
+              .map((s, i) => (i === destIdx ? { ...s, items: [...s.items, ...moved] } : s))
+              .filter((_, i) => i !== idx),
+          );
+          return;
+        }
+        onChange(sections.filter((_, i) => i !== idx));
+      })();
+      return;
     }
     onChange(sections.filter((_, i) => i !== idx));
   };

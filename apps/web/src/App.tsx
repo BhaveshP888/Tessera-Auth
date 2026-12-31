@@ -16,6 +16,7 @@ import { RefreshPreviewsModal } from './components/RefreshPreviewsModal.js';
 import { DuplicatesModal } from './components/DuplicatesModal.js';
 import { MyMosaicsPanel } from './components/MyMosaicsPanel.js';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
+import { ConfirmDialogHost, confirmAction } from './components/ConfirmDialog.js';
 
 // Lazy-loaded modals for fast initial page load and true on-demand code splitting
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal.js').then((m) => ({ default: m.AddBookmarkModal })));
@@ -30,6 +31,8 @@ const TwoFactorSettingsModal = lazy(() => import('./components/TwoFactorSettings
 const CreateMosaicModal = lazy(() => import('./components/CreateMosaicModal.js').then((m) => ({ default: m.CreateMosaicModal })));
 const AddToMosaicModal = lazy(() => import('./components/AddToMosaicModal.js').then((m) => ({ default: m.AddToMosaicModal })));
 const ItemViewerModal = lazy(() => import('./components/ItemViewerModal.js').then((m) => ({ default: m.ItemViewerModal })));
+
+const TRASH_TOAST_DURATION_MS = 20_000;
 
 export const App: React.FC = () => {
   const activeSection = useLibraryStore((s) => s.activeSection);
@@ -71,6 +74,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     checkSession().catch(() => {});
   }, [checkSession]);
+
+  // Auto-dismiss undo toast after 20s; resets whenever a new trashToast appears
+  useEffect(() => {
+    if (!trashToast) return;
+    const timer = window.setTimeout(dismissTrashToast, TRASH_TOAST_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [trashToast, dismissTrashToast]);
 
   // Handle PWA Web Share Target launches and app shortcuts
   useEffect(() => {
@@ -499,15 +509,17 @@ export const App: React.FC = () => {
                     {viewFilter === 'trash' && filteredBookmarks.length > 0 && (
                       <button
                         onClick={() => {
-                          if (
-                            window.confirm(
-                              `Permanently delete ${filteredBookmarks.length} item${
+                          void (async () => {
+                            const ok = await confirmAction({
+                              title: 'Empty Trash',
+                              message: `Permanently delete ${filteredBookmarks.length} item${
                                 filteredBookmarks.length === 1 ? '' : 's'
                               } from Trash? This cannot be undone.`,
-                            )
-                          ) {
-                            emptyTrash();
-                          }
+                              confirmLabel: 'Empty Trash',
+                              destructive: true,
+                            });
+                            if (ok) emptyTrash();
+                          })();
                         }}
                         style={{
                           display: 'flex',
@@ -714,6 +726,7 @@ export const App: React.FC = () => {
           </button>
         </div>
       )}
+      <ConfirmDialogHost />
     </div>
   );
 };

@@ -15,6 +15,7 @@ import {
   type CollectionTreeNode,
 } from '@tessera/core';
 import { CollectionIcon, renderLucideCollectionIcon } from './CollectionIcon.js';
+import { confirmAction } from './ConfirmDialog.js';
 
 export interface CollectionEditorModalProps {
   isOpen: boolean;
@@ -584,14 +585,18 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (
-                    window.confirm(
-                      `Delete folder "${collection.name}"? Subfolders move up one level and bookmarks remain in your library.`,
-                    )
-                  ) {
-                    onDelete(collection.id);
-                    onClose();
-                  }
+                  void (async () => {
+                    const ok = await confirmAction({
+                      title: 'Delete Folder',
+                      message: `Delete folder "${collection.name}"? Subfolders move up one level and bookmarks remain in your library.`,
+                      confirmLabel: 'Delete Folder',
+                      destructive: true,
+                    });
+                    if (ok) {
+                      onDelete(collection.id);
+                      onClose();
+                    }
+                  })();
                 }}
                 style={{
                   display: 'inline-flex',

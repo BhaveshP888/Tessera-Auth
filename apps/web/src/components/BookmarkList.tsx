@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkCard } from './BookmarkCard.js';
+import { confirmAction } from './ConfirmDialog.js';
 import { BookmarkGalleryCard, BookmarkTableView } from './BookmarkViews.js';
 import type { Bookmark, Collection } from '@tessera/schemas';
 import {
@@ -338,17 +339,19 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   };
 
   const handleBulkPurge = () => {
-    if (
-      !window.confirm(
-        `Permanently delete ${selectedArray.length} item${
+    void (async () => {
+      const ok = await confirmAction({
+        title: 'Delete Permanently',
+        message: `Permanently delete ${selectedArray.length} item${
           selectedArray.length === 1 ? '' : 's'
         }? This cannot be undone.`,
-      )
-    ) {
-      return;
-    }
-    bulkPurgeBookmarks(selectedArray);
-    clearSelection();
+        confirmLabel: 'Delete Permanently',
+        destructive: true,
+      });
+      if (!ok) return;
+      bulkPurgeBookmarks(selectedArray);
+      clearSelection();
+    })();
   };
 
   if (items.length === 0) {

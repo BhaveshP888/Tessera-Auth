@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { confirmAction } from './ConfirmDialog.js';
 import {
   X,
   Copy,
@@ -351,7 +352,13 @@ export const CreateMosaicModal: React.FC = () => {
 
   const handleRevoke = async () => {
     if (!created) return;
-    if (!window.confirm('Revoke this Mosaic? Its encrypted data will be permanently wiped.')) {
+    const ok = await confirmAction({
+      title: 'Revoke Mosaic',
+      message: 'Revoke this Mosaic? Its encrypted data will be permanently wiped.',
+      confirmLabel: 'Revoke',
+      destructive: true,
+    });
+    if (!ok) {
       return;
     }
     const token = getEngine().getAuthToken();

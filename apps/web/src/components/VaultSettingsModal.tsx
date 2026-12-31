@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { confirmAction } from './ConfirmDialog.js';
 import {
   X,
   Shield,
@@ -664,10 +665,18 @@ export const VaultSettingsModal: React.FC<VaultSettingsModalProps> = (props) => 
                 <button
                   type="button"
                   onClick={() => {
-                    if (confirm('Are you sure you want to permanently delete all vault items and wipe keys?')) {
-                      onWipeVault();
-                      onClose();
-                    }
+                    void (async () => {
+                      const ok = await confirmAction({
+                        title: 'Wipe Private Vault',
+                        message: 'Are you sure you want to permanently delete all vault items and wipe keys?',
+                        confirmLabel: 'Wipe Vault',
+                        destructive: true,
+                      });
+                      if (ok) {
+                        onWipeVault();
+                        onClose();
+                      }
+                    })();
                   }}
                   style={{
                     display: 'flex',

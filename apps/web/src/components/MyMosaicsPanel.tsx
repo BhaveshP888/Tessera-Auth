@@ -8,6 +8,7 @@ import { useUIStore } from '../store/useUIStore.js';
 import { listMyMosaics, revokeMosaicApi, updateMosaicApi } from '../mosaics/api.js';
 import { getMosaicOwnerMetaKey } from '../mosaics/owner-key.js';
 import { EditMosaicModal, type EditMosaicTarget } from './EditMosaicModal.js';
+import { confirmAction } from './ConfirmDialog.js';
 
 interface HydratedMosaicItem {
   raw: MosaicListItem;
@@ -139,7 +140,13 @@ export const MyMosaicsPanel: React.FC = () => {
   };
 
   const handleRevoke = async (id: string, title: string) => {
-    if (!window.confirm(`Revoke "${title}"? Its encrypted content will be permanently wiped.`)) {
+    const ok = await confirmAction({
+      title: 'Revoke Mosaic',
+      message: `Revoke "${title}"? Its encrypted content will be permanently wiped.`,
+      confirmLabel: 'Revoke',
+      destructive: true,
+    });
+    if (!ok) {
       return;
     }
     const token = getEngine().getAuthToken();

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { confirmAction } from './ConfirmDialog.js';
 import {
   Bookmark as BookmarkIcon,
   Archive,
@@ -856,16 +857,20 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                       role="menuitem"
                       onClick={() => {
                         setOpenCollectionMenuId(null);
-                        if (
-                          window.confirm(
-                            `Delete folder "${col.name}"? Subfolders move up one level and bookmarks remain in your library.`,
-                          )
-                        ) {
-                          onDeleteCollection(col.id);
-                          if (selectedCollectionId === col.id) {
-                            onSelectCollection(null);
+                        void (async () => {
+                          const ok = await confirmAction({
+                            title: 'Delete Folder',
+                            message: `Delete folder "${col.name}"? Subfolders move up one level and bookmarks remain in your library.`,
+                            confirmLabel: 'Delete Folder',
+                            destructive: true,
+                          });
+                          if (ok) {
+                            onDeleteCollection(col.id);
+                            if (selectedCollectionId === col.id) {
+                              onSelectCollection(null);
+                            }
                           }
-                        }
+                        })();
                       }}
                       style={{
                         display: 'flex',

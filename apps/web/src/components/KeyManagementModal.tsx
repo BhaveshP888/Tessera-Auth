@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { confirmAction } from './ConfirmDialog.js';
 import {
   X,
   Key,
@@ -591,7 +592,12 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = (props) => 
                       setGistStatus('Please enter the Gist ID to restore from.');
                       return;
                     }
-                    if (!window.confirm('Restore library from this secret GitHub Gist? Your bookmarks will be decrypted with your Master Key.')) {
+                    const ok = await confirmAction({
+                      title: 'Restore from GitHub Gist',
+                      message: 'Restore library from this secret GitHub Gist? Your bookmarks will be decrypted with your Master Key.',
+                      confirmLabel: 'Restore',
+                    });
+                    if (!ok) {
                       return;
                     }
                     setIsGistSyncing(true);
