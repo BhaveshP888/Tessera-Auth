@@ -28,7 +28,7 @@ import { CollectionIcon } from './CollectionIcon.js';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
-import { startBookmarkDrag } from '../utils/bookmark-drag.js';
+import { BookmarkDragHandle } from './DragHandle.js';
 
 export interface BookmarkCardProps {
   bookmark: Bookmark;
@@ -196,12 +196,6 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   if (isCompact) {
     return (
       <div
-        draggable
-        onDragStart={(e) => {
-          startBookmarkDrag(e, bookmark);
-          setIsDragging(true);
-        }}
-        onDragEnd={() => setIsDragging(false)}
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
         style={{
@@ -209,7 +203,6 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
           flexDirection: 'column',
           padding: '8px 14px',
           opacity: isDragging ? 0.55 : 1,
-          cursor: 'grab',
           background: isSelected
             ? 'var(--surface-active)'
             : isHovered
@@ -232,7 +225,8 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
         }}
       >
         <div className="bookmark-compact-row">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0 }}>
+            <BookmarkDragHandle bookmark={bookmark} onDragStateChange={setIsDragging} />
             {onToggleSelect && (
               <SelectionCheckbox
                 checked={isSelected}
@@ -545,17 +539,10 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   // Grid Card Layout
   return (
     <div
-      draggable
-      onDragStart={(e) => {
-        startBookmarkDrag(e, bookmark);
-        setIsDragging(true);
-      }}
-      onDragEnd={() => setIsDragging(false)}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       style={{
         opacity: isDragging ? 0.55 : 1,
-        cursor: 'grab',
         background: isSelected ? 'var(--surface-active)' : 'var(--surface)',
         border: `1px solid ${
           isSelected
@@ -580,7 +567,8 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
     >
       {/* Header: domain, badge, action bar */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+          <BookmarkDragHandle bookmark={bookmark} onDragStateChange={setIsDragging} />
           {onToggleSelect && (
             <SelectionCheckbox
               checked={isSelected}

@@ -28,9 +28,9 @@ import {
 } from '@tessera/core';
 
 import { CollectionIcon } from './CollectionIcon.js';
+import { BookmarkDragHandle } from './DragHandle.js';
 import type { SortOption } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
-import { startBookmarkDrag } from '../utils/bookmark-drag.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
 
 const failedViewFaviconUrls = new Set<string>();
@@ -176,13 +176,10 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
 
   return (
     <article
-      draggable
-      onDragStart={(e) => startBookmarkDrag(e, bookmark)}
       style={{
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
-        cursor: 'grab',
         borderRadius: 'var(--radius-md)',
         background: isSelected ? 'var(--surface-active)' : 'var(--surface)',
         border: `1px solid ${
@@ -295,6 +292,18 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
             </span>
           </div>
         )}
+
+        {/* Corner drag handle */}
+        <BookmarkDragHandle
+          bookmark={bookmark}
+          overlay
+          style={{
+            position: 'absolute',
+            top: '8px',
+            left: onToggleSelect ? '32px' : '8px',
+            zIndex: 2,
+          }}
+        />
 
         {/* Overlay checkbox (only in Select mode) */}
         {onToggleSelect && (
@@ -875,11 +884,8 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
             return (
               <div
                 key={bookmark.id}
-                draggable
-                onDragStart={(e) => startBookmarkDrag(e, bookmark)}
                 style={{
                   padding: '10px 10px 8px 10px',
-                  cursor: 'grab',
                   borderBottom: isLast ? 'none' : '1px solid var(--border)',
                   background: isSelected ? 'var(--surface-active)' : 'transparent',
                   display: 'flex',
@@ -888,6 +894,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', minWidth: 0 }}>
+                  <BookmarkDragHandle bookmark={bookmark} style={{ marginTop: '1px' }} />
                   {onToggleSelect && (
                     <button
                       type="button"
@@ -1357,10 +1364,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
             return (
               <tr
                 key={bookmark.id}
-                draggable
-                onDragStart={(e) => startBookmarkDrag(e, bookmark)}
                 style={{
-                  cursor: 'grab',
                   background: isSelected ? 'var(--surface-active)' : 'transparent',
                 }}
               >
@@ -1392,6 +1396,7 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
                 )}
                 <td style={{ padding: '8px 10px', borderBottom: rowBorder, maxWidth: '340px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                    <BookmarkDragHandle bookmark={bookmark} />
                     <span
                       style={{
                         width: '15px',
