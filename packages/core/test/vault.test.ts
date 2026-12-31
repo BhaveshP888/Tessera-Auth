@@ -1,13 +1,24 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  DEFAULT_VAULT_ARGON2_PARAMS,
+  VAULT_PASSPHRASE_PBKDF2_ITERATIONS,
+  VAULT_PIN_PBKDF2_ITERATIONS,
+  VAULT_SECRET_HASH_PBKDF2_ITERATIONS,
   computeSecretHash,
+  deriveDeterministicSyncSalt,
   derivePassphraseKey,
   derivePinKey,
+  deriveVaultKekArgon2id,
   deriveVaultMasterKeyFromPassphrase,
+  deriveVaultMasterKeyFromPassphraseV2,
+  evaluateVaultPasswordStrength,
+  formatVaultKdfLabel,
   generateVaultMasterKey,
   generateVaultSalt,
   isValidPin,
   isValidSyncPassphrase,
+  isValidVaultPassword,
+  sanitizeVaultArgon2Params,
   unwrapVaultKey,
   wrapVaultKey,
 } from '../src/crypto/vault.js';
@@ -99,5 +110,67 @@ describe('Vault Cryptography & Policy', () => {
 
     expect(keyDeviceA.byteLength).toBe(32);
     expect(keyDeviceA).toEqual(keyDeviceB);
+  });
+
+  it('derives domain-separated Argon2id v2 keys for password, pin, and sync modes', () => {
+    const salt = generateVaultSalt();
+    const masterKey = new Uint8Array(32).fill(77);
+    const password = 'correct-horse-battery-staple-2026';
+
+    const kekPassword = deriveVaultKekArgon2id(password, salt, 'password');
+    const kekPin = deriveVaultKekArgon2id('4829103', salt, 'pin');
+    const syncSaltA = deriveDeterministicSyncSalt(masterKey);
+    const syncSaltB = deriveDeterministicSyncSalt(masterKey);
+    const syncKeyA = deriveVaultMasterKeyFromPassphraseV2(password, masterKey);
+    const syncKeyB = deriveVaultMasterKeyFromPassphraseV2(password, masterKey, syncSaltB);
+
+    expect(kekPassword.byteLength).toBe(32);
+    expect(kekPin.byteLength).toBe(32);
+    expect(syncSaltA).toEqual(syncSaltB);
+    expect(syncSaltA.byteLength).toBe(16);
+    expect(syncSaltA).not.toEqual(masterKey.slice(0, 16));
+    expect(syncKeyA).toEqual(syncKeyB);
+    expect(syncKeyA).not.toEqual(deriveVaultMasterKeyFromPassphrase(password, masterKey));
+    expect(isValidVaultPassword(password)).toBe(true);
+    expect(isValidVaultPassword('12345678901234')).toBe(false);
+    expect(VAULT_SECRET_HASH_PBKDF2_ITERATIONS).toBe(600_000);
+    expect(VAULT_PIN_PBKDF2_ITERATIONS).toBe(120_000);
+    expect(VAULT_PASSPHRASE_PBKDF2_ITERATIONS).toBe(210_000);
+  });
+
+  it('clamps tampered Argon2id params and formats accurate KDF labels', () => {
+    expect(sanitizeVaultArgon2Params({ t: 99, m: 999_999_999, p: 100 })).toEqual({
+      t: 8,
+      m: 262_144,
+      p: 4,
+    });
+    expect(sanitizeVaultArgon2Params({ t: 0, m: 1, p: 0 })).toEqual({
+      t: 1,
+      m: 8_192,
+      p: 1,
+    });
+    expect(
+      formatVaultKdfLabel({
+        kdfVersion: 2,
+        kdfAlgorithm: 'argon2id',
+        kdfParams: DEFAULT_VAULT_ARGON2_PARAMS,
+        unlockMode: 'password',
+      }),
+    ).toBe('Argon2id (19 MiB, t=2)');
+    expect(formatVaultKdfLabel({ unlockMode: 'pin' })).toBe('PBKDF2-SHA256 (120k rounds)');
+  });
+
+  it('evaluates password strength without punishing long passphrases', () => {
+    expect(evaluateVaultPasswordStrength('short').isAcceptable).toBe(false);
+    expect(evaluateVaultPasswordStrength('12345678901234').isAcceptable).toBe(false);
+    expect(evaluateVaultPasswordStrength('aaaaaaaaaaaa').label).toBe('Weak');
+
+    const passphrase = evaluateVaultPasswordStrength('correct horse battery staple');
+    expect(passphrase.isAcceptable).toBe(true);
+    expect(passphrase.score).toBeGreaterThanOrEqual(3);
+
+    const randomMix = evaluateVaultPasswordStrength('Tr0ub4dor&3!xK9#qW');
+    expect(randomMix.isAcceptable).toBe(true);
+    expect(randomMix.score).toBe(4);
   });
 });

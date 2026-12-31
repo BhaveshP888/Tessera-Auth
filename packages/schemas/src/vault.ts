@@ -40,10 +40,38 @@ export const PasskeyUnlockConfigSchema = z.object({
 export type PasskeyUnlockConfig = z.infer<typeof PasskeyUnlockConfigSchema>;
 
 /**
+ * Supported Private Vault unlock secret modes.
+ * - 'password': strong password/passphrase (recommended; resists offline brute force)
+ * - 'pin': 7-digit numeric PIN (convenience lock; limited brute-force resistance)
+ */
+export const VaultUnlockModeSchema = z.enum(['pin', 'password']);
+export type VaultUnlockMode = z.infer<typeof VaultUnlockModeSchema>;
+
+/**
+ * Key derivation algorithm stored with the Vault configuration.
+ */
+export const VaultKdfAlgorithmSchema = z.enum(['pbkdf2-sha256', 'argon2id']);
+export type VaultKdfAlgorithm = z.infer<typeof VaultKdfAlgorithmSchema>;
+
+/**
+ * Bounded Argon2id cost parameters persisted on v2 Vault configurations.
+ */
+export const VaultArgon2ParamsSchema = z.object({
+  t: z.number().int().min(1).max(8),
+  m: z.number().int().min(8192).max(262_144),
+  p: z.number().int().min(1).max(4),
+});
+export type VaultArgon2Params = z.infer<typeof VaultArgon2ParamsSchema>;
+
+/**
  * Vault configuration state.
  */
 export const VaultConfigSchema = z.object({
   isConfigured: z.boolean().default(false),
+  unlockMode: VaultUnlockModeSchema.optional(),
+  kdfVersion: z.number().int().min(1).max(2).optional(),
+  kdfAlgorithm: VaultKdfAlgorithmSchema.optional(),
+  kdfParams: VaultArgon2ParamsSchema.optional(),
   pinSalt: z.string().default(''),
   pinHash: z.string().default(''),
   wipeAfterAttempts: z.number().int().min(0).max(10).default(5),

@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import { VaultSessionManager } from '../src/crypto/vault-session.js';
-import { generateMasterKey } from '../src/crypto/keys.js';
+import {
+  derivePinKey,
+  generateVaultMasterKey,
+  generateVaultSalt,
+  wrapVaultKey,
+} from '../src/crypto/vault.js';
+import { generateMasterKey, uint8ArrayToHex } from '../src/crypto/keys.js';
 import { LocalStoreEngine, MemoryStorageAdapter } from '../src/store/engine.js';
-import type { Bookmark } from '@tessera/schemas';
+import type { Bookmark, VaultConfig } from '@tessera/schemas';
 
 describe('VaultSessionManager Deep Module', () => {
   const session = new VaultSessionManager();
@@ -194,5 +200,102 @@ describe('VaultSessionManager Deep Module', () => {
     expect(rawBookmarks.includes('Internal Vault Credentials')).toBe(false);
     expect(rawBookmarks.includes('Do not persist plaintext to storage')).toBe(false);
     expect(storage.getItem('tessera_v1_vaultMasterKey')).toBeNull();
+  });
+
+  it('supports Strong Password mode with Argon2id v2 and random salt', async () => {
+    const storage = new MemoryStorageAdapter();
+    const engine = new LocalStoreEngine({ storage, deviceId: 'vault-password-v2' });
+    const password = 'amber-lantern-river-94!';
+
+    const setupRes = engine.setupVault(password, 5, 15, { unlockMode: 'password' });
+    expect(setupRes.success).toBe(true);
+    const config = engine.getVaultConfig();
+    expect(config.unlockMode).toBe('password');
+    expect(config.kdfVersion).toBe(2);
+    expect(config.kdfAlgorithm).toBe('argon2id');
+    expect(config.kdfParams).toEqual({ t: 2, m: 19_456, p: 1 });
+    expect(config.pinHash).toBe('');
+
+    engine.addBookmark({
+      url: 'https://private.example/secret-doc',
+      title: 'Password-Protected Vault Item',
+      isVault: true,
+    });
+    engine.lockVault();
+
+    const wrongRes = await engine.unlockVaultAsync('wrong-password-1234');
+    expect(wrongRes.success).toBe(false);
+    expect(wrongRes.error).toBe('Incorrect Vault password.');
+
+    const okRes = await engine.unlockVaultAsync(password);
+    expect(okRes.success).toBe(true);
+    expect(engine.getBookmarks()[0]?.title).toBe('Password-Protected Vault Item');
+  });
+
+  it('unlocks legacy v1 PBKDF2 PIN vaults and upgrades seamlessly to Argon2id v2 Strong Password without losing bookmarks', () => {
+    const storage = new MemoryStorageAdapter();
+    const engine = new LocalStoreEngine({ storage, deviceId: 'vault-legacy-upgrade' });
+
+    // Build an authentic legacy v1 PBKDF2-SHA256 config (no unlockMode, no kdfVersion, no kdfAlgorithm)
+    const legacyPin = '4829103';
+    const legacySalt = generateVaultSalt();
+    const legacyVaultKey = generateVaultMasterKey();
+    const legacyKek = derivePinKey(legacyPin, legacySalt);
+    const wrapped = wrapVaultKey(legacyVaultKey, legacyKek);
+    const legacyConfig: VaultConfig = {
+      isConfigured: true,
+      pinSalt: uint8ArrayToHex(legacySalt),
+      pinHash: '',
+      wipeAfterAttempts: 5,
+      failedAttempts: 0,
+      isSyncEnabled: false,
+      encryptedVaultKeyWithPin: `${wrapped.ciphertext}:${wrapped.nonce}`,
+      autoLockTimeoutMinutes: 5,
+    };
+
+    storage.setItem('tessera_v1_vaultConfig', JSON.stringify(legacyConfig));
+    const migratedEngine = new LocalStoreEngine({ storage, deviceId: 'vault-legacy-upgrade' });
+
+    const legacyUnlock = migratedEngine.unlockVault(legacyPin);
+    expect(legacyUnlock.success).toBe(true);
+    migratedEngine.addBookmark({
+      url: 'https://legacy.example/keep-me',
+      title: 'Legacy Vault Secret',
+      isVault: true,
+    });
+
+    // Wrong current PIN fails cleanly without changing config
+    const badChange = migratedEngine.changeVaultUnlockSecret('9999999', 'new-strong-passphrase-2026', {
+      unlockMode: 'password',
+    });
+    expect(badChange.success).toBe(false);
+
+    // Valid upgrade preserves sealed bookmark and rotates to Argon2id v2 with a fresh random salt
+    const newPassword = 'new-strong-passphrase-2026';
+    const okChange = migratedEngine.changeVaultUnlockSecret(legacyPin, newPassword, {
+      unlockMode: 'password',
+      wipeAfterAttempts: 3,
+      autoLockMinutes: 15,
+    });
+    expect(okChange.success).toBe(true);
+    const upgraded = migratedEngine.getVaultConfig();
+    expect(upgraded.unlockMode).toBe('password');
+    expect(upgraded.kdfVersion).toBe(2);
+    expect(upgraded.kdfAlgorithm).toBe('argon2id');
+    expect(upgraded.pinSalt).not.toBe(legacyConfig.pinSalt);
+    expect(upgraded.wipeAfterAttempts).toBe(3);
+    expect(upgraded.autoLockTimeoutMinutes).toBe(15);
+
+    migratedEngine.lockVault();
+    expect(migratedEngine.unlockVault(legacyPin).success).toBe(false);
+    expect(migratedEngine.unlockVault(newPassword).success).toBe(true);
+    expect(migratedEngine.getBookmarks()[0]?.title).toBe('Legacy Vault Secret');
+
+    // Policy updates work without rotating keys
+    const policyRes = migratedEngine.updateVaultPolicies({ wipeAfterAttempts: 10, autoLockMinutes: 30 });
+    expect(policyRes.success).toBe(true);
+    expect(migratedEngine.getVaultConfig().wipeAfterAttempts).toBe(10);
+    expect(migratedEngine.getVaultConfig().autoLockTimeoutMinutes).toBe(30);
+    expect(migratedEngine.getVaultConfig().pinSalt).toBe(upgraded.pinSalt);
   });
 });

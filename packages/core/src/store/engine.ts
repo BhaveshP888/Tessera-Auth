@@ -12,6 +12,7 @@ import type {
   Tag,
   UpdateBookmarkInput,
   VaultConfig,
+  VaultUnlockMode,
   User,
   UserPreferences,
 } from '@tessera/schemas';
@@ -21,6 +22,8 @@ import {
   buildDeltaAad,
   deriveRecordKey,
   generateMasterKey,
+  getVaultUnlockMode,
+  isVaultArgon2Config,
   sealRecord,
   uint8ArrayToBase64,
   uint8ArrayToHex,
@@ -1102,12 +1105,13 @@ export class LocalStoreEngine {
   }
 
   public setupVault(
-    pin: string,
+    secret: string,
     wipeAfterAttempts = 5,
     autoLockMinutes = 5,
+    options?: { unlockMode?: VaultUnlockMode },
   ): { success: boolean; error?: string } {
     try {
-      const config = this.vaultSession.setup(pin, undefined, this.masterKey);
+      const config = this.vaultSession.setup(secret, undefined, this.masterKey, options);
       config.wipeAfterAttempts = wipeAfterAttempts;
       config.autoLockTimeoutMinutes = autoLockMinutes;
       config.failedAttempts = 0;
@@ -1123,14 +1127,105 @@ export class LocalStoreEngine {
     }
   }
 
+  /**
+   * Updates Vault lock/wipe policies without rotating keys or requiring secret re-entry.
+   */
+  public updateVaultPolicies(policies: {
+    wipeAfterAttempts?: number;
+    autoLockMinutes?: number;
+  }): { success: boolean; error?: string } {
+    if (!this.vaultConfig.isConfigured) {
+      return { success: false, error: 'Private Vault is not configured.' };
+    }
+    const nextWipe =
+      policies.wipeAfterAttempts !== undefined
+        ? Math.min(10, Math.max(0, Math.floor(policies.wipeAfterAttempts)))
+        : this.vaultConfig.wipeAfterAttempts;
+    const nextAutoLock =
+      policies.autoLockMinutes !== undefined
+        ? Math.min(60, Math.max(1, Math.floor(policies.autoLockMinutes)))
+        : this.vaultConfig.autoLockTimeoutMinutes;
+    this.vaultConfig = {
+      ...this.vaultConfig,
+      wipeAfterAttempts: nextWipe,
+      autoLockTimeoutMinutes: nextAutoLock,
+    };
+    this.queueVaultConfigSync();
+    if (this.vaultSession.isUnlocked()) {
+      this.armAutoLockTimer();
+    }
+    this.notify();
+    return { success: true };
+  }
+
+  /**
+   * Verifies the current unlock secret and re-wraps the existing Vault Master Key
+   * under a new Strong Password or 7-Digit PIN using Argon2id v2.
+   * Preserves all sealed Vault bookmarks and passkey unlock without key rotation.
+   */
+  public changeVaultUnlockSecret(
+    currentSecret: string,
+    newSecret: string,
+    options?: {
+      unlockMode?: VaultUnlockMode;
+      wipeAfterAttempts?: number;
+      autoLockMinutes?: number;
+    },
+  ): { success: boolean; error?: string } {
+    if (!this.vaultConfig.isConfigured) {
+      return { success: false, error: 'Private Vault is not configured.' };
+    }
+    try {
+      const baseConfig: VaultConfig = {
+        ...this.vaultConfig,
+        wipeAfterAttempts:
+          options?.wipeAfterAttempts !== undefined
+            ? options.wipeAfterAttempts
+            : this.vaultConfig.wipeAfterAttempts,
+        autoLockTimeoutMinutes:
+          options?.autoLockMinutes !== undefined
+            ? options.autoLockMinutes
+            : this.vaultConfig.autoLockTimeoutMinutes,
+      };
+      const updated = this.vaultSession.changeUnlockSecret(
+        currentSecret,
+        newSecret,
+        baseConfig,
+        { unlockMode: options?.unlockMode },
+      );
+      this.vaultConfigGeneration += 1;
+      this.sealedVaultEnvelopes.clear();
+      this.vaultConfig = { ...updated, failedAttempts: 0 };
+      this.queueVaultConfigSync();
+      this.unsealVaultBookmarksInMemory();
+      this.armAutoLockTimer();
+      this.notify();
+      return { success: true };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to update Vault unlock method.',
+      };
+    }
+  }
+
   public restoreVaultFromSync(
     passphrase: string,
-    pin: string,
+    localSecret: string,
     wipeAfterAttempts = 5,
     autoLockMinutes = 5,
+    options?: { unlockMode?: VaultUnlockMode; kdfVersion?: 1 | 2 },
   ): { success: boolean; error?: string } {
     try {
-      const config = this.vaultSession.restoreFromSync(passphrase, this.masterKey, pin);
+      const inferredKdfVersion: 1 | 2 =
+        options?.kdfVersion ??
+        (this.vaultConfig.isConfigured && !isVaultArgon2Config(this.vaultConfig) ? 1 : 2);
+      const config = this.vaultSession.restoreFromSync(
+        passphrase,
+        this.masterKey,
+        localSecret,
+        { unlockMode: options?.unlockMode, kdfVersion: inferredKdfVersion },
+      );
       config.wipeAfterAttempts = wipeAfterAttempts;
       config.autoLockTimeoutMinutes = autoLockMinutes;
       config.failedAttempts = 0;
@@ -1148,7 +1243,7 @@ export class LocalStoreEngine {
     }
   }
 
-  public unlockVault(pin: string, externalConfig?: VaultConfig): VaultUnlockResult {
+  public unlockVault(secret: string, externalConfig?: VaultConfig): VaultUnlockResult {
     const activeConfig = externalConfig || this.vaultConfig;
     if (!activeConfig.isConfigured) {
       return {
@@ -1159,7 +1254,8 @@ export class LocalStoreEngine {
       };
     }
 
-    const success = this.vaultSession.unlock(pin, activeConfig);
+    const mode = getVaultUnlockMode(activeConfig);
+    const success = this.vaultSession.unlock(secret, activeConfig);
     if (success) {
       this.vaultConfigGeneration += 1;
       this.sealedVaultEnvelopes.clear();
@@ -1176,7 +1272,7 @@ export class LocalStoreEngine {
     const wipeThreshold = activeConfig.wipeAfterAttempts ?? 5;
 
     if (wipeThreshold > 0 && newFailed >= wipeThreshold) {
-      // Auto-wipe on wrong PIN only clears local vault state on THIS device so a typo
+      // Auto-wipe on wrong secret only clears local vault state on THIS device so a typo
       // or stolen laptop cannot destroy the encrypted cloud vault on other devices.
       this.wipeVault({ scope: 'local' });
       return {
@@ -1192,13 +1288,13 @@ export class LocalStoreEngine {
     this.notify();
     return {
       success: false,
-      error: 'Incorrect 7-digit PIN.',
+      error: mode === 'password' ? 'Incorrect Vault password.' : 'Incorrect 7-digit PIN.',
       ...(wipeThreshold > 0 ? { remainingAttempts: wipeThreshold - newFailed } : {}),
       wiped: false,
     };
   }
 
-  public async unlockVaultAsync(pin: string, externalConfig?: VaultConfig): Promise<VaultUnlockResult> {
+  public async unlockVaultAsync(secret: string, externalConfig?: VaultConfig): Promise<VaultUnlockResult> {
     if (this.isUnlockingVault) {
       return {
         success: false,
@@ -1217,10 +1313,11 @@ export class LocalStoreEngine {
       };
     }
 
+    const mode = getVaultUnlockMode(activeConfig);
     this.isUnlockingVault = true;
     const startGeneration = this.vaultConfigGeneration;
     try {
-      const success = await this.vaultSession.unlockAsync(pin, activeConfig);
+      const success = await this.vaultSession.unlockAsync(secret, activeConfig);
       if (this.vaultConfigGeneration !== startGeneration) {
         if (success) {
           this.vaultSession.lock();
@@ -1263,7 +1360,7 @@ export class LocalStoreEngine {
       this.notify();
       return {
         success: false,
-        error: 'Incorrect 7-digit PIN.',
+        error: mode === 'password' ? 'Incorrect Vault password.' : 'Incorrect 7-digit PIN.',
         ...(wipeThreshold > 0 ? { remainingAttempts: wipeThreshold - newFailed } : {}),
         wiped: false,
       };
@@ -1322,9 +1419,10 @@ export class LocalStoreEngine {
   public restoreVaultFromRecoveryKit(
     kit: string,
     passphrase: string,
-    newPin: string,
+    newSecret: string,
     wipeAfterAttempts?: number,
     autoLockMinutes?: number,
+    options?: { unlockMode?: VaultUnlockMode },
   ): { success: boolean; error?: string } {
     if (!this.vaultConfig.isConfigured) {
       return {
@@ -1348,10 +1446,11 @@ export class LocalStoreEngine {
             ? autoLockMinutes
             : this.vaultConfig.autoLockTimeoutMinutes,
       };
-      const config = this.vaultSession.rewrapWithPin(
+      const config = this.vaultSession.rewrapWithSecret(
         decrypted.vaultMasterKey,
-        newPin,
+        newSecret,
         baseConfig,
+        options,
       );
       this.vaultConfigGeneration += 1;
       this.sealedVaultEnvelopes.clear();

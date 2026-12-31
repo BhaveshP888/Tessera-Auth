@@ -1,30 +1,64 @@
-import type { Bookmark, VaultConfig } from '@tessera/schemas';
+import type { Bookmark, VaultConfig, VaultUnlockMode } from '@tessera/schemas';
 import {
-  generateVaultSalt,
-  generateVaultMasterKey,
+  DEFAULT_VAULT_ARGON2_PARAMS,
+  deriveDeterministicSyncSalt,
   derivePinKey,
   derivePinKeyAsync,
+  deriveVaultKekArgon2id,
   deriveVaultMasterKeyFromPassphrase,
-  deriveVaultMasterKeyFromPassphraseAsync,
-  computeSecretHash,
-  wrapVaultKey,
-  unwrapVaultKey,
+  deriveVaultMasterKeyFromPassphraseV2,
+  generateVaultMasterKey,
+  generateVaultSalt,
+  getVaultUnlockMode,
   isValidPin,
+  isValidVaultSecret,
+  isVaultArgon2Config,
+  unwrapVaultKey,
+  wrapVaultKey,
 } from './vault.js';
 import { deriveRecordKey, uint8ArrayToHex, hexToUint8Array } from './keys.js';
 import { sealRecord, unsealRecord } from './cipher.js';
 
+export interface VaultSecretOptions {
+  unlockMode?: VaultUnlockMode;
+}
+
+export interface VaultRestoreOptions extends VaultSecretOptions {
+  kdfVersion?: 1 | 2;
+}
+
 export interface IVaultSessionManager {
   isUnlocked(): boolean;
-  setup(pin: string, passphrase?: string, masterKey?: Uint8Array): VaultConfig;
-  unlock(pin: string, config: VaultConfig): boolean;
+  setup(secret: string, passphrase?: string, masterKey?: Uint8Array, options?: VaultSecretOptions): VaultConfig;
+  unlock(secret: string, config: VaultConfig): boolean;
   restoreSessionKey(key: Uint8Array): void;
   lock(): void;
   seal(bookmark: Bookmark): { ciphertext: string; nonce: string };
   unseal(ciphertext: string, nonce: string, entityId: string): Bookmark | null;
-  enableSync(passphrase: string, masterKey: Uint8Array, userPin: string, config: VaultConfig): VaultConfig;
-  restoreFromSync(passphrase: string, masterKey: Uint8Array, localPin: string): VaultConfig;
+  enableSync(passphrase: string, masterKey: Uint8Array, userSecret: string, config: VaultConfig): VaultConfig;
+  restoreFromSync(passphrase: string, masterKey: Uint8Array, localSecret: string, options?: VaultRestoreOptions): VaultConfig;
   wipe(): void;
+}
+
+function resolveSetupUnlockMode(secret: string, options?: VaultSecretOptions): VaultUnlockMode {
+  if (options?.unlockMode) {
+    return options.unlockMode;
+  }
+  return isValidPin(secret) ? 'pin' : 'password';
+}
+
+function deriveKekForConfig(secret: string, salt: Uint8Array, config: VaultConfig): Uint8Array {
+  if (isVaultArgon2Config(config)) {
+    return deriveVaultKekArgon2id(secret, salt, getVaultUnlockMode(config), config.kdfParams);
+  }
+  return derivePinKey(secret, salt);
+}
+
+async function deriveKekForConfigAsync(secret: string, salt: Uint8Array, config: VaultConfig): Promise<Uint8Array> {
+  if (isVaultArgon2Config(config)) {
+    return deriveVaultKekArgon2id(secret, salt, getVaultUnlockMode(config), config.kdfParams);
+  }
+  return derivePinKeyAsync(secret, salt);
 }
 
 /**
@@ -66,14 +100,16 @@ export class VaultSessionManager implements IVaultSessionManager {
   }
 
   /**
-   * Hardware-accelerated asynchronous unlock using Web Crypto API.
+   * Asynchronous unlock supporting Argon2id v2 vaults (password or PIN)
+   * and backward-compatible legacy PBKDF2-SHA256 v1 vaults.
    */
-  public async unlockAsync(pin: string, config: VaultConfig): Promise<boolean> {
+  public async unlockAsync(secret: string, config: VaultConfig): Promise<boolean> {
     if (!config.isConfigured || !config.pinSalt || !config.encryptedVaultKeyWithPin) {
       return false;
     }
 
-    if (!isValidPin(pin)) {
+    const mode = getVaultUnlockMode(config);
+    if (!isValidVaultSecret(secret, mode)) {
       return false;
     }
 
@@ -83,7 +119,7 @@ export class VaultSessionManager implements IVaultSessionManager {
     } catch {
       return false;
     }
-    const pinKek = await derivePinKeyAsync(pin, salt);
+    const kek = await deriveKekForConfigAsync(secret, salt, config);
     try {
       const parts = (config.encryptedVaultKeyWithPin || '').split(':');
       if (parts.length !== 2) return false;
@@ -92,7 +128,7 @@ export class VaultSessionManager implements IVaultSessionManager {
       const unwrapResult = unwrapVaultKey(
         ciphertextB64!,
         nonceB64!,
-        pinKek,
+        kek,
       );
 
       if (!unwrapResult.data) {
@@ -102,17 +138,24 @@ export class VaultSessionManager implements IVaultSessionManager {
       this.setActiveKey(unwrapResult.data);
       return true;
     } finally {
-      pinKek.fill(0);
+      kek.fill(0);
     }
   }
 
   /**
-   * Initializes a brand-new Private Vault with a 7-digit numeric PIN
-   * and optional multi-device sync passphrase.
+   * Initializes a brand-new Private Vault using Argon2id (19 MiB, t=2, p=1)
+   * with a fresh random 16-byte salt. Supports strong passwords (recommended)
+   * and optional 7-digit PINs, plus optional cross-device sync passphrase.
    */
-  public setup(pin: string, passphrase?: string, masterKey?: Uint8Array): VaultConfig {
+  public setup(
+    secret: string,
+    passphrase?: string,
+    masterKey?: Uint8Array,
+    options?: VaultSecretOptions,
+  ): VaultConfig {
+    const unlockMode = resolveSetupUnlockMode(secret, options);
     const pinSalt = generateVaultSalt();
-    const pinKek = derivePinKey(pin, pinSalt);
+    const kek = deriveVaultKekArgon2id(secret, pinSalt, unlockMode, DEFAULT_VAULT_ARGON2_PARAMS);
     try {
       let vaultMasterKey: Uint8Array;
       let isSyncEnabled = false;
@@ -122,44 +165,55 @@ export class VaultSessionManager implements IVaultSessionManager {
         if (!(masterKey instanceof Uint8Array) || masterKey.byteLength !== 32) {
           throw new Error('Master key must be exactly 32 bytes');
         }
-        vaultMasterKey = deriveVaultMasterKeyFromPassphrase(passphrase, masterKey);
+        const syncSalt = deriveDeterministicSyncSalt(masterKey);
+        vaultMasterKey = deriveVaultMasterKeyFromPassphraseV2(
+          passphrase,
+          masterKey,
+          syncSalt,
+          DEFAULT_VAULT_ARGON2_PARAMS,
+        );
         isSyncEnabled = true;
-        syncPassphraseSalt = uint8ArrayToHex(pinSalt);
+        syncPassphraseSalt = uint8ArrayToHex(syncSalt);
       } else {
         vaultMasterKey = generateVaultMasterKey();
       }
 
-      const wrappedKeyPin = wrapVaultKey(vaultMasterKey, pinKek);
+      const wrappedKey = wrapVaultKey(vaultMasterKey, kek);
       this.setActiveKey(new Uint8Array(vaultMasterKey));
       vaultMasterKey.fill(0);
 
       return {
         isConfigured: true,
+        unlockMode,
+        kdfVersion: 2,
+        kdfAlgorithm: 'argon2id',
+        kdfParams: { ...DEFAULT_VAULT_ARGON2_PARAMS },
         pinSalt: uint8ArrayToHex(pinSalt),
         pinHash: '',
         wipeAfterAttempts: 5,
         failedAttempts: 0,
         isSyncEnabled,
         syncPassphraseSalt,
-        encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
+        encryptedVaultKeyWithPin: `${wrappedKey.ciphertext}:${wrappedKey.nonce}`,
         autoLockTimeoutMinutes: 5,
       };
     } finally {
-      pinKek.fill(0);
+      kek.fill(0);
     }
   }
 
   /**
-   * Unlocks the vault using the user's 7-digit numeric PIN.
+   * Unlocks the vault using the configured secret (strong password or 7-digit PIN).
    * Cryptographically verifies validity via XChaCha20-Poly1305 MAC tag
    * to eliminate offline cracking hash oracles.
    */
-  public unlock(pin: string, config: VaultConfig): boolean {
+  public unlock(secret: string, config: VaultConfig): boolean {
     if (!config.isConfigured || !config.pinSalt || !config.encryptedVaultKeyWithPin) {
       return false;
     }
 
-    if (!isValidPin(pin)) {
+    const mode = getVaultUnlockMode(config);
+    if (!isValidVaultSecret(secret, mode)) {
       return false;
     }
 
@@ -169,7 +223,7 @@ export class VaultSessionManager implements IVaultSessionManager {
     } catch {
       return false;
     }
-    const pinKek = derivePinKey(pin, salt);
+    const kek = deriveKekForConfig(secret, salt, config);
     try {
       const parts = (config.encryptedVaultKeyWithPin || '').split(':');
       if (parts.length !== 2) return false;
@@ -178,7 +232,7 @@ export class VaultSessionManager implements IVaultSessionManager {
       const unwrapResult = unwrapVaultKey(
         ciphertextB64!,
         nonceB64!,
-        pinKek,
+        kek,
       );
 
       if (!unwrapResult.data) {
@@ -188,7 +242,7 @@ export class VaultSessionManager implements IVaultSessionManager {
       this.setActiveKey(unwrapResult.data);
       return true;
     } finally {
-      pinKek.fill(0);
+      kek.fill(0);
     }
   }
 
@@ -227,12 +281,13 @@ export class VaultSessionManager implements IVaultSessionManager {
   }
 
   /**
-   * Enables cross-device sync on an existing vault using a sync passphrase and the user's PIN.
+   * Enables cross-device sync on an existing vault using a sync passphrase and the user's current secret.
+   * Automatically upgrades the wrapping envelope to Argon2id v2 with a fresh random salt.
    */
   public enableSync(
     passphrase: string,
     masterKey: Uint8Array,
-    userPin: string,
+    userSecret: string,
     config: VaultConfig,
   ): VaultConfig {
     if (!this.activeVaultMasterKey) {
@@ -243,30 +298,50 @@ export class VaultSessionManager implements IVaultSessionManager {
       throw new Error('Master key must be exactly 32 bytes');
     }
 
-    if (!isValidPin(userPin)) {
-      throw new Error('Valid 7-digit PIN required to enable sync');
+    const currentMode = getVaultUnlockMode(config);
+    if (!isValidVaultSecret(userSecret, currentMode)) {
+      throw new Error(
+        currentMode === 'password'
+          ? 'Valid Vault password required to enable sync'
+          : 'Valid 7-digit PIN required to enable sync',
+      );
     }
 
-    const pinParts = (config.encryptedVaultKeyWithPin || '').split(':');
-    if (pinParts.length !== 2 || !config.pinSalt) {
-      throw new Error('Vault PIN configuration is invalid.');
+    const parts = (config.encryptedVaultKeyWithPin || '').split(':');
+    if (parts.length !== 2 || !config.pinSalt) {
+      throw new Error('Vault unlock configuration is invalid.');
     }
 
-    const pinSalt = hexToUint8Array(config.pinSalt);
-    const realPinKek = derivePinKey(userPin, pinSalt);
+    const oldSalt = hexToUint8Array(config.pinSalt);
+    const oldKek = deriveKekForConfig(userSecret, oldSalt, config);
+    const newSalt = generateVaultSalt();
+    const newKek = deriveVaultKekArgon2id(
+      userSecret,
+      newSalt,
+      currentMode,
+      DEFAULT_VAULT_ARGON2_PARAMS,
+    );
     try {
-      // Verify the supplied PIN actually unwraps the current vault key so a typo
-      // can never silently re-wrap the vault under an unintended PIN.
-      const verifyCheck = unwrapVaultKey(pinParts[0]!, pinParts[1]!, realPinKek);
+      // Verify the supplied secret actually unwraps the current vault key so a typo
+      // can never silently re-wrap the vault under an unintended secret.
+      const verifyCheck = unwrapVaultKey(parts[0]!, parts[1]!, oldKek);
       if (!verifyCheck.data) {
-        throw new Error('Incorrect 7-digit PIN.');
+        throw new Error(
+          currentMode === 'password' ? 'Incorrect Vault password.' : 'Incorrect 7-digit PIN.',
+        );
       }
       verifyCheck.data.fill(0);
 
-      // Deterministically derive synced vault master key and zero the prior key.
-      const syncedVaultMasterKey = deriveVaultMasterKeyFromPassphrase(passphrase, masterKey);
+      // Deterministically derive v2 Argon2id synced vault master key and zero the prior key.
+      const syncSalt = deriveDeterministicSyncSalt(masterKey);
+      const syncedVaultMasterKey = deriveVaultMasterKeyFromPassphraseV2(
+        passphrase,
+        masterKey,
+        syncSalt,
+        DEFAULT_VAULT_ARGON2_PARAMS,
+      );
       try {
-        const wrappedKeyPin = wrapVaultKey(syncedVaultMasterKey, realPinKek);
+        const wrappedKey = wrapVaultKey(syncedVaultMasterKey, newKek);
         this.setActiveKey(new Uint8Array(syncedVaultMasterKey));
 
         // The synced Vault Key differs from the local-only key, so any existing
@@ -274,15 +349,116 @@ export class VaultSessionManager implements IVaultSessionManager {
         const { passkeyUnlock: _stalePasskey, ...configWithoutPasskey } = config;
         return {
           ...configWithoutPasskey,
+          unlockMode: currentMode,
+          kdfVersion: 2,
+          kdfAlgorithm: 'argon2id',
+          kdfParams: { ...DEFAULT_VAULT_ARGON2_PARAMS },
+          pinSalt: uint8ArrayToHex(newSalt),
+          pinHash: '',
           isSyncEnabled: true,
-          syncPassphraseSalt: config.pinSalt,
-          encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
+          syncPassphraseSalt: uint8ArrayToHex(syncSalt),
+          encryptedVaultKeyWithPin: `${wrappedKey.ciphertext}:${wrappedKey.nonce}`,
         };
       } finally {
         syncedVaultMasterKey.fill(0);
       }
     } finally {
-      realPinKek.fill(0);
+      oldKek.fill(0);
+      newKek.fill(0);
+    }
+  }
+
+  /**
+   * Verifies the current unlock secret and re-wraps the existing Vault Master Key
+   * under a new secret (password or PIN) using Argon2id v2 and a fresh random salt.
+   * Preserves all sealed vault bookmarks and passkey unlock without key rotation.
+   */
+  public changeUnlockSecret(
+    currentSecret: string,
+    newSecret: string,
+    config: VaultConfig,
+    options?: VaultSecretOptions,
+  ): VaultConfig {
+    if (!config.isConfigured || !config.pinSalt || !config.encryptedVaultKeyWithPin) {
+      throw new Error('Private Vault is not configured.');
+    }
+
+    const currentMode = getVaultUnlockMode(config);
+    if (!isValidVaultSecret(currentSecret, currentMode)) {
+      throw new Error(
+        currentMode === 'password' ? 'Incorrect Vault password.' : 'Incorrect 7-digit PIN.',
+      );
+    }
+
+    const parts = config.encryptedVaultKeyWithPin.split(':');
+    if (parts.length !== 2) {
+      throw new Error('Vault unlock configuration is invalid.');
+    }
+
+    const currentSalt = hexToUint8Array(config.pinSalt);
+    const currentKek = deriveKekForConfig(currentSecret, currentSalt, config);
+    try {
+      const unwrapped = unwrapVaultKey(parts[0]!, parts[1]!, currentKek);
+      if (!unwrapped.data) {
+        throw new Error(
+          currentMode === 'password' ? 'Incorrect Vault password.' : 'Incorrect 7-digit PIN.',
+        );
+      }
+      try {
+        return this.rewrapWithSecret(unwrapped.data, newSecret, config, options);
+      } finally {
+        unwrapped.data.fill(0);
+      }
+    } finally {
+      currentKek.fill(0);
+    }
+  }
+
+  /**
+   * Re-wraps a known Vault Master Key under a new secret (strong password or 7-digit PIN)
+   * using Argon2id v2 and a fresh random salt, preserving existing sync settings.
+   */
+  public rewrapWithSecret(
+    vaultMasterKey: Uint8Array,
+    newSecret: string,
+    baseConfig: VaultConfig,
+    options?: VaultSecretOptions,
+  ): VaultConfig {
+    if (!(vaultMasterKey instanceof Uint8Array) || vaultMasterKey.byteLength !== 32) {
+      throw new Error('Vault key must be exactly 32 bytes');
+    }
+    const unlockMode = resolveSetupUnlockMode(newSecret, options);
+    if (!isValidVaultSecret(newSecret, unlockMode)) {
+      throw new Error(
+        unlockMode === 'password'
+          ? 'Vault password must be at least 12 characters long and not purely numeric'
+          : 'PIN must be exactly 7 numeric digits',
+      );
+    }
+    const newSalt = generateVaultSalt();
+    const newKek = deriveVaultKekArgon2id(
+      newSecret,
+      newSalt,
+      unlockMode,
+      DEFAULT_VAULT_ARGON2_PARAMS,
+    );
+    try {
+      const wrappedKey = wrapVaultKey(vaultMasterKey, newKek);
+      this.setActiveKey(new Uint8Array(vaultMasterKey));
+      return {
+        ...baseConfig,
+        isConfigured: true,
+        unlockMode,
+        kdfVersion: 2,
+        kdfAlgorithm: 'argon2id',
+        kdfParams: { ...DEFAULT_VAULT_ARGON2_PARAMS },
+        pinSalt: uint8ArrayToHex(newSalt),
+        pinHash: '',
+        failedAttempts: 0,
+        encryptedVaultKeyWithPin: `${wrappedKey.ciphertext}:${wrappedKey.nonce}`,
+      };
+    } finally {
+      newKek.fill(0);
     }
   }
 
@@ -295,58 +471,62 @@ export class VaultSessionManager implements IVaultSessionManager {
     newPin: string,
     baseConfig: VaultConfig,
   ): VaultConfig {
-    if (!(vaultMasterKey instanceof Uint8Array) || vaultMasterKey.byteLength !== 32) {
-      throw new Error('Vault key must be exactly 32 bytes');
-    }
-    if (!isValidPin(newPin)) {
-      throw new Error('PIN must be exactly 7 numeric digits');
-    }
-    const pinSalt = generateVaultSalt();
-    const pinKek = derivePinKey(newPin, pinSalt);
-    try {
-      const wrappedKeyPin = wrapVaultKey(vaultMasterKey, pinKek);
-      this.setActiveKey(new Uint8Array(vaultMasterKey));
-      return {
-        ...baseConfig,
-        isConfigured: true,
-        pinSalt: uint8ArrayToHex(pinSalt),
-        pinHash: '',
-        failedAttempts: 0,
-        encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
-      };
-    } finally {
-      pinKek.fill(0);
-    }
+    return this.rewrapWithSecret(vaultMasterKey, newPin, baseConfig, { unlockMode: 'pin' });
   }
 
   /**
-   * Restores a paired cloud vault on another device using the sync passphrase and sets a local PIN.
+   * Restores a paired cloud vault on another device using the sync passphrase
+   * and sets a local unlock secret (strong password or 7-digit PIN) wrapped with Argon2id v2.
    */
-  public restoreFromSync(passphrase: string, masterKey: Uint8Array, localPin: string): VaultConfig {
+  public restoreFromSync(
+    passphrase: string,
+    masterKey: Uint8Array,
+    localSecret: string,
+    options?: VaultRestoreOptions,
+  ): VaultConfig {
     if (!(masterKey instanceof Uint8Array) || masterKey.byteLength !== 32) {
       throw new Error('Master key must be exactly 32 bytes');
     }
-    const vaultMasterKey = deriveVaultMasterKeyFromPassphrase(passphrase, masterKey);
+    const unlockMode = resolveSetupUnlockMode(localSecret, options);
+    const useLegacySync = options?.kdfVersion === 1;
+    const syncSalt = useLegacySync ? masterKey.slice(0, 16) : deriveDeterministicSyncSalt(masterKey);
+    const vaultMasterKey = useLegacySync
+      ? deriveVaultMasterKeyFromPassphrase(passphrase, masterKey)
+      : deriveVaultMasterKeyFromPassphraseV2(
+          passphrase,
+          masterKey,
+          syncSalt,
+          DEFAULT_VAULT_ARGON2_PARAMS,
+        );
     const pinSalt = generateVaultSalt();
-    const pinKek = derivePinKey(localPin, pinSalt);
+    const localKek = deriveVaultKekArgon2id(
+      localSecret,
+      pinSalt,
+      unlockMode,
+      DEFAULT_VAULT_ARGON2_PARAMS,
+    );
     try {
-      const wrappedKeyPin = wrapVaultKey(vaultMasterKey, pinKek);
+      const wrappedKey = wrapVaultKey(vaultMasterKey, localKek);
       this.setActiveKey(new Uint8Array(vaultMasterKey));
 
       return {
         isConfigured: true,
+        unlockMode,
+        kdfVersion: 2,
+        kdfAlgorithm: 'argon2id',
+        kdfParams: { ...DEFAULT_VAULT_ARGON2_PARAMS },
         pinSalt: uint8ArrayToHex(pinSalt),
         pinHash: '',
         wipeAfterAttempts: 5,
         failedAttempts: 0,
         isSyncEnabled: true,
-        syncPassphraseSalt: uint8ArrayToHex(pinSalt),
-        encryptedVaultKeyWithPin: `${wrappedKeyPin.ciphertext}:${wrappedKeyPin.nonce}`,
+        syncPassphraseSalt: uint8ArrayToHex(syncSalt),
+        encryptedVaultKeyWithPin: `${wrappedKey.ciphertext}:${wrappedKey.nonce}`,
         autoLockTimeoutMinutes: 5,
       };
     } finally {
       vaultMasterKey.fill(0);
-      pinKek.fill(0);
+      localKek.fill(0);
     }
   }
 

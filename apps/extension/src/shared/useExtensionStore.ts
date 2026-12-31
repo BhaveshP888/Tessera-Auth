@@ -15,6 +15,7 @@ import type {
   UpdateBookmarkInput,
   User,
   VaultConfig,
+  VaultUnlockMode,
 } from '@tessera/schemas';
 import { create } from 'zustand';
 
@@ -196,17 +197,19 @@ export interface ExtensionStoreState {
   performSync: (forceFullPush?: boolean) => Promise<SyncResult>;
 
   setupVault: (
-    pin: string,
+    secret: string,
     wipeAfterAttempts?: number,
     autoLockMinutes?: number,
+    options?: { unlockMode?: VaultUnlockMode },
   ) => Promise<{ success: boolean; error?: string }>;
   restoreVaultFromSync: (
     passphrase: string,
-    pin: string,
+    localSecret: string,
     wipeAfterAttempts?: number,
     autoLockMinutes?: number,
+    options?: { unlockMode?: VaultUnlockMode },
   ) => Promise<{ success: boolean; error?: string }>;
-  unlockVault: (pin: string) => Promise<VaultUnlockResult>;
+  unlockVault: (secret: string) => Promise<VaultUnlockResult>;
   lockVault: () => Promise<void>;
   wipeVaultData: () => Promise<void>;
   enablePasskeyUnlock: (params: {
@@ -224,13 +227,14 @@ export interface ExtensionStoreState {
   restoreVaultFromRecoveryKit: (
     kit: string,
     passphrase: string,
-    newPin: string,
+    newSecret: string,
     wipeAfterAttempts?: number,
     autoLockMinutes?: number,
+    options?: { unlockMode?: VaultUnlockMode },
   ) => Promise<{ success: boolean; error?: string }>;
   enableVaultSync: (
     passphrase: string,
-    userPin: string,
+    userSecret: string,
   ) => Promise<{ success: boolean; error?: string }>;
   disableVaultSync: () => Promise<void>;
 
@@ -1179,30 +1183,37 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     });
   },
 
-  setupVault: async (pin: string, wipeAfterAttempts = 5, autoLockMinutes = 5) => {
-    if (!engine || !adapter) {
-      return { success: false, error: NOT_INITIALIZED_ERROR };
-    }
-    return finalizeVaultUnlock(engine, engine.setupVault(pin, wipeAfterAttempts, autoLockMinutes)).then(
-      (res) => {
-        if (res.success) emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
-        return res;
-      },
-    );
-  },
-
-  restoreVaultFromSync: async (
-    passphrase: string,
-    pin: string,
+  setupVault: async (
+    secret: string,
     wipeAfterAttempts = 5,
     autoLockMinutes = 5,
+    options?: { unlockMode?: VaultUnlockMode },
   ) => {
     if (!engine || !adapter) {
       return { success: false, error: NOT_INITIALIZED_ERROR };
     }
     return finalizeVaultUnlock(
       engine,
-      engine.restoreVaultFromSync(passphrase, pin, wipeAfterAttempts, autoLockMinutes),
+      engine.setupVault(secret, wipeAfterAttempts, autoLockMinutes, options),
+    ).then((res) => {
+      if (res.success) emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+      return res;
+    });
+  },
+
+  restoreVaultFromSync: async (
+    passphrase: string,
+    localSecret: string,
+    wipeAfterAttempts = 5,
+    autoLockMinutes = 5,
+    options?: { unlockMode?: VaultUnlockMode },
+  ) => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    return finalizeVaultUnlock(
+      engine,
+      engine.restoreVaultFromSync(passphrase, localSecret, wipeAfterAttempts, autoLockMinutes, options),
     );
   },
 
@@ -1344,9 +1355,10 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
   restoreVaultFromRecoveryKit: async (
     kit: string,
     passphrase: string,
-    newPin: string,
+    newSecret: string,
     wipeAfterAttempts?: number,
     autoLockMinutes?: number,
+    options?: { unlockMode?: VaultUnlockMode },
   ) => {
     if (!engine || !adapter) {
       return { success: false, error: NOT_INITIALIZED_ERROR };
@@ -1354,9 +1366,10 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     const res = engine.restoreVaultFromRecoveryKit(
       kit,
       passphrase,
-      newPin,
+      newSecret,
       wipeAfterAttempts,
       autoLockMinutes,
+      options,
     );
     const finalized = await finalizeVaultUnlock(engine, res);
     if (finalized.success) {

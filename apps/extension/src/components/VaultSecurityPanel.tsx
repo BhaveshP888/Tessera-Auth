@@ -79,7 +79,7 @@ export const VaultSecurityPanel: React.FC<VaultSecurityPanelProps> = ({ onClose 
     setPasskeyBusy(true);
     try {
       await disablePasskeyUnlock();
-      setMessage('Passkey unlock removed. Your 7-digit PIN still works.');
+      setMessage('Passkey unlock removed. Your Vault password or PIN still works.');
     } finally {
       setPasskeyBusy(false);
     }
@@ -187,7 +187,7 @@ export const VaultSecurityPanel: React.FC<VaultSecurityPanelProps> = ({ onClose 
         </div>
         <p style={{ fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
           Uses a WebAuthn passkey PRF secret to wrap your Vault key locally. The secret never leaves
-          this device and does not replace your 7-digit PIN.
+          this device and does not replace your Vault password or PIN.
         </p>
         {passkeyEnrolled ? (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
@@ -239,8 +239,9 @@ export const VaultSecurityPanel: React.FC<VaultSecurityPanelProps> = ({ onClose 
           <span>Recovery Kit</span>
         </div>
         <p style={{ fontSize: '11px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
-          Creates a passphrase-encrypted backup kit to restore Vault access if you forget your PIN.
-          The kit contains only ciphertext; keep it and its passphrase separate from this device.
+          Creates a passphrase-encrypted backup kit to restore Vault access if you forget your
+          password or PIN. The kit contains only ciphertext; keep it and its passphrase separate
+          from this device.
         </p>
 
         {recoveryKit ? (

@@ -9,6 +9,7 @@ import type {
   Tag,
   UpdateBookmarkInput,
   VaultConfig,
+  VaultUnlockMode,
 } from '@tessera/schemas';
 import {
   LocalStoreEngine,
@@ -438,20 +439,35 @@ export interface LibraryState {
   deleteCollection: (id: string) => void;
 
   setupVault: (
-    pin: string,
+    secret: string,
     wipeAfterAttempts?: number,
     autoLockMinutes?: number,
+    options?: { unlockMode?: VaultUnlockMode },
   ) => { success: boolean; error?: string };
+  changeVaultUnlockSecret: (
+    currentSecret: string,
+    newSecret: string,
+    options?: {
+      unlockMode?: VaultUnlockMode;
+      wipeAfterAttempts?: number;
+      autoLockMinutes?: number;
+    },
+  ) => { success: boolean; error?: string };
+  updateVaultPolicies: (policies: {
+    wipeAfterAttempts?: number;
+    autoLockMinutes?: number;
+  }) => { success: boolean; error?: string };
   restoreVaultFromSync: (
     passphrase: string,
-    pin: string,
+    localSecret: string,
     wipeAfterAttempts?: number,
     autoLockMinutes?: number,
+    options?: { unlockMode?: VaultUnlockMode },
   ) => { success: boolean; error?: string };
   wipeVaultData: () => void;
-  unlockVault: (pin: string) => VaultUnlockResult | Promise<VaultUnlockResult>;
+  unlockVault: (secret: string) => VaultUnlockResult | Promise<VaultUnlockResult>;
   lockVault: () => void;
-  enableVaultSync: (passphrase: string, userPin: string) => { success: boolean; error?: string };
+  enableVaultSync: (passphrase: string, userSecret: string) => { success: boolean; error?: string };
   disableVaultSync: () => void;
 
   importMasterKey: (b64: string) => { success: boolean; error?: string };
@@ -577,11 +593,11 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     set({ auditLogs: next });
   },
 
-  setupVault: (pin, wipeAfterAttempts = 5, autoLockMinutes = 5) => {
-    const res = engine.setupVault(pin, wipeAfterAttempts, autoLockMinutes);
+  setupVault: (secret, wipeAfterAttempts = 5, autoLockMinutes = 5, options) => {
+    const res = engine.setupVault(secret, wipeAfterAttempts, autoLockMinutes, options);
     if (res.success) {
       set({ vaultConfig: engine.getVaultConfig(), isVaultUnlocked: true });
-      get().logAudit('vault_setup', 'success', {});
+      get().logAudit('vault_setup', 'success', { unlockMode: options?.unlockMode ?? 'pin' });
       scheduleSyncAndNotifyBridge();
     } else {
       get().logAudit('vault_setup', 'error', {}, res.error);
@@ -589,8 +605,38 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     return res;
   },
 
-  restoreVaultFromSync: (passphrase, pin, wipeAfterAttempts = 5, autoLockMinutes = 5) => {
-    const res = engine.restoreVaultFromSync(passphrase, pin, wipeAfterAttempts, autoLockMinutes);
+  changeVaultUnlockSecret: (currentSecret, newSecret, options) => {
+    const res = engine.changeVaultUnlockSecret(currentSecret, newSecret, options);
+    if (res.success) {
+      set({ vaultConfig: engine.getVaultConfig(), isVaultUnlocked: true });
+      get().logAudit('vault_setup', 'success', {
+        action: 'change_unlock_secret',
+        unlockMode: options?.unlockMode ?? 'pin',
+      });
+      scheduleSyncAndNotifyBridge();
+    } else {
+      get().logAudit('vault_setup', 'error', { action: 'change_unlock_secret' }, res.error);
+    }
+    return res;
+  },
+
+  updateVaultPolicies: (policies) => {
+    const res = engine.updateVaultPolicies(policies);
+    if (res.success) {
+      set({ vaultConfig: engine.getVaultConfig() });
+      scheduleSyncAndNotifyBridge();
+    }
+    return res;
+  },
+
+  restoreVaultFromSync: (passphrase, localSecret, wipeAfterAttempts = 5, autoLockMinutes = 5, options) => {
+    const res = engine.restoreVaultFromSync(
+      passphrase,
+      localSecret,
+      wipeAfterAttempts,
+      autoLockMinutes,
+      options,
+    );
     if (res.success) {
       set({ vaultConfig: engine.getVaultConfig(), isVaultUnlocked: true });
       get().logAudit('vault_unlocked', 'success', { source: 'sync_restore' });

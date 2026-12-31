@@ -1310,7 +1310,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             ) : (
               <button
                 onClick={onOpenVaultPinModal}
-                title="Unlock Vault with 7-digit PIN"
+                title="Unlock Private Vault"
                 style={{
                   fontSize: '10px',
                   fontFamily: 'var(--font-mono)',
