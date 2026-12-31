@@ -627,7 +627,7 @@ export const ManageAccountModal: React.FC = () => {
                     {user.username ? `@${user.username}` : user.email}
                   </div>
                   <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                    {bookmarksCount} bookmarks · {collectionsCount} collections · Joined{' '}
+                    {bookmarksCount} bookmarks · {collectionsCount} folders · Joined{' '}
                     {new Date(user.createdAt).toLocaleDateString()}
                   </div>
                 </div>

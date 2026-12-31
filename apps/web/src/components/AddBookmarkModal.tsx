@@ -1136,7 +1136,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                 {isAdvancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                 <span>Advanced options</span>
                 <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 400 }}>
-                  (title, notes, collection, tags, vault)
+                  (title, notes, folder, tags, vault)
                 </span>
               </span>
               {extraCount > 0 && (
@@ -1235,7 +1235,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                   <div>
                     <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '5px' }}>
-                      Collection
+                      Folder
                     </label>
                     <select
                       value={collectionId || ''}
@@ -1250,7 +1250,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                         outline: 'none',
                       }}
                     >
-                      <option value="">No Collection</option>
+                      <option value="">No Folder</option>
                       {collectionOptions.map(({ collection: c, depth }) => (
                         <option key={c.id} value={c.id}>
                           {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(c.icon)}${c.name}`}

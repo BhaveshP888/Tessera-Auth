@@ -38,6 +38,7 @@ export const App: React.FC = () => {
   const lockVault = useLibraryStore((s) => s.lockVault);
   const selectedTag = useLibraryStore((s) => s.selectedTag);
   const selectedCollectionId = useLibraryStore((s) => s.selectedCollectionId);
+  const setSelectedCollectionId = useLibraryStore((s) => s.setSelectedCollectionId);
   const collections = useLibraryStore((s) => s.collections);
   const viewFilter = useLibraryStore((s) => s.viewFilter);
   const sortBy = useLibraryStore((s) => s.sortBy);
@@ -341,6 +342,66 @@ export const App: React.FC = () => {
                 }}
               >
                 <div>
+                  {!isViewingVault && !selectedTag && selectedCollectionId && (() => {
+                    const colById = new Map(collections.map((c) => [c.id, c]));
+                    const trail: typeof collections = [];
+                    const visited = new Set<string>();
+                    let cursorId: string | null = selectedCollectionId;
+                    while (cursorId && !visited.has(cursorId)) {
+                      visited.add(cursorId);
+                      const found = colById.get(cursorId);
+                      if (!found) break;
+                      trail.unshift(found);
+                      cursorId = found.parentId || null;
+                    }
+                    if (trail.length === 0) return null;
+                    return (
+                      <nav
+                        aria-label="Folder path"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: '4px',
+                          marginBottom: '4px',
+                          fontSize: '11.5px',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCollectionId(null)}
+                          style={{
+                            color: 'var(--text-muted)',
+                            cursor: 'pointer',
+                            padding: 0,
+                          }}
+                        >
+                          Library
+                        </button>
+                        {trail.map((crumb, idx) => {
+                          const isCurrent = idx === trail.length - 1;
+                          return (
+                            <React.Fragment key={crumb.id}>
+                              <span aria-hidden="true">/</span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedCollectionId(crumb.id)}
+                                style={{
+                                  color: isCurrent ? 'var(--text-primary)' : 'var(--text-muted)',
+                                  fontWeight: isCurrent ? 500 : 400,
+                                  cursor: 'pointer',
+                                  padding: 0,
+                                }}
+                              >
+                                {crumb.name}
+                              </button>
+                            </React.Fragment>
+                          );
+                        })}
+                      </nav>
+                    );
+                  })()}
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     {!isViewingVault && !selectedTag && selectedCollectionId && (() => {
                       const activeCol = collections.find((c) => c.id === selectedCollectionId);
@@ -361,7 +422,7 @@ export const App: React.FC = () => {
                         : selectedTag
                           ? selectedTag
                           : selectedCollectionId
-                            ? collections.find((c) => c.id === selectedCollectionId)?.name || 'Collection'
+                            ? collections.find((c) => c.id === selectedCollectionId)?.name || 'Folder'
                             : viewFilter === 'trash'
                               ? 'Trash'
                               : viewFilter === 'archived'
@@ -467,6 +528,70 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {!isViewingVault && !selectedTag && selectedCollectionId && (() => {
+                const childFolders = collections
+                  .filter((c) => (c.parentId || null) === selectedCollectionId)
+                  .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name));
+                if (childFolders.length === 0) return null;
+                return (
+                  <div
+                    aria-label="Subfolders"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '8px',
+                      padding: '8px 28px 2px 28px',
+                    }}
+                  >
+                    {childFolders.map((folder) => {
+                      const directCount = allBookmarks.filter(
+                        (b) => !b.deletedAt && !b.isVault && !b.isArchived && b.collectionId === folder.id,
+                      ).length;
+                      return (
+                        <button
+                          key={folder.id}
+                          type="button"
+                          onClick={() => setSelectedCollectionId(folder.id)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '7px',
+                            padding: '6px 11px',
+                            borderRadius: 'var(--radius-sm)',
+                            background: 'var(--surface)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-primary)',
+                            fontSize: '12.5px',
+                            fontWeight: 500,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <CollectionIcon
+                            icon={folder.icon}
+                            color={getCollectionColor(folder.name, folder.color)}
+                            size={14}
+                            dotSize={8}
+                            fallback="folder"
+                          />
+                          <span>{folder.name}</span>
+                          {directCount > 0 && (
+                            <span
+                              style={{
+                                fontSize: '11px',
+                                color: 'var(--text-muted)',
+                                fontFamily: 'var(--font-mono)',
+                              }}
+                            >
+                              {directCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
 
               {hasDemoBookmarks && !isViewingVault && (
                 <div

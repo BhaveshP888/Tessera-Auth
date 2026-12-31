@@ -17,7 +17,6 @@ import {
   computeBackfillPatch,
   fuzzyRankItems,
   base64ToUint8Array,
-  getCollectionDescendantIds,
   getEffectiveBookmarkKind,
   type GistConfig,
   type ExportBackupOptions,
@@ -1265,10 +1264,6 @@ export const useFilteredBookmarks = (): Bookmark[] => {
       return isViewingVault ? b.isVault === true : !b.isVault;
     });
 
-    const collectionScope = selectedCollectionId
-      ? new Set([selectedCollectionId, ...getCollectionDescendantIds(collections, selectedCollectionId)])
-      : null;
-
     const filtered = target.filter((b) => {
       if (isTrashView) {
         if (searchQuery.trim()) {
@@ -1295,7 +1290,7 @@ export const useFilteredBookmarks = (): Bookmark[] => {
         if (!matchesKind) return false;
       }
 
-      if (collectionScope && (!b.collectionId || !collectionScope.has(b.collectionId))) {
+      if (selectedCollectionId && b.collectionId !== selectedCollectionId) {
         return false;
       }
       if (selectedTag && !(b.tags || []).includes(selectedTag)) return false;

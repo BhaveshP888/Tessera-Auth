@@ -530,28 +530,15 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
     [collections],
   );
 
-  // Direct + descendant bookmark counts matching the library view (excludes vault/archived/trashed).
+  // Direct bookmark counts only (file-manager semantics: excludes descendants, vault, archived, trashed).
   const collectionBookmarkCounts = React.useMemo(() => {
     const directCounts = new Map<string, number>();
     for (const b of storeBookmarks) {
       if (b.deletedAt || b.isVault || b.isArchived || !b.collectionId) continue;
       directCounts.set(b.collectionId, (directCounts.get(b.collectionId) || 0) + 1);
     }
-
-    const totalCounts = new Map<string, number>();
-    const sumNode = (node: CollectionTreeNode): number => {
-      let total = directCounts.get(node.collection.id) || 0;
-      for (const child of node.children) {
-        total += sumNode(child);
-      }
-      totalCounts.set(node.collection.id, total);
-      return total;
-    };
-    for (const root of collectionTree) {
-      sumNode(root);
-    }
-    return totalCounts;
-  }, [storeBookmarks, collectionTree]);
+    return directCounts;
+  }, [storeBookmarks]);
 
   const flatCollectionNodes = React.useMemo(() => {
     const flat: CollectionTreeNode[] = [];
@@ -622,7 +609,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
         autoFocus
         value={newColName}
         onChange={(e) => setNewColName(e.target.value)}
-        placeholder={parentId ? 'Subcollection name...' : 'Collection name...'}
+        placeholder={parentId ? 'Subfolder name...' : 'Folder name...'}
         style={{
           width: '100%',
           padding: '5px 8px',
@@ -677,7 +664,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 e.stopPropagation();
                 toggleCollectionCollapsed(col.id);
               }}
-              title={isCollapsedNode ? 'Expand subcollections' : 'Collapse subcollections'}
+              title={isCollapsedNode ? 'Expand subfolders' : 'Collapse subfolders'}
               style={{
                 color: 'var(--text-muted)',
                 padding: '2px',
@@ -741,8 +728,8 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
               setOpenCollectionMenuId(null);
               openNewCollectionForm(col.id);
             }}
-            title={`New subcollection in "${col.name}"`}
-            aria-label={`New subcollection in "${col.name}"`}
+            title={`New subfolder in "${col.name}"`}
+            aria-label={`New subfolder in "${col.name}"`}
             style={{
               padding: '3px',
               color: 'var(--text-muted)',
@@ -871,7 +858,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                         setOpenCollectionMenuId(null);
                         if (
                           window.confirm(
-                            `Delete collection "${col.name}"? Subcollections move up one level and bookmarks remain in your library.`,
+                            `Delete folder "${col.name}"? Subfolders move up one level and bookmarks remain in your library.`,
                           )
                         ) {
                           onDeleteCollection(col.id);
@@ -1147,7 +1134,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 onSelectCollection(isSelected ? null : col.id);
                 onSelectTag(null);
               }}
-              title={`Collection: ${col.name}`}
+              title={`Folder: ${col.name}`}
               style={{
                 width: '34px',
                 height: '34px',
@@ -1465,7 +1452,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
               fontWeight: 600,
             }}
           >
-            Collections
+            Folders
           </span>
           <button
             onClick={() => {
@@ -1473,8 +1460,8 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
               setIsCreateModalOpen(true);
             }}
             style={{ color: 'var(--text-muted)', padding: '2px' }}
-            title="New Collection"
-            aria-label="New Collection"
+            title="New Folder"
+            aria-label="New Folder"
           >
             <Plus size={13} />
           </button>

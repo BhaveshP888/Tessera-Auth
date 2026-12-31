@@ -932,7 +932,7 @@ export const SettingsModal: React.FC = () => {
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: '13px', fontWeight: 600 }}>Force Full Resync</div>
                         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                          Re-push all local bookmarks, collections, tags, and purged tombstones to the relay.
+                          Re-push all local bookmarks, folders, tags, and purged tombstones to the relay.
                         </div>
                       </div>
                       <button
@@ -1157,7 +1157,7 @@ export const SettingsModal: React.FC = () => {
                         <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>
                           {collectionCount}
                         </div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Collections</div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Folders</div>
                       </div>
                       <div>
                         <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--text-primary)' }}>

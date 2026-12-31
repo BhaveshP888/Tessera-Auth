@@ -363,15 +363,8 @@ export const SidePanelApp: React.FC = () => {
       }
     });
 
-    const collectionScope = selectedCollectionId
-      ? new Set([
-          selectedCollectionId,
-          ...getCollectionDescendantIds(collections, selectedCollectionId),
-        ])
-      : null;
-
     const facetFiltered = sectionFiltered.filter((bookmark) => {
-      if (collectionScope && (!bookmark.collectionId || !collectionScope.has(bookmark.collectionId))) {
+      if (selectedCollectionId && bookmark.collectionId !== selectedCollectionId) {
         return false;
       }
       if (selectedTag && !bookmark.tags.includes(selectedTag)) {
@@ -402,7 +395,6 @@ export const SidePanelApp: React.FC = () => {
   }, [
     activeSection,
     bookmarks,
-    collections,
     isVaultUnlocked,
     searchQuery,
     selectedCollectionId,
@@ -472,7 +464,7 @@ export const SidePanelApp: React.FC = () => {
     event.preventDefault();
     const trimmed = newCollectionName.trim();
     if (!trimmed) {
-      setCollectionError('Collection name is required.');
+      setCollectionError('Folder name is required.');
       return;
     }
     setCollectionError(null);
@@ -530,7 +522,7 @@ export const SidePanelApp: React.FC = () => {
     if (!selectedCollection) return;
     const trimmed = editCollectionName.trim();
     if (!trimmed) {
-      setEditCollectionError('Collection name is required.');
+      setEditCollectionError('Folder name is required.');
       return;
     }
     setEditCollectionError(null);
@@ -555,7 +547,7 @@ export const SidePanelApp: React.FC = () => {
     }
     const result = await deleteCollection(selectedCollection.id);
     if (!result.success) {
-      setEditCollectionError(result.error ?? 'Failed to delete collection.');
+      setEditCollectionError(result.error ?? 'Failed to delete folder.');
       setConfirmDeleteCollection(false);
       return;
     }
@@ -836,7 +828,7 @@ export const SidePanelApp: React.FC = () => {
                 setEditCollectionError(null);
               }}
             >
-              <option value="">All Collections</option>
+              <option value="">All Folders</option>
               {flatCollectionOptions.map(({ collection: col, depth }) => (
                 <option key={col.id} value={col.id}>
                   {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(col.icon)}${col.name}`}
@@ -848,9 +840,9 @@ export const SidePanelApp: React.FC = () => {
               <button
                 type="button"
                 className="tessera-btn tessera-btn-secondary tessera-btn-compact"
-                aria-label={`Edit collection ${selectedCollection.name}`}
+                aria-label={`Edit folder ${selectedCollection.name}`}
                 aria-expanded={showEditCollectionForm}
-                title="Edit collection (rename, icon, folder, delete)"
+                title="Edit folder (rename, icon, parent, delete)"
                 onClick={handleOpenEditCollection}
               >
                 <Pencil size={13} />
@@ -937,8 +929,8 @@ export const SidePanelApp: React.FC = () => {
                 <input
                   type="text"
                   className="tessera-input"
-                  placeholder="Collection name"
-                  aria-label="Edit collection name"
+                  placeholder="Folder name"
+                  aria-label="Edit folder name"
                   value={editCollectionName}
                   onChange={(e) => setEditCollectionName(e.target.value)}
                   autoFocus
@@ -960,11 +952,11 @@ export const SidePanelApp: React.FC = () => {
               </div>
               <select
                 className="tessera-select"
-                aria-label="Edit parent collection"
+                aria-label="Edit parent folder"
                 value={editCollectionParentId}
                 onChange={(e) => setEditCollectionParentId(e.target.value)}
               >
-                <option value="">Top-level collection</option>
+                <option value="">Top-level folder</option>
                 {editParentOptions.map(({ collection: col, depth }) => (
                   <option key={col.id} value={col.id}>
                     {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(col.icon)}${col.name}`}
@@ -983,7 +975,7 @@ export const SidePanelApp: React.FC = () => {
                   onClick={() => void handleDeleteSelectedCollection()}
                 >
                   <Trash2 size={12} />
-                  <span>{confirmDeleteCollection ? 'Confirm Delete' : 'Delete Collection'}</span>
+                  <span>{confirmDeleteCollection ? 'Confirm Delete' : 'Delete Folder'}</span>
                 </button>
                 {confirmDeleteCollection && (
                   <button
@@ -1014,8 +1006,8 @@ export const SidePanelApp: React.FC = () => {
                 <input
                   type="text"
                   className="tessera-input"
-                  placeholder={newCollectionParentId ? 'New subcollection name' : 'New collection name'}
-                  aria-label="New collection name"
+                  placeholder={newCollectionParentId ? 'New subfolder name' : 'New folder name'}
+                  aria-label="New folder name"
                   value={newCollectionName}
                   onChange={(e) => setNewCollectionName(e.target.value)}
                   autoFocus
@@ -1039,11 +1031,11 @@ export const SidePanelApp: React.FC = () => {
               </div>
               <select
                 className="tessera-select"
-                aria-label="Parent collection"
+                aria-label="Parent folder"
                 value={newCollectionParentId}
                 onChange={(e) => setNewCollectionParentId(e.target.value)}
               >
-                <option value="">Top-level collection</option>
+                <option value="">Top-level folder</option>
                 {flatCollectionOptions.map(({ collection: col, depth }) => (
                   <option key={col.id} value={col.id}>
                     {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(col.icon)}${col.name}`}

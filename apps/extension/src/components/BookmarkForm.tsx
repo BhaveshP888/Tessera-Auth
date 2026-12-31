@@ -222,7 +222,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
     setErrorMessage(null);
     const trimmed = newCollectionName.trim();
     if (!trimmed) {
-      setErrorMessage('Collection name cannot be empty.');
+      setErrorMessage('Folder name cannot be empty.');
       return;
     }
 
@@ -515,7 +515,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
           }}
         >
           <label htmlFor={collectionIdInput} className="tessera-label" style={{ marginBottom: 0 }}>
-            Collection
+            Folder
           </label>
           {!isCreatingCollection && (
             <button
@@ -525,7 +525,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
               style={{ padding: '2px 6px', fontSize: '11px', color: 'var(--text-secondary)' }}
             >
               <FolderPlus size={11} />
-              <span>+ New Collection</span>
+              <span>+ New Folder</span>
             </button>
           )}
         </div>
@@ -536,7 +536,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
           onChange={(e) => setCollectionId(e.target.value || null)}
           className="tessera-select"
         >
-          <option value="">No Collection</option>
+          <option value="">No Folder</option>
           {flatCollectionOptions.map(({ collection: c, depth }) => (
             <option key={c.id} value={c.id}>
               {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(c.icon)}${c.name}`}
@@ -556,7 +556,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
           >
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <label htmlFor={newCollectionId} className="tessera-label" style={{ position: 'absolute', left: '-9999px' }}>
-                New collection name
+                New folder name
               </label>
               <input
                 id={newCollectionId}
@@ -570,7 +570,7 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
                     void handleCreateCollection();
                   }
                 }}
-                placeholder={newCollectionParentId ? 'New subcollection name...' : 'New collection name...'}
+                placeholder={newCollectionParentId ? 'New subfolder name...' : 'New folder name...'}
                 className="tessera-input"
                 style={{ flex: 1, minWidth: 0 }}
               />
@@ -599,12 +599,12 @@ export const BookmarkForm: React.FC<BookmarkFormProps> = ({
               </button>
             </div>
             <select
-              aria-label="Parent collection"
+              aria-label="Parent folder"
               value={newCollectionParentId}
               onChange={(e) => setNewCollectionParentId(e.target.value)}
               className="tessera-select"
             >
-              <option value="">Top-level collection</option>
+              <option value="">Top-level folder</option>
               {flatCollectionOptions.map(({ collection: c, depth }) => (
                 <option key={c.id} value={c.id}>
                   {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '↳ ' : ''}${getCollectionSelectPrefix(c.icon)}${c.name}`}

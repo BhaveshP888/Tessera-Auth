@@ -205,7 +205,7 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
             </div>
             <div style={{ minWidth: 0 }}>
               <h3 style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                {mode === 'edit' ? 'Edit Collection' : 'New Collection'}
+                {mode === 'edit' ? 'Edit Folder' : 'New Folder'}
               </h3>
               <p
                 style={{
@@ -223,7 +223,7 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close collection editor"
+            aria-label="Close folder editor"
             style={{
               padding: '4px',
               color: 'var(--text-muted)',
@@ -586,7 +586,7 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
                 onClick={() => {
                   if (
                     window.confirm(
-                      `Delete collection "${collection.name}"? Subcollections move up one level and bookmarks remain in your library.`,
+                      `Delete folder "${collection.name}"? Subfolders move up one level and bookmarks remain in your library.`,
                     )
                   ) {
                     onDelete(collection.id);
@@ -636,7 +636,7 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
                   fontWeight: 600,
                 }}
               >
-                {mode === 'edit' ? 'Save Changes' : 'Create Collection'}
+                {mode === 'edit' ? 'Save Changes' : 'Create Folder'}
               </button>
             </div>
           </div>

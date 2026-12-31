@@ -100,7 +100,7 @@ const FILTER_OPTIONS: ReadonlyArray<{
   { key: 'hasPreview', label: 'Has preview', renderIcon: () => <ImageIcon size={12} /> },
   { key: 'missingPreview', label: 'Missing preview', renderIcon: () => <ImageOff size={12} /> },
   { key: 'untagged', label: 'Untagged', renderIcon: () => <Tag size={12} /> },
-  { key: 'uncategorized', label: 'No collection', renderIcon: () => <FolderX size={12} /> },
+  { key: 'uncategorized', label: 'No folder', renderIcon: () => <FolderX size={12} /> },
   { key: 'onlyNotes', label: 'Notes', renderIcon: () => <StickyNote size={12} /> },
   { key: 'onlyImages', label: 'Images', renderIcon: () => <ImageIcon size={12} /> },
   { key: 'onlyPdfs', label: 'PDFs', renderIcon: () => <FileText size={12} /> },
@@ -545,7 +545,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
                 color:
                   activeFilterKeys.length > 0 ? 'var(--text-primary)' : 'var(--text-secondary)',
               }}
-              title="Filter bookmarks by Pinned, Favorites, Notes, Preview, Tags, or Collection"
+              title="Filter bookmarks by Pinned, Favorites, Notes, Preview, Tags, or Folder"
             >
               <SlidersHorizontal size={12} />
               <span>
@@ -754,7 +754,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
           <button
             type="button"
             onClick={() => setSelectedCollectionId(null)}
-            title="Clear collection filter"
+            title="Clear folder filter"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -770,7 +770,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
             }}
           >
             <span>
-              {collections.find((c) => c.id === storeSelectedCollectionId)?.name ?? 'Collection'}
+              {collections.find((c) => c.id === storeSelectedCollectionId)?.name ?? 'Folder'}
             </span>
             <X size={10} style={{ color: 'var(--text-muted)' }} />
           </button>
@@ -867,7 +867,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
                 </button>
               )}
               <select
-                aria-label="Move selected bookmarks to collection"
+                aria-label="Move selected bookmarks to folder"
                 value={moveCollectionId}
                 onChange={(e) => handleBulkMove(e.target.value)}
                 style={{
