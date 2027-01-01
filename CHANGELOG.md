@@ -6,27 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [2.2.0] - 2026-12-27
+## [2.2.0] - 2027-01-01
 
 ### Added
+- **Argon2id v2 Private Vault & Strong Password unlock mode:** New vaults default to **Strong Password / Passphrase** (12+ chars, not numeric-only) with live strength meter, honest brute-force warning on optional **7-Digit PIN**, domain-separated Argon2id v2 (`19 MiB, t=2, p=1`) with fresh random 16-byte salts, and seamless zero-data-loss upgrade from legacy v1 PBKDF2 PIN vaults.
+- **Image, Markdown/text note & PDF bookmark support:** Added bookmark kind handling and viewer support across web and extension.
+- **Hybrid metadata auto-enrichment & E2EE user preferences sync:** Added extension background enrichment alarm, opt-in `/api/unfurl` proxy, and encrypted `user_prefs` sync across auth sessions.
+- **Strict file-manager nested folders:** Switched nested folders (rebranded from Collections) to direct-only file-manager filtering and counts with clickable breadcrumbs in web and extension.
 - **Views, filtering & selection (Web):** Added Gallery and sortable Table view modes with sort/filter chips, moved Pinned and Favorites into a composable Filters menu, and hid bulk checkboxes behind an explicit **Select** mode.
 - **Metadata backfill, duplicate merge & self-hosted fonts:** Added shared local metadata backfill ("Refresh Previews") for web and extension, duplicate detection with keep/delete suggestions and merge modal, self-hosted UI & monospace font selector in Settings, and grouped Audit Log / Extensions / Master Key into a **Tools** menu.
-- **Lossless Tessera Full Backup (JSON):** Added primary JSON export/restore card in Extension Manager preserving `isPinned`, `isFavorite`, `isArchived`, `notes`, empty subcollections, icons, colors, highlights, archives, and sealed Private Vault items.
+- **Lossless Tessera Full Backup (JSON):** Added primary JSON export/restore card in Extension Manager preserving `isPinned`, `isFavorite`, `isArchived`, `notes`, empty subfolders, icons, colors, highlights, archives, and sealed Private Vault items.
 - **R2 blob offload for large reader/archive payloads:** Automatically encrypts (AAD-bound) and uploads reader/archive bodies `> 128 KB` via existing presigned R2 URLs referenced by `SyncDelta.blobKeys`, with lazy hydration (`ensureBookmarkReaderLoaded` / `ensureBookmarkArchiveLoaded`).
 - **Repository governance:** Added `AGPL-3.0` `LICENSE` and `SECURITY.md`.
 
 ### Changed
+- **Extension performance at scale (5k+ bookmarks):** Enabled `perRecordBookmarks` for O(1) storage writes, paginated side panel list to 60 items, and computed duplicates lazily.
+- **Theme licensing polish:** Renamed `Monokai` theme to **Chartreuse Dark** and added MIT theme credits & disclaimer.
 - **Balanced row-major Masonry Grid:** Replaced CSS `column-width` with shortest-column flex buckets (first row strictly left-to-right `1 | 2 | 3`, then shortest estimated column) so newest/filtered items stay at the top without piling tall preview cards into one lane.
 - **Storage & performance optimizations:** Added 24-hour grace GC for superseded compaction snapshots in `applySyncCheckpoint()`, deduplicated `archiveSnapshot.text` when `paragraphs` is present (with `WeakMap`-cached search extraction), capped SW `tessera-media-v1` at 100 `image/*` entries (`<= 512 KB` fast-path skip), and added LRU/TTL metadata caching (`tessera_meta_cache_v1`).
-- **KDF & crypto hardening:** Raised Vault PBKDF2-SHA256 iterations (`120k` PIN, `210k` passphrase, `25k` secret hash), added strict hex validation to `hexToUint8Array()`, added HKDF domain separation to `deriveSharedSessionKey()`, and bound sync delta AEAD ciphertexts to `tessera-v2:<entityType>:<entityId>` AAD.
-- **Sidebar & mobile polish:** Moved device ID into Settings, added trash item count badge to the minimized sidebar icon, and made List/Table layouts responsive on small screens.
+- **KDF & crypto hardening:** Raised legacy Vault PBKDF2-SHA256 iterations (`120k` PIN, `210k` passphrase, `600k` deprecated verifier hash), added strict hex validation to `hexToUint8Array()`, added HKDF domain separation to `deriveSharedSessionKey()`, and bound sync delta AEAD ciphertexts to `tessera-v2:<entityType>:<entityId>` AAD.
+- **Sidebar & mobile polish:** Moved device ID into Settings, added trash item count badge to the minimized sidebar icon, improved Description / Private Notes auto-growing readability, and made List/Table layouts responsive on small screens.
 
 ### Security & Fixed
-- **Deep audit remediation (Batches 1–6):** Fixed `persist()` reference-equality dropping `.push()` mutations, locked-vault fail-open encryption & `forceFullPush` stub overwrites, `enableVaultSync()` PIN verification & key re-seal, unlocked snapshot/backup stripping Vault encryption, passkey PRF salt mismatch, full logout/deleteAccount state isolation, transient `429`/`5xx` session preservation, `onRequest` auth before 56 MiB push parsing, 2FA/recovery-email rate limits & `409` active-2FA guard, R2 GC TOCTOU, migration `005` readiness, URL scheme XSS & SSRF hardening, Gist `raw_url` PAT leak, SDK RPC validation, HTTP `400` push bisect + dead-lettering, IndexedDB prefix-scoped `clear()` & lifecycle handlers, `purgeBookmark`/`emptyTrash` vault guards + tombstone deltas, HLC retention, and cycle-safe collections.
+- **Sync & auth resilience:** Removed stale Redis seq-cache pull shortcut, hardened entity/sync idempotency, scoped token-reuse revocation per session (60s grace, 2h access TTL), and prevented blank screens on stale lazy chunks.
+- **Deep audit remediation (Batches 1–6 & Batch C):** Fixed `persist()` reference-equality dropping `.push()` mutations, locked-vault fail-open encryption & `forceFullPush` stub overwrites, `enableVaultSync()` verification & key re-seal, unlocked snapshot/backup stripping Vault encryption, passkey PRF salt mismatch, full logout/deleteAccount state isolation, transient `429`/`5xx` session preservation, `onRequest` auth before 56 MiB push parsing, 2FA/recovery-email rate limits & `409` active-2FA guard, R2 GC TOCTOU, migration `005` readiness, URL scheme XSS & SSRF hardening, Gist `raw_url` PAT leak, SDK RPC validation, HTTP `400` push bisect + dead-lettering, IndexedDB prefix-scoped `clear()` & lifecycle handlers, `purgeBookmark`/`emptyTrash` vault guards + tombstone deltas, HLC retention, and cycle-safe folders.
 - **Auth step-up & atomic OTP:** Required `authKeyHash` on `POST /api/auth/2fa/enable` and `/api/auth/recovery/email/*` (with web password confirmation prompts) and added atomic `VERIFY_OTP_LUA` in `UpstashRestCacheStore`.
 - **PostgreSQL `rotateSession` clock-skew fix:** Required `graceWindowMs > 0` before checking `Date.now() - rotatedAtMs <= graceWindowMs` in both Postgres and SQLite adapters (caught by live Neon Postgres integration tests).
 - **Empty nested HTML subcollections:** Added `parseNetscapeBookmarksHtmlWithFolders()` so HTML imports recreate empty nested folders too.
-- **CI & dependency hygiene:** Added `permissions: contents: read` to `ci.yml`, updated `.dockerignore`, removed tracked junk artifacts and unused deps, and refreshed `bun.lock`.
+- **CI & dependency hygiene:** Upgraded `nodemailer`, `zod`, `drizzle-orm`, and `@fastify/static` for Dependabot alerts, added `permissions: contents: read` to `ci.yml`, updated `.dockerignore`, removed tracked junk artifacts and unused deps, and refreshed `bun.lock`.
 
 ## [2.1.0] - 2026-12-25
 
