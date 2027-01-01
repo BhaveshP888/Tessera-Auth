@@ -1,206 +1,153 @@
 <div align="center">
-  <img src="apps/web/public/favicon.svg" width="84" height="84" alt="Tessera Logo" />
+  <img src="apps/web/public/favicon.svg" width="84" height="84" alt="Tessera logo" />
 
   # Tessera
 
-  **Local-first, zero-knowledge encrypted bookmark manager with near real-time CRDT sync.**
+  **A local-first, end-to-end encrypted bookmark manager.**
 
-  *Built for speed, privacy, and multi-device reliability — zero AI, zero telemetry, zero tracking.*
+  Save links, images, PDFs, and notes. Organize them your way, sync across devices, and share curated pages — without giving the server the keys to your data.
 
   <p>
     <a href="https://github.com/BhaveshP888/Tessera-Auth/actions">
       <img src="https://img.shields.io/github/actions/workflow/status/BhaveshP888/Tessera-Auth/ci.yml?style=flat-square&label=CI" alt="CI" />
     </a>
-    <img src="https://img.shields.io/badge/Tests-261%20passed%20(inc.%20Neon%20PG)-16a34a?style=flat-square" alt="Tests" />
-    <img src="https://img.shields.io/badge/TypeScript-12%2F12%20strict-3178c6?style=flat-square" alt="TypeScript" />
     <img src="https://img.shields.io/badge/Extension-v2.2.0%20MV3-8b5cf6?style=flat-square" alt="Extension v2.2.0" />
-    <img src="https://img.shields.io/badge/Bun-%3E%3D1.3-fbf0df?logo=bun&logoColor=black&style=flat-square" alt="Bun" />
+    <img src="https://img.shields.io/badge/Bun-%3E%3D1.3-fbf0df?logo=bun&logoColor=black&style=flat-square" alt="Bun >= 1.3" />
+    <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" />
     <a href="https://tesserabm.pages.dev">
       <img src="https://img.shields.io/badge/Live-tesserabm.pages.dev-0ea5e9?style=flat-square" alt="Live App" />
     </a>
   </p>
 
   <p>
-    <a href="#demo">Demo</a> •
-    <a href="#features">Features</a> •
-    <a href="#security--threat-model">Security</a> •
-    <a href="#how-sync-works">How Sync Works</a> •
-    <a href="#architecture">Architecture</a> •
-    <a href="#quick-start">Quick Start</a> •
+    <a href="#try-it">Try it</a> •
+    <a href="#highlights">Features</a> •
+    <a href="#privacy-and-security-in-plain-english">Privacy</a> •
+    <a href="#how-it-works">Architecture</a> •
+    <a href="#run-locally">Run locally</a> •
     <a href="#browser-extension">Extension</a> •
-    <a href="#deployment">Deployment</a> •
-    <a href="#testing">Testing</a>
+    <a href="#self-hosting">Self-hosting</a>
   </p>
 </div>
 
 ---
 
-Most cloud bookmark managers treat your reading list, private links, and notes as server-readable rows. **Tessera** flips that model: your browser is the source of truth, every record is encrypted on-device before hitting the wire, and the relay server is strictly an opaque, monotonic sync log.
+## What is Tessera?
 
-> [!IMPORTANT]
-> **Zero-Knowledge Guarantee:** Your 256-bit Master Key is generated, unwrapped, and held exclusively on your devices. Plaintext URLs, titles, descriptions, notes, tags, collections, reader text, and Private Vault configuration never leave the client unencrypted. The API server and database store only authenticated ciphertext (`XChaCha20-Poly1305`) bound to each delta's entity type and ID.
+Tessera keeps your library on your own device first. It saves instantly, works offline, and only talks to a server when you sign in to sync or publish a Mosaic.
 
----
+You do not need an account to use the web app or to open a shared Mosaic. An account is only required for syncing between devices and creating Mosaics.
 
-## Demo
+Tessera has no AI features, no analytics, and no ad tracking.
 
-<!-- Replace this placeholder with your recorded GIF once ready: -->
-<!-- ![Tessera Demo](docs/demo.gif) -->
+## Try it
 
-> Demo GIF coming soon. Try the live web app at **[tesserabm.pages.dev](https://tesserabm.pages.dev)**.
+Open **[tesserabm.pages.dev](https://tesserabm.pages.dev)**.
 
----
-
-## At a Glance
-
-| Principle | How Tessera Implements It |
-| :--- | :--- |
-| **Local-first speed** | In-memory state + O(1) per-record IndexedDB persistence (`tessera_v1_bm_<id>`) — edits apply instantly with zero network wait. |
-| **Zero-knowledge sync** | `XChaCha20-Poly1305` with 24-byte random nonces + AEAD AAD binding (`tessera-v2:<entityType>:<entityId>`) prevents cross-entity swap and tombstone replay. |
-| **Conflict-free convergence** | Hybrid Logical Clocks (HLC), per-field LWW registers, and LWW-Element-Sets for tags merge concurrent offline edits deterministically. |
-| **Near real-time updates** | Same-browser tabs sync in `< 2 ms` via `BroadcastChannel`; cross-device peers wake immediately on authenticated SSE `{ seq }` hints. |
-| **Isolated Private Vault** | Separate 7-digit PIN and Vault Master Key, WebAuthn PRF passkey unlock, encrypted Recovery Kit, auto-lock, and optional wipe-after-N-attempts. |
-| **Zero third-party leaks** | No external font CDNs, no remote favicon proxy, no server-side reader scraper, no analytics, and no AI pipelines. |
+- First-time signed-out visitors get a small demo library they can clear in one click.
+- After clearing it, the app works as a local-only bookmark manager with no account.
+- Sign in when you want encrypted sync across devices or want to create Mosaics.
 
 ---
 
-## Features
+## Highlights
 
-### Library, Views & Customization
-- **Four responsive layouts:** Row-major **Masonry Grid** (orders items left-to-right — `1 | 2`, `3 | 4` — so newest and filtered results always sit at the top without equal-height row gaps), **Gallery Grid**, **Compact List**, and **Table View**.
-- **Faceted filtering & sorting:** Filter directly from the toolbar (Pinned, Favorites, With Notes, Unread/With Previews, etc.) with persistent sort order and clean **Select mode** bulk actions (move, tag, archive, trash, restore, purge).
-- **Nested collections & curated icons:** Multi-level subcollection trees with cycle-safe reparenting, strict ID-based deletion, and a curated icon + emoji picker.
-- **Themes & typography:** Light, dark, and popular community themes alongside selectable UI fonts — all bundled locally.
-- **Deterministic local search (zero AI):** Instant fuzzy ranking using prefix, substring, subsequence, and Sørensen–Dice trigram matching across titles, URLs, descriptions, notes, tags, saved reader passages, highlights, and archive snapshots — 100% in-memory on device with `WeakMap`-cached text extraction.
+### Save more than links
+Store links, PDFs, Markdown or plain-text notes, and images pasted from your clipboard or added by URL. Add titles, descriptions, notes, tags, and folders to everything.
+
+### Browser extension
+Save the current page, all open tabs, or a right-click selection from Chrome, Brave, Edge, Arc, Firefox, or Zen. The side panel adds reader mode with highlights, offline archives, link checks, duplicate cleanup, and Private Vault controls.
+
+### Search and views
+Search titles, URLs, descriptions, notes, and tags instantly on your device. Switch between grid, gallery, list, and table views, then filter, sort, or act on many bookmarks at once.
+
+### Folders that behave like folders
+Nested folders show only their direct contents, just like a file manager, with clickable breadcrumbs so you never lose your place. Tags, favorites, pinned items, and custom icons are there when you need more.
+
+### Mosaics — shareable curated pages
+Turn bookmarks and short notes into a polished page with sections, layouts, themes, badges, and featured tiles, then share an unlisted encrypted link. The decryption key stays in the URL fragment, viewers need no account, and Mosaic pages load no analytics, remote fonts, or remote images.
 
 ### Private Vault
-- **Hard cryptographic isolation:** Sealed behind a dedicated 7-digit PIN and separate 256-bit Vault Master Key, completely isolated from the main account Master Key.
-- **Cross-device Vault sync:** Encrypted `vault_config` syncs across authenticated sessions with HLC ordering. Changing the PIN automatically locks other active sessions until re-unlocked; deltas for locked Vault items defer safely (capped, multi-pass replay) and decrypt automatically on unlock.
-- **Fail-closed safety:** Locked Vault mutations, exports, `CommandPalette` searches, backups, and `forceFullPush` refuse to strip Vault encryption or leak Vault hostnames/favicons.
-- **Modern recovery options:** Optional **WebAuthn PRF passkey unlock** (separate `prfSalt` + `userVerification: 'required'`) and passphrase-encrypted **Recovery Kit**.
-- **Hardened controls:** Auto-lock timer, serialized `unlockVaultAsync()` race guard, key-epoch envelope invalidation, and configurable wipe-after-N-attempts (`0` disables auto-wipe).
+Lock sensitive bookmarks behind a separate Vault key. New vaults default to a strong password (Argon2id) with an optional PIN and an honest warning about PIN strength, plus passkey unlock, an encrypted recovery kit, auto-lock, and optional wipe after failed attempts.
 
-### Reading, Archiving & Hygiene Tools
-- **Local Reader Mode & Highlights:** Fetches readable article content directly from the origin (credentials & referrer omitted, SSRF-guarded before fetch and after redirect) with passage highlights and inline notes.
-- **Offline Archives (deduplicated):** Saves snapshots locally for link-rot protection without duplicating body text across `text` and `paragraphs`.
-- **R2 Blob Offload:** Reader and archive payloads over `128 KB` encrypt client-side (with AAD binding) and upload directly via presigned R2 URLs referenced by `SyncDelta.blobKeys`, keeping sync deltas tiny (`< 1 KB`).
-- **Tools menu:** One-click **Metadata Backfill** for bare/imported bookmarks (bounded cache, Vault-safe), **Link Health** checks (direct from device), and **Duplicate Detection & Merge** (strictly respects Library vs. Vault boundaries).
-- **Universal Import & Export:** Import Netscape HTML (Chrome, Brave, Firefox, Zen, Edge, Safari, Arc), Raindrop CSV, and Pocket HTML/CSV. Export nested Netscape HTML, safe Markdown (escapes text/URLs/fences and excludes Vault/trash), encrypted snapshots, or optional client-encrypted GitHub Gist backups (validated hex `gistId`, no PAT forwarding to arbitrary `raw_url`s).
+### Private sync
+Changes save locally first and keep working offline. Encrypted updates merge across devices automatically when you are online, including settings and Private Vault state.
 
-### Account Management & Recovery
-- **Username & email management:** Optional username login so your email stays private in the UI, password-verified email changes, and full session revocation on password change or account deletion.
-- **Step-up re-authentication:** Enabling 2FA or adding/verifying/removing a backup recovery email requires current password proof (`authKeyHash`) alongside your session.
-- **TOTP 2FA & recovery options:** Authenticator app TOTP with bounded hashed backup codes, verified backup recovery email, and zero-knowledge **Account Recovery Key**.
-- **Clean multi-account isolation:** Logout and account deletion wipe decrypted state, locked/unlocked Vault keys, `masterKey`, `pendingDeltas`, Gist PAT, metadata cache, audit logs, UI drafts, and the SW media cache.
+### Import, export, and backup
+Import from Netscape HTML (Chrome, Firefox, Edge, Safari, Arc), Raindrop, or Pocket. Export as HTML or Markdown, download an encrypted `.tessera` backup protected by its own passphrase, or use the plaintext JSON export that omits keys and the vault by default.
+
+### Account security
+Create an account with email and a one-time code. Add TOTP two-factor authentication, a recovery email, and a zero-knowledge Account Recovery Key, and review or revoke active sessions.
+
+### Bundled themes
+Choose from light, dark, and community themes with fonts bundled into the app. Nothing is fetched from a font CDN.
 
 ---
 
-## Security & Threat Model
+## Privacy and security in plain English
 
-| Layer | Design & Controls |
-| :--- | :--- |
-| **Client auth & wrapping** | `PBKDF2-SHA256` (600,000 rounds) → `HKDF-SHA256` split into `authKey` and `encKey`; v2 accounts use opaque 32-byte random salts independent of email/username. |
-| **Vault key derivation** | `PBKDF2-SHA256` (`120k` PIN, `210k` passphrase, `25k` verification hash) with native WebCrypto acceleration and `HKDF-SHA256` domain separation for device sessions. |
-| **Record & delta encryption** | `XChaCha20-Poly1305` with 24-byte CSPRNG nonces; sync deltas bind `tessera-v2:<entityType>:<entityId>` as AEAD Additional Authenticated Data (AAD). |
-| **Server auth & sessions** | `HMAC-SHA256` auth key verification with timing-safe equality; short-lived JWT access tokens with `token_version` revocation; rotating refresh tokens with grace window (strict `graceWindowMs > 0` guard) and full family revocation on replay. |
-| **DB secrets & OTPs** | TOTP secrets encrypted at rest with `AES-256-GCM`; Redis OTP checks execute via a single atomic Lua script (`VERIFY_OTP_LUA`) in `UpstashRestCacheStore`. |
-| **Edge & request hardening** | `onRequest` auth + rate limit before `56 MiB` push body parsing; baseline HTTP security headers (HSTS, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`); production CORS allowlist supporting `chrome-extension://` and `moz-extension://`. |
-| **Client XSS & SSRF defenses** | Strict `http:`/`https:` schema validation (`HttpUrlSchema`, `safeHttpUrl`), zero raw DOM injection sinks, hardened `isPrivateOrLocalHost` (blocks `::`, `::ffff:*`, `100.64.0.0/10`, `.internal`, trailing dots without false-blocking `fcc.gov`/`fdic.gov`), and `AbortSignal.timeout` on transport calls. |
-| **Service worker safety** | Offline shell + media cache (`tessera-media-v1`) restricted to CORS-readable `image/*` responses (skips opaque responses, skips `> 512 KB` when `Content-Length` is known, capped at 100 entries, wiped on logout). |
+Your bookmark and note contents are encrypted on your device before they are synced. The server stores ciphertext and cannot read your library, your notes, or the contents of your Mosaics.
+
+**What the server can see:** your account email, encrypted payload sizes, when you sync, Mosaic metadata such as its ID, visibility, and expiry, and standard request data that hosting providers see (for example IP address and timestamps). It cannot see bookmark URLs, titles, descriptions, notes, tags, folders, or decrypted page contents.
+
+**Mosaic links are capability links:** anyone who has the full link, including the part after `#`, can view that Mosaic. Treat the link like a password and share it only with people you trust. The key in the URL fragment is never sent to the server, and shared Mosaic pages are excluded from search engines.
+
+**The Private Vault has its own key:** Vault items are encrypted separately from the rest of your library and are excluded from plaintext exports by default.
+
+**You are responsible for keeping a way back in:** if you lose your devices and do not have your Account Recovery Key or an encrypted `.tessera` backup passphrase, your data cannot be recovered. No one, including the server operator, can reset it for you.
+
+For the full threat model, cryptography details, and how to report a vulnerability, see [`SECURITY.md`](SECURITY.md).
 
 ---
 
-## How Sync Works
-
-Tessera splits the **durable data plane** from the **realtime notification plane**:
+## How it works
 
 ```text
-  Local Mutation (UI / Extension)
-    ├─► Immediate memory update + O(1) per-record IndexedDB write (< 1 ms)
-    ├─► BroadcastChannel ping to same-browser tabs (< 2 ms, zero network)
-    └─► Coalesced outbox (60 ms debounce / 250 ms maxWait)
-          ├─► Small metadata edits ──► field-level `bookmark_patch` (~200 B)
-          ├─► Large reader/archive (> 128 KB) ──► encrypted R2 blob + `blobKeys`
-          └─► Seal with XChaCha20-Poly1305 + AAD (`entityType`, `entityId`)
-                │
+┌────────────────────────────────┐      ┌────────────────────────────────┐
+│  On your device                │      │  Static web host               │
+│  Web app (PWA) + Extension     │◀─────│  HTML, JS, CSS (no secrets)    │
+│  Local browser storage         │      └────────────────────────────────┘
+└───────────────┬────────────────┘
+                │ HTTPS: encrypted sync + auth
                 ▼
-         POST /api/sync/push  (atomic per-user `seq` + `UNIQUE (user_id, delta_id)`)
-                │   └─► On HTTP 400: bisect chunk & dead-letter bad delta (no queue stall)
-                ▼
-         PostgreSQL commit
-                ├─► Update Upstash Redis `latest_seq` read shield
-                └─► Publish `{ "seq": N }` hint via `SyncNotifier`
-                      │
-                      ▼
-         GET /api/sync/events  (authenticated SSE stream over fetch)
-                      │
-                      ▼
-         POST /api/sync/pull  (cursor pagination + stalled-cursor guard)
-                      │
-                      ▼
-         Deterministic CRDT merge (HLC + per-field LWW + tag LWW-Element-Set)
+┌────────────────────────────────┐      ┌────────────────────────────────┐
+│  API server (Fastify on Bun)   │─────▶│  PostgreSQL                     │
+│  auth • sync • Mosaics         │      │  accounts, encrypted data      │
+└───────┬───────────┬────────────┘      └────────────────────────────────┘
+        │           │
+        ▼           ▼
+   Upstash Redis   Email provider        Optional: R2/S3 for large
+   rate limits,    OTP delivery          encrypted blobs
+   OTP counters
 ```
 
-- **Compaction & GC:** `/api/sync/checkpoint` prunes old `sync_changelog` rows behind a compacted encrypted snapshot while marking superseded snapshots `'deleted'` with a **24-hour grace window** so in-flight downloads never hit `404`.
-- **Background maintenance:** An hourly server timer runs `pruneExpiredSessions()` (keeping the 30-day refresh replay history intact) and `runBlobGarbageCollection()`.
-- **Multi-replica note:** `InMemorySyncNotifier` covers single-instance deploys cleanly; swap behind the `SyncNotifier` interface for Postgres `LISTEN/NOTIFY` or TCP Redis Pub/Sub when scaling to multiple API replicas.
+- **Web app and extension:** run on your device, keep the local library, and encrypt or decrypt everything. The web app stores data in IndexedDB; the extension uses browser extension storage. Both talk to the same API.
+- **API server:** a Fastify app running on Bun. It handles accounts, sync, Mosaics, optional link-preview fetching, and presigned URL requests for large encrypted blobs. It never receives your encryption keys or plaintext library.
+- **PostgreSQL:** stores accounts, sessions, the encrypted sync log, encrypted Mosaics, and blob records. Local development falls back to SQLite when no PostgreSQL URL is configured.
+- **Upstash Redis:** handles rate limiting and one-time-code attempt counters. It is not a store for bookmarks or encryption keys. Production needs it; local development uses an in-memory store.
+- **Email provider:** Brevo, Resend, or SMTP deliver signup and login codes. In local development, codes are printed in the API terminal instead.
+- **R2/S3-compatible storage (optional):** holds large encrypted reader/archive payloads. If it is not configured, that feature is simply disabled.
+
+### How sync works
+
+Edits apply immediately in the interface and are saved locally. A background queue encrypts each change, uploads it to the API, and other signed-in devices are notified so they can pull the new ciphertext and decrypt it locally.
+
+If two devices edit while offline, changes merge without clobbering unrelated fields: timestamps and version clocks decide the order, and field-level updates keep both sides' edits where possible.
+
+Shared Mosaic pages (`/s/<id>`) work separately from sync. The page fetches only the encrypted document and its metadata, then decrypts it in your browser using the key from the URL fragment.
 
 ---
 
-## Architecture
+## Run locally
 
-```text
-  Web App (Cloudflare Pages)                 Browser Extension (Chrome / Firefox MV3 v2.2.0)
-  tesserabm.pages.dev                        Popup • Side Panel • Background Worker • Omnibox
-                  │                                           │
-                  └───────────────────┬───────────────────────┘
-                                      │ HTTPS + SSE (Bearer JWT, AAD-bound E2EE ciphertext)
-                                      ▼
-                     API Server (Render — API-only Docker container)
-                     server/src/index.ts  (Fastify 5 on Bun)
-                     • /api/auth/*     (v2 KDF, JWT, refresh rotation, TOTP, step-up, OTP)
-                     • /api/sync/push  (onRequest auth, atomic per-user seq, idempotency)
-                     • /api/sync/pull  (cursor pagination + Redis latest_seq shield)
-                     • /api/sync/events (SSE invalidation stream, preClose clean drain)
-                     • /api/blobs/*    (optional R2/S3 SigV4 presigned uploads + GC)
-                       │                     │                     │
-                       ▼                     ▼                     ▼
-               Neon PostgreSQL        Upstash Redis       Brevo / Resend HTTP API
-             (durable changelog,     (rate limits, Lua    (OTP delivery over HTTPS
-              users, sessions,        atomic OTPs, seq     port 443 — bypasses SMTP
-              blob accounting)        read shield)         blocks on free hosts)
-```
+### What you need
 
-### Monorepo Layout
+- [Bun](https://bun.sh) 1.3 or newer
+- Git
 
-```text
-.
-├── packages/
-│   ├── schemas/        # Zod contracts (Bookmarks, HLC, Tags, Collections, Vault, Auth, Sync)
-│   ├── core/           # LocalStoreEngine, MutationLog, Crypto/AAD, HLC/CRDTs, R2 blob offload, Search
-│   └── sdk/            # Typed plugin SDK and validated capability-gated RPC dispatcher
-├── apps/
-│   ├── web/            # React 19 + Vite PWA (deployed on Cloudflare Pages)
-│   └── extension/      # Manifest V3 extension v2.2.0 (Chrome, Brave, Edge, Arc, Firefox, Zen)
-├── server/             # API-only Fastify 5 backend (Postgres, SQLite dev fallback, Redis, R2, Mailer)
-├── extensions/
-│   ├── html-import/    # Netscape HTML, Raindrop CSV, Pocket importer & nested exporter
-│   └── markdown-export/# Reference Markdown export plugin
-├── scripts/            # SQLite/Turso → PostgreSQL migration utility
-├── Dockerfile          # Multi-stage API-only Alpine container (exec bun, SIGTERM-safe)
-├── docker-compose.yml  # Self-hosted API + PostgreSQL 16 stack
-├── turbo.json          # Turborepo pipeline
-└── package.json        # Bun workspaces
-```
+PostgreSQL, Docker, Upstash, and an email provider are optional for local development.
 
----
-
-## Quick Start
-
-### Prerequisites
-- [Bun](https://bun.sh) **v1.3+**
-
-### 1. Clone & install
+### 1. Clone and install
 
 ```bash
 git clone https://github.com/BhaveshP888/Tessera-Auth.git
@@ -208,141 +155,218 @@ cd Tessera-Auth
 bun install
 ```
 
-### 2. Configure environment
+### 2. Create a local environment file
 
-Copy `.env.example` to `.env` and set your local or cloud values (`JWT_SECRET`, `AUTH_PEPPER`, `TOTP_ENCRYPTION_KEY`, plus optional `DATABASE_URL`, `UPSTASH_REDIS_REST_*`, `R2_*`, and email provider keys).
-
-### 3. Run database migrations (PostgreSQL)
+Copy `.env.example` to `.env`:
 
 ```bash
-bun run db:migrate
+cp .env.example .env
 ```
 
-*(When `DATABASE_URL` is unset in local development, the server automatically falls back to local SQLite.)*
+Then choose one database setup:
 
-### 4. Start dev servers
+- **Quick setup (SQLite):** leave `DATABASE_URL` and `DATABASE_URL_UNPOOLED` empty. No migration step is needed. The API prints signup codes in its terminal.
+- **PostgreSQL:** set `DATABASE_URL` and `DATABASE_URL_UNPOOLED`, then run `bun run db:migrate`.
+
+Development secrets can be any random 32+ character strings. Do not reuse production values.
+
+### 3. Start the app
 
 ```bash
 bun run dev
 ```
 
-- **Web App:** `http://localhost:3000`
-- **API Server:** `http://localhost:8787`
+- **Web app:** `http://localhost:3000`
+- **API server:** `http://localhost:8787` (`/healthz` for liveness, `/readyz` for database readiness)
+- **Extension build:** watches and writes to `apps/extension/dist`
+
+> If you are not using PostgreSQL, make sure both database URLs are blank in `.env`. Otherwise the API will try to connect to the example host and fail.
 
 ---
 
-## Browser Extension
+## Browser extension
 
-The **v2.2.0** Manifest V3 extension supports **Chrome, Brave, Edge, Arc, Firefox, and Zen**:
-- Quick-save popup, context menu capture, and silent **Save All Open Tabs**.
-- Local DOM metadata extraction (title, description, `og:image`, favicon, selected text) directly from the active tab.
-- Side panel with **SSE realtime sync**, Reader Mode, content search, highlights, duplicate merge, link-health checks, metadata backfill, and Private Vault controls (passkey unlock + Recovery Kit).
-- **Shortcuts:** `Ctrl/Cmd+Shift+Y` (popup) · `Alt+Shift+T` (save active tab) · `Alt+Shift+A` (save all tabs) · `Alt+Shift+P` (side panel).
-- **Omnibox:** Type `tessera <url>` to save, or `tessera <query>` to search inside the web app.
-- Store listing & permission disclosures: [`apps/extension/STORE_LISTING.md`](apps/extension/STORE_LISTING.md).
+The extension shares the same account and encrypted sync as the web app. It is installed from a local build or a packaged release archive; load it unpacked in development or install the extracted package.
 
-### Build & Package Store Archives
+### Build and package
+
+For local development, the default build already targets the local API:
+
+```bash
+bun run --cwd apps/extension build
+```
+
+For a deployed API and web app:
+
+```bash
+# macOS / Linux
+VITE_API_URL=https://your-api.example \
+VITE_ALLOWED_BRIDGE_ORIGINS=https://your-web.example \
+bun run --cwd apps/extension build
+
+bun run --cwd apps/extension package
+```
 
 ```powershell
-# PowerShell
-$env:VITE_API_URL = "https://tessera-auth.onrender.com"
-$env:VITE_ALLOWED_BRIDGE_ORIGINS = "https://tesserabm.pages.dev"
+# Windows PowerShell
+$env:VITE_API_URL = "https://your-api.example"
+$env:VITE_ALLOWED_BRIDGE_ORIGINS = "https://your-web.example"
 bun run --cwd apps/extension build
 bun run --cwd apps/extension package
 ```
 
-```bash
-# macOS / Linux
-VITE_API_URL=https://tessera-auth.onrender.com \
-VITE_ALLOWED_BRIDGE_ORIGINS=https://tesserabm.pages.dev \
-bun run --cwd apps/extension build && bun run --cwd apps/extension package
-```
+Packaged archives are written to `apps/extension/release/` (Chrome and Firefox builds).
 
-Generated archives:
-- `apps/extension/release/tessera-chrome-v2.2.0.zip`
-- `apps/extension/release/tessera-firefox-v2.2.0.zip`
+### Load it in your browser
 
-### Load Unpacked
-- **Chrome / Brave / Edge / Arc:** `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select `apps/extension/dist`.
-- **Firefox / Zen:** `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → select `apps/extension/dist/manifest.json`.
+- **Chrome, Brave, Edge, Arc:** open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `apps/extension/dist`.
+- **Firefox, Zen:** open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select the `manifest.json` inside the built Firefox package.
 
-> [!NOTE]
-> The API server's production CORS config allows `chrome-extension://` and `moz-extension://` origins alongside your configured `CORS_ORIGIN`.
+### Shortcuts and tips
+
+- `Ctrl/Cmd+Shift+Y` — open the quick-save popup
+- `Alt+Shift+T` — save the current page without opening the popup
+- `Alt+Shift+A` — save all open tabs in the current window
+- `Alt+Shift+P` — open the side panel
+- Omnibox: type `tessera <url>` to save a page, or `tessera <query>` to search in the web app
+
+The API automatically allows extension origins (`chrome-extension://` and `moz-extension://`). Set `VITE_ALLOWED_BRIDGE_ORIGINS` to your web app's origin so the extension can communicate with it on that site. See [`apps/extension/STORE_LISTING.md`](apps/extension/STORE_LISTING.md) for permission details.
 
 ---
 
-## Deployment
+## Self-hosting
 
-### Recommended Free Stack (Split Frontend + API)
+Tessera has two server-side pieces: a static web app and an API backed by PostgreSQL. The API never needs your users' encryption keys, so self-hosting is mainly about keeping the API and database available and backed up.
 
-| Layer | Service | Key Configuration |
+### What you need in production
+
+| Component | Required? | Purpose |
 | :--- | :--- | :--- |
-| **Web Frontend** | Cloudflare Pages | Build: `bunx turbo run build --filter=@tessera/web`, output: `apps/web/dist`, env: `VITE_API_URL=https://<api-host>` |
-| **API Server** | Render Free (Docker) | Uses [`Dockerfile`](Dockerfile), runs pending migrations on boot, handles `SIGTERM` via `exec bun` |
-| **Database** | Neon PostgreSQL (Free) | `DATABASE_URL` (pooled) + `DATABASE_URL_UNPOOLED` (direct for migrations) |
-| **Cache / Rate Limits** | Upstash Redis (Free) | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` |
-| **Email OTP** | Brevo *(300/day free, no domain required)* or Resend *(3k/mo free)* | `BREVO_API_KEY` (or `RESEND_API_KEY`) + `EMAIL_FROM` |
-| **Blob Storage** *(optional)* | Cloudflare R2 | `R2_*` vars (powers large reader/archive offload & snapshots; safely disabled when unset) |
+| Static web host | Yes | Serves the built web app (`apps/web/dist`), including the `/s/*` Mosaic route |
+| API server | Yes | Fastify on Bun; run with the provided `Dockerfile` or directly with Bun |
+| PostgreSQL | Yes | Accounts, sessions, encrypted sync data, and Mosaics |
+| Upstash Redis | Yes | Rate limiting and OTP attempt counters. Production fails closed without it |
+| Email provider | Yes | Brevo, Resend, or SMTP for one-time codes. Brevo and Resend use HTTPS port 443 |
+| R2 / S3-compatible storage | No | Large encrypted blobs; leave unset to disable |
+
+Automated server-side backups are not built in. See [Backups](#backups) below.
+
+### Step 1 — Run the API and PostgreSQL with Docker Compose
+
+The included `docker-compose.yml` runs the API and PostgreSQL 16. It does **not** serve the web app.
+
+Create a `.env` file in the repository root:
 
 ```env
-NODE_ENV=production
-DATABASE_URL=postgresql://user:password@host/dbname?sslmode=verify-full
-DATABASE_URL_UNPOOLED=postgresql://user:password@host/dbname?sslmode=verify-full
+POSTGRES_PASSWORD=use-a-long-random-password
+JWT_SECRET=<openssl rand -hex 32>
+AUTH_PEPPER=<a different openssl rand -hex 32>
+TOTP_ENCRYPTION_KEY=<a third openssl rand -hex 32>
+CORS_ORIGIN=https://app.example.com
+
 UPSTASH_REDIS_REST_URL=https://your-redis.upstash.io
 UPSTASH_REDIS_REST_TOKEN=your-upstash-token
-JWT_SECRET=<64-hex-chars>
-AUTH_PEPPER=<distinct-64-hex-chars>
-TOTP_ENCRYPTION_KEY=<64-hex-chars>
-CORS_ORIGIN=https://tesserabm.pages.dev
-TRUST_PROXY_HOPS=1
-BREVO_API_KEY=<your-brevo-key>
-EMAIL_FROM=Tessera <your-verified-sender@example.com>
+
+# One email provider is required
+RESEND_API_KEY=
+BREVO_API_KEY=
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASS=
+SMTP_FROM=Tessera <auth@example.com>
 ```
 
-> [!TIP]
-> **Keep Render Free warm:** Ping `GET https://<api-host>/healthz` every 12 minutes (e.g., UptimeRobot or cron-job.org). `/healthz` never hits Neon or Upstash.
->
-> **Why Brevo/Resend instead of SMTP:** Render Free blocks outbound SMTP ports (`25`, `465`, `587`), whereas Brevo and Resend deliver over HTTPS port `443`.
-
-### Self-Hosted (Docker)
+Then start the stack:
 
 ```bash
 docker compose up -d --build
 ```
 
-The container runs pending PostgreSQL migrations on boot, exposes `/healthz` (liveness) and `/readyz` (schema readiness including migration `005`), and runs as a non-root user.
+The API applies pending database migrations on startup and exposes:
+
+- `/healthz` — the process is alive
+- `/readyz` — the database and schema are ready
+
+Put the API behind an HTTPS reverse proxy (Caddy, Nginx, Traefik, or your hosting provider). If exactly one proxy sits in front of it, set `TRUST_PROXY_HOPS=1`; leave it at `0` when clients connect directly.
+
+### Step 2 — Build and host the web app
+
+Build the static site with your API URL baked in:
+
+```bash
+VITE_API_URL=https://api.example.com bun run --cwd apps/web build
+```
+
+Upload `apps/web/dist` to Cloudflare Pages or any static host. Your host must provide:
+
+1. **Single-page fallback:** send all routes to `index.html` so `/s/<id>` works. `apps/web/public/_redirects` does this on Cloudflare Pages.
+2. **Mosaic headers:** serve the `/s/*` rules from `apps/web/public/_headers`. On Cloudflare Pages they apply automatically; on other hosts, configure equivalent headers: a strict Content Security Policy, `X-Robots-Tag: noindex, nofollow, noarchive`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Cache-Control: no-store`.
+3. **HTTPS:** required for the PWA, passkeys, and the browser extension.
+
+Finally, set the API's `CORS_ORIGIN` to the exact web origin (comma-separated for multiple origins), for example `https://app.example.com`, and restart the API.
+
+### Step 3 — Point the extension at your server
+
+Rebuild and package the extension with `VITE_API_URL` set to your API and `VITE_ALLOWED_BRIDGE_ORIGINS` set to your web origin, as shown in [Browser extension](#browser-extension).
+
+### Hosted option (free tiers work for small use)
+
+| Piece | Suggested service | Notes |
+| :--- | :--- | :--- |
+| Web app | Cloudflare Pages | Build `bunx turbo run build --filter=@tessera/web`, output `apps/web/dist`, env `VITE_API_URL=https://<api-host>` |
+| API | Render (Docker) | Uses `Dockerfile`; free instances sleep when idle — ping `/healthz` every 12 minutes to keep one warm |
+| Database | Neon PostgreSQL | Use the pooled URL for the app and the unpooled URL for migrations |
+| Rate limits | Upstash Redis | Required in production |
+| Email | Brevo or Resend | HTTPS delivery works on hosts that block outbound SMTP |
+| Blobs | Cloudflare R2 (optional) | Leave `R2_*` unset to disable |
+
+Check each provider's current free-tier limits before relying on them for real traffic.
+
+### Backups
+
+- **User data:** users can download an encrypted `.tessera` backup from **Settings → Data & Storage → Backups, Import & Export**. It is protected by a passphrase and includes the library, notes, preferences, Master Key, and sealed Vault.
+- **Server data:** schedule a regular `pg_dump` and keep a copy off the database host. For the Docker Compose stack:
+
+  ```bash
+  docker compose exec postgres pg_dump -U tessera tessera > tessera-backup.sql
+  ```
+
+  Neon Free does not include point-in-time restore, so keep your own dumps if you use it.
 
 ---
 
-## Testing
+## Testing and contributing
 
 ```bash
-# Full unit & integration suite
+# Unit and integration tests
 bun test
 
-# Include live PostgreSQL integration tests (use an isolated schema-only Neon branch or Docker PG)
-bun test --env-file=.env --timeout 30000
-
-# Strict TypeScript typecheck across all 8 workspace packages
+# Strict TypeScript checks across the workspace
 bun run typecheck
 
-# Full monorepo production build
+# Full production build
 bun run build
 ```
 
-> [!NOTE]
-> `server/test/postgres.integration.test.ts` runs **only** when `TEST_DATABASE_URL` is explicitly set (separate from `DATABASE_URL`). Never point `TEST_DATABASE_URL` at production data — create a dedicated schema-only Neon branch instead (`neon branches create --name ci-test --parent main --schema-only`).
+The PostgreSQL integration test is skipped unless `TEST_DATABASE_URL` is set to a disposable database or a schema-only Neon branch. Never point it at production data.
+
+Bug reports and pull requests are welcome. Please report security issues privately as described in [`SECURITY.md`](SECURITY.md), not in a public issue.
 
 ---
 
-## Theme Credits
+## Theme credits
 
-Color palettes adapted from the following upstream themes:
+Color palettes are adapted from these projects (MIT):
 
-- **Catppuccin Mocha & Latte** (MIT) — [catppuccin/catppuccin](https://github.com/catppuccin/catppuccin)
-- **Tokyo Night** (MIT) — [tokyo-night/tokyo-night-vscode-theme](https://github.com/tokyo-night/tokyo-night-vscode-theme)
-- **Nord** (MIT) — [nordtheme.com](https://www.nordtheme.com)
-- **Gruvbox Dark** (MIT) — [morhetz/gruvbox](https://github.com/morhetz/gruvbox)
-- **Dracula** (MIT) — [draculatheme.com](https://draculatheme.com)
+- **Catppuccin Mocha & Latte** — [catppuccin/catppuccin](https://github.com/catppuccin/catppuccin)
+- **Tokyo Night** — [tokyo-night/tokyo-night-vscode-theme](https://github.com/tokyo-night/tokyo-night-vscode-theme)
+- **Nord** — [nordtheme.com](https://www.nordtheme.com)
+- **Gruvbox Dark** — [morhetz/gruvbox](https://github.com/morhetz/gruvbox)
+- **Dracula** — [draculatheme.com](https://draculatheme.com)
 
 Tessera is not affiliated with or endorsed by the authors of these themes.
+
+## License
+
+[GNU Affero General Public License v3.0](LICENSE)
