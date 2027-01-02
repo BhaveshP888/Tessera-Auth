@@ -52,13 +52,25 @@ export interface BuildServerOptions {
   ) => Promise<{ finalUrl: string; contentType: string; html: string; statusCode: number }>;
   /** Enables /api/mosaics endpoints (defaults to ENABLE_MOSAICS === 'true'). */
   enableMosaics?: boolean;
+  /** Enables R2 blob storage endpoints (defaults to ENABLE_R2_BLOBS !== 'false'). */
+  enableR2Blobs?: boolean;
+  /** Enables /api/sync/events SSE stream (defaults to ENABLE_SSE_SYNC !== 'false'). */
+  enableSseSync?: boolean;
+  /** Enables /api/unfurl metadata proxy (defaults to ENABLE_UNFURL_PROXY !== 'false'). */
+  enableUnfurlProxy?: boolean;
 }
 
 export const buildServer = async (options: BuildServerOptions = {}) => {
   const db = options.db || createDatabase();
   const cache = options.cache || createCacheStore();
-  const blobStorage =
-    options.blobStorage !== undefined ? options.blobStorage : createBlobStorage();
+  const r2BlobsEnabled = options.enableR2Blobs ?? process.env['ENABLE_R2_BLOBS'] !== 'false';
+  const sseSyncEnabled = options.enableSseSync ?? process.env['ENABLE_SSE_SYNC'] !== 'false';
+  const unfurlProxyEnabled = options.enableUnfurlProxy ?? process.env['ENABLE_UNFURL_PROXY'] !== 'false';
+  const blobStorage = !r2BlobsEnabled
+    ? null
+    : options.blobStorage !== undefined
+      ? options.blobStorage
+      : createBlobStorage();
   const syncNotifier = options.syncNotifier || new InMemorySyncNotifier();
   const activeStreamClosers = new Set<() => void>();
   const rawMaxTotalSse = Number.parseInt(process.env['MAX_TOTAL_SSE_CONNECTIONS'] || '500', 10);
@@ -439,6 +451,9 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
 
   // Sync Relay: SSE invalidation stream (tiny `{ seq }` hints; data plane stays POST /api/sync/pull)
   app.get('/api/sync/events', async (request, reply) => {
+    if (!sseSyncEnabled) {
+      return reply.status(503).send({ error: 'Realtime sync stream is disabled on this server.' });
+    }
     const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
     if (!authenticatedUser) {
       return reply.status(401).send({ error: 'Authentication required' });
@@ -741,11 +756,13 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   }
 
   // Opt-in stateless, zero-retention metadata preview proxy (SSRF-hardened, no persistence/logs)
-  registerUnfurlRoutes(app, {
-    getAuthenticatedUser: getAuthenticatedUserFromHeader,
-    enforceUserRateLimit,
-    fetchHtmlOverride: options.unfurlFetchOverride,
-  });
+  if (unfurlProxyEnabled) {
+    registerUnfurlRoutes(app, {
+      getAuthenticatedUser: getAuthenticatedUserFromHeader,
+      enforceUserRateLimit,
+      fetchHtmlOverride: options.unfurlFetchOverride,
+    });
+  }
 
   return app;
 };

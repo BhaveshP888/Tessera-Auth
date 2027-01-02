@@ -33,6 +33,7 @@ import {
 import { DEMO_BOOKMARK_PREFIX, createDemoLibraryPayload } from './demo-data.js';
 import { registerPreferenceSyncListener, useUIStore } from './useUIStore.js';
 import { fetchMetadataHybrid } from '../utils/metadata-proxy.js';
+import { SSE_SYNC_ENABLED, UNFURL_PROXY_ENABLED } from '../config/features.js';
 
 const DEMO_DISMISSED_KEY = `${STORAGE_PREFIX}demoDismissed`;
 
@@ -49,7 +50,7 @@ function drainBackgroundEnrichQueue(): void {
     activeEnrichWorkers += 1;
     void (async () => {
       try {
-        const useProxy = useUIStore.getState().usePreviewProxy;
+        const useProxy = UNFURL_PROXY_ENABLED && useUIStore.getState().usePreviewProxy;
         const result = await fetchMetadataHybrid(target.url, {
           isVault: Boolean(target.isVault),
           useProxy: !target.isVault && useProxy,
@@ -1193,6 +1194,13 @@ if (typeof window !== 'undefined') {
   });
 
   const reconcileStreamLifecycle = () => {
+    if (!SSE_SYNC_ENABLED) {
+      if (lastStreamToken !== null) {
+        lastStreamToken = null;
+        syncStream.stop();
+      }
+      return;
+    }
     const token = engine.getAuthToken();
     if (!token) {
       if (lastStreamToken !== null) {

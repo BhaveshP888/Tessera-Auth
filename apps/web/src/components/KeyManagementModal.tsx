@@ -20,6 +20,7 @@ import type { GistConfig, GistSyncResult } from '@tessera/core';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
+import { GIST_BACKUP_ENABLED } from '../config/features.js';
 
 export interface KeyManagementModalProps {
   isOpen?: boolean;
@@ -426,6 +427,7 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = (props) => 
           )}
 
           {/* Automated GitHub Gist Zero-Knowledge Backup */}
+          {GIST_BACKUP_ENABLED && (
           <div
             style={{
               borderTop: '1px solid var(--border)',
@@ -674,6 +676,7 @@ export const KeyManagementModal: React.FC<KeyManagementModalProps> = (props) => 
               )}
             </div>
           </div>
+          )}
 
           {/* Pair with Another Browser / Device */}
           <div style={{ borderTop: '1px solid var(--border)', paddingTop: '16px' }}>

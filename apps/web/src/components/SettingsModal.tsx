@@ -30,7 +30,7 @@ import { DEMO_BOOKMARK_PREFIX } from '../store/demo-data.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
 import { ExtensionManagerModal } from './ExtensionManagerModal.js';
 import { MyMosaicsPanel } from './MyMosaicsPanel.js';
-import { MOSAICS_ENABLED } from '../config/features.js';
+import { MOSAICS_ENABLED, UNFURL_PROXY_ENABLED } from '../config/features.js';
 
 type SettingsTab = 'appearance' | 'sync' | 'data' | 'mosaics' | 'shortcuts' | 'about';
 
@@ -764,56 +764,58 @@ export const SettingsModal: React.FC = () => {
                       </button>
                     </div>
 
-                    <div
-                      style={{
-                        padding: '14px 16px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '16px',
-                      }}
-                    >
-                      <div>
-                        <div style={{ fontSize: '13px', fontWeight: 600 }}>
-                          Preview Fetch Proxy (Opt-in)
-                        </div>
-                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
-                          Fallback when a site blocks direct browser fetch (CORS). Stateless, zero-logging, SSRF-hardened — never used for Private Vault items.
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={usePreviewProxy}
-                        aria-label="Toggle opt-in preview fetch proxy"
-                        onClick={() => setUsePreviewProxy(!usePreviewProxy)}
+                    {UNFURL_PROXY_ENABLED && (
+                      <div
                         style={{
-                          width: '40px',
-                          height: '22px',
-                          borderRadius: '999px',
-                          background: usePreviewProxy ? 'var(--accent)' : 'var(--bg-secondary)',
-                          border: `1px solid ${usePreviewProxy ? 'var(--accent)' : 'var(--border-hover)'}`,
-                          position: 'relative',
-                          flexShrink: 0,
-                          cursor: 'pointer',
-                          transition: 'background 150ms ease, border-color 150ms ease',
+                          padding: '14px 16px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '16px',
                         }}
                       >
-                        <span
-                          aria-hidden="true"
+                        <div>
+                          <div style={{ fontSize: '13px', fontWeight: 600 }}>
+                            Preview Fetch Proxy (Opt-in)
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                            Fallback when a site blocks direct browser fetch (CORS). Stateless, zero-logging, SSRF-hardened — never used for Private Vault items.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={usePreviewProxy}
+                          aria-label="Toggle opt-in preview fetch proxy"
+                          onClick={() => setUsePreviewProxy(!usePreviewProxy)}
                           style={{
-                            position: 'absolute',
-                            top: '2px',
-                            left: usePreviewProxy ? '20px' : '2px',
-                            width: '16px',
-                            height: '16px',
-                            borderRadius: '50%',
-                            background: usePreviewProxy ? 'var(--accent-contrast)' : 'var(--text-secondary)',
-                            transition: 'left 150ms ease',
+                            width: '40px',
+                            height: '22px',
+                            borderRadius: '999px',
+                            background: usePreviewProxy ? 'var(--accent)' : 'var(--bg-secondary)',
+                            border: `1px solid ${usePreviewProxy ? 'var(--accent)' : 'var(--border-hover)'}`,
+                            position: 'relative',
+                            flexShrink: 0,
+                            cursor: 'pointer',
+                            transition: 'background 150ms ease, border-color 150ms ease',
                           }}
-                        />
-                      </button>
-                    </div>
+                        >
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              position: 'absolute',
+                              top: '2px',
+                              left: usePreviewProxy ? '20px' : '2px',
+                              width: '16px',
+                              height: '16px',
+                              borderRadius: '50%',
+                              background: usePreviewProxy ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                              transition: 'left 150ms ease',
+                            }}
+                          />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </section>
               </>
