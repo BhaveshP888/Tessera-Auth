@@ -60,7 +60,7 @@ export interface BuildServerOptions {
   enableSseSync?: boolean;
   /** Enables /api/unfurl metadata proxy (defaults to ENABLE_UNFURL_PROXY !== 'false'). */
   enableUnfurlProxy?: boolean;
-  /** Enables /api/rss/fetch CORS proxy (defaults to ENABLE_RSS_PROXY === 'true'). */
+  /** Enables /api/rss/fetch CORS proxy (defaults to ENABLE_RSS_PROXY !== 'false'). */
   enableRssProxy?: boolean;
   /** Optional test seam overriding outbound RSS fetching. */
   rssFetchOverride?: (url: string, headers: Record<string, string>) => Promise<BoundedFetchResult>;
@@ -78,7 +78,7 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     (options.blobStorage !== undefined || process.env['ENABLE_R2_BLOBS'] === 'true');
   const sseSyncEnabled = options.enableSseSync ?? process.env['ENABLE_SSE_SYNC'] !== 'false';
   const unfurlProxyEnabled = options.enableUnfurlProxy ?? process.env['ENABLE_UNFURL_PROXY'] !== 'false';
-  const rssProxyEnabled = options.enableRssProxy ?? process.env['ENABLE_RSS_PROXY'] === 'true';
+  const rssProxyEnabled = options.enableRssProxy ?? process.env['ENABLE_RSS_PROXY'] !== 'false';
   const archiveQueueEnabled =
     options.enableArchiveQueue ?? process.env['ENABLE_ARCHIVE_QUEUE'] === 'true';
   const blobStorage = !r2BlobsEnabled
