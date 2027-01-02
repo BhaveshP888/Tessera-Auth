@@ -30,7 +30,7 @@ import { DEMO_BOOKMARK_PREFIX } from '../store/demo-data.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
 import { ExtensionManagerModal } from './ExtensionManagerModal.js';
 import { MyMosaicsPanel } from './MyMosaicsPanel.js';
-import { MOSAICS_ENABLED, UNFURL_PROXY_ENABLED } from '../config/features.js';
+import { MOSAICS_ENABLED, RSS_ENABLED, UNFURL_PROXY_ENABLED } from '../config/features.js';
 
 type SettingsTab = 'appearance' | 'sync' | 'data' | 'mosaics' | 'shortcuts' | 'about';
 
@@ -139,6 +139,8 @@ export const SettingsModal: React.FC = () => {
   const setShowPreviewImages = useUIStore((s) => s.setShowPreviewImages);
   const usePreviewProxy = useUIStore((s) => s.usePreviewProxy);
   const setUsePreviewProxy = useUIStore((s) => s.setUsePreviewProxy);
+  const useRssProxy = useUIStore((s) => s.useRssProxy);
+  const setUseRssProxy = useUIStore((s) => s.setUseRssProxy);
 
   const performSync = useLibraryStore((s) => s.performSync);
   const fullRepullFromServer = useLibraryStore((s) => s.fullRepullFromServer);
@@ -810,6 +812,59 @@ export const SettingsModal: React.FC = () => {
                               height: '16px',
                               borderRadius: '50%',
                               background: usePreviewProxy ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                              transition: 'left 150ms ease',
+                            }}
+                          />
+                        </button>
+                      </div>
+                    )}
+                    {RSS_ENABLED && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '16px',
+                          paddingTop: '12px',
+                          borderTop: '1px solid var(--border)',
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: '13px', fontWeight: 600 }}>
+                            RSS Fetch Proxy (Opt-in)
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                            Fallback when an RSS/Atom feed blocks browser CORS. Stateless, zero-logging, SSRF-hardened, 15-min hashed cache — never stores feed items.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={useRssProxy}
+                          aria-label="Toggle opt-in RSS fetch proxy"
+                          onClick={() => setUseRssProxy(!useRssProxy)}
+                          style={{
+                            width: '40px',
+                            height: '22px',
+                            borderRadius: '999px',
+                            background: useRssProxy ? 'var(--accent)' : 'var(--bg-secondary)',
+                            border: `1px solid ${useRssProxy ? 'var(--accent)' : 'var(--border-hover)'}`,
+                            position: 'relative',
+                            flexShrink: 0,
+                            cursor: 'pointer',
+                            transition: 'background 150ms ease, border-color 150ms ease',
+                          }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              position: 'absolute',
+                              top: '2px',
+                              left: useRssProxy ? '20px' : '2px',
+                              width: '16px',
+                              height: '16px',
+                              borderRadius: '50%',
+                              background: useRssProxy ? 'var(--accent-contrast)' : 'var(--text-secondary)',
                               transition: 'left 150ms ease',
                             }}
                           />

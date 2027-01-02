@@ -1,6 +1,7 @@
 import type {
   Bookmark,
   Collection,
+  FeedSource,
   HlcTimestamp,
   SyncDelta,
   Tag,
@@ -8,6 +9,7 @@ import type {
   UserPreferences,
   VaultConfig,
 } from '@tessera/schemas';
+import { FEED_SOURCE_ID_PREFIX } from '@tessera/schemas';
 import { buildDeltaAad, deriveRecordKey, sealRecord, unsealRecord } from '../crypto/index.js';
 import {
   MERGEABLE_BOOKMARK_FIELDS,
@@ -19,6 +21,7 @@ import {
   reconcileBookmark,
   tickHlc,
 } from '../sync/index.js';
+import { capReadEntryKeys } from '../rss/retention.js';
 import { getCollectionColor } from './engine.js';
 import { deriveCollectionId, deriveTagId } from './entity-ids.js';
 
@@ -155,6 +158,7 @@ export interface ReconcileParams {
   localBookmarks: Bookmark[];
   localCollections: Collection[];
   localTags: Tag[];
+  localFeedSources?: FeedSource[];
   localVaultConfigUpdatedAt?: string;
   localVaultConfigHlc?: HlcTimestamp;
   allowSelfVaultRestore?: boolean;
@@ -171,6 +175,8 @@ export interface ReconcileResult {
   updatedBookmarks: Bookmark[];
   updatedCollections: Collection[];
   updatedTags: Tag[];
+  updatedFeedSources: FeedSource[];
+  deletedFeedSourceIds: string[];
   updatedVaultConfig?: VaultConfig;
   vaultConfigUpdatedAt?: string;
   vaultConfigHlc?: HlcTimestamp;
@@ -673,6 +679,63 @@ export class MutationLog {
   }
 
   /**
+   * Records a local FeedSource mutation (or deletion tombstone) as an E2EE SyncDelta.
+   * Caps `readEntryKeys` before sealing so deltas stay small forever.
+   */
+  public recordFeedSourceMutation(params: {
+    feedSource: FeedSource;
+    masterKey: Uint8Array;
+    deviceId: string;
+    isDeleted?: boolean;
+    deltaIdOverride?: string;
+    preserveClock?: boolean;
+  }): SyncDelta {
+    const {
+      feedSource,
+      masterKey,
+      deviceId,
+      isDeleted = false,
+      deltaIdOverride,
+      preserveClock = false,
+    } = params;
+    const usePreserved = preserveClock && !isDeleted;
+    const hlc = usePreserved
+      ? feedSource.hlc ?? hlcFromLegacyTimestamp(feedSource.updatedAt, deviceId, 0)
+      : this.nextHlc(deviceId);
+    const now = usePreserved
+      ? feedSource.updatedAt || new Date(hlc.physical).toISOString()
+      : new Date(hlc.physical).toISOString();
+
+    if (isDeleted) {
+      this.recordTombstone(feedSource.id, now, hlc);
+    }
+
+    const stampedFeed: FeedSource & { deletedAt?: string } = {
+      ...feedSource,
+      readEntryKeys: capReadEntryKeys(feedSource.readEntryKeys ?? []),
+      updatedAt: now,
+      hlc,
+      ...(isDeleted ? { deletedAt: now } : {}),
+    };
+
+    const entityType = isDeleted ? 'tombstone' : 'feed_source';
+    const feedKey = deriveRecordKey(masterKey, feedSource.id);
+    const sealed = sealRecord(feedKey, stampedFeed, buildDeltaAad(entityType, feedSource.id));
+
+    return {
+      id: deltaIdOverride || crypto.randomUUID(),
+      entityType,
+      entityId: feedSource.id,
+      deviceId,
+      lamportTs: hlc.logical,
+      vectorClock: { [deviceId]: hlc.logical || 1 },
+      ciphertext: sealed.ciphertext,
+      nonce: sealed.nonce,
+      createdAt: now,
+    };
+  }
+
+  /**
    * Records a local tag mutation and produces a sealed SyncDelta with HLC causality.
    */
   public recordTagMutation(params: {
@@ -836,6 +899,7 @@ export class MutationLog {
       localBookmarks,
       localCollections,
       localTags,
+      localFeedSources = [],
       localVaultConfigUpdatedAt,
       localVaultConfigHlc,
       evictUndecryptable = false,
@@ -889,6 +953,9 @@ export class MutationLog {
         tagNamesLower.add(t.name.toLowerCase());
       }
     };
+
+    let feedSources = [...localFeedSources];
+    const deletedFeedSourceIdSet = new Set<string>();
 
     let updatedVaultConfig: VaultConfig | undefined;
     let vaultConfigUpdatedAt = localVaultConfigUpdatedAt;
@@ -1204,6 +1271,9 @@ export class MutationLog {
                   changedBookmarkIdSet.add(b.id);
                 }
               }
+              feedSources = feedSources.map((fs) =>
+                fs.folderId === delta.entityId ? { ...fs, folderId: null } : fs,
+              );
               pulledCount++;
             } else {
               const incomingHlc =
@@ -1431,6 +1501,107 @@ export class MutationLog {
         continue;
       }
 
+      // 1.5. Handle FeedSource deltas & fs- tombstones
+      if (
+        delta.entityType === 'feed_source' ||
+        (delta.entityType === 'tombstone' && delta.entityId.startsWith(FEED_SOURCE_ID_PREFIX))
+      ) {
+        try {
+          const feedKey = deriveRecordKey(masterKey, delta.entityId);
+          const unsealedFeed = unsealRecord<FeedSource & { deletedAt?: string | null }>(
+            feedKey,
+            delta.ciphertext,
+            delta.nonce,
+            buildDeltaAad(delta.entityType, delta.entityId),
+          );
+          if (unsealedFeed.data) {
+            const incomingFeed = unsealedFeed.data;
+            const isDeleted =
+              delta.entityType === 'tombstone' || Boolean(incomingFeed.deletedAt);
+
+            if (isDeleted) {
+              const delTime =
+                incomingFeed.deletedAt || incomingFeed.updatedAt || delta.createdAt;
+              const delHlc =
+                incomingFeed.hlc ??
+                hlcFromLegacyTimestamp(delTime, delta.deviceId, delta.lamportTs);
+              this.hlc = receiveHlc(this.hlc, delHlc);
+
+              const existingFeed = feedSources.find((f) => f.id === delta.entityId);
+              const existingFeedHlc = existingFeed
+                ? existingFeed.hlc ?? hlcFromLegacyTimestamp(existingFeed.updatedAt, deviceId, 0)
+                : undefined;
+              const existingTombstoneClock = this.tombstoneClocks.get(delta.entityId);
+              if (
+                (existingFeedHlc && compareHlc(delHlc, existingFeedHlc) < 0) ||
+                (existingTombstoneClock && compareHlc(delHlc, existingTombstoneClock) < 0)
+              ) {
+                continue;
+              }
+
+              this.recordTombstone(delta.entityId, delTime, delHlc);
+              feedSources = feedSources.filter((f) => f.id !== delta.entityId);
+              deletedFeedSourceIdSet.add(delta.entityId);
+              pulledCount++;
+            } else {
+              const incomingHlc =
+                incomingFeed.hlc ??
+                hlcFromLegacyTimestamp(
+                  incomingFeed.updatedAt || delta.createdAt,
+                  delta.deviceId,
+                  delta.lamportTs,
+                );
+              if (
+                this.isDeleted(
+                  delta.entityId,
+                  incomingFeed.updatedAt || delta.createdAt,
+                  incomingHlc,
+                )
+              ) {
+                continue;
+              }
+              this.hlc = receiveHlc(this.hlc, incomingHlc);
+              const { deletedAt: _ignoredDel, ...cleanFeed } = incomingFeed;
+              const normalizedFeed: FeedSource = {
+                ...cleanFeed,
+                readEntryKeys: capReadEntryKeys(cleanFeed.readEntryKeys ?? []),
+                hlc: incomingHlc,
+              };
+              const existingIdx = feedSources.findIndex((f) => f.id === normalizedFeed.id);
+              if (existingIdx >= 0) {
+                const existing = feedSources[existingIdx]!;
+                const existingHlc =
+                  existing.hlc ?? hlcFromLegacyTimestamp(existing.updatedAt, deviceId, 0);
+                if (compareHlc(incomingHlc, existingHlc) > 0) {
+                  // Merge readEntryKeys union so concurrent read marks on two devices don't clobber each other.
+                  feedSources[existingIdx] = {
+                    ...normalizedFeed,
+                    readEntryKeys: capReadEntryKeys([
+                      ...(existing.readEntryKeys ?? []),
+                      ...(normalizedFeed.readEntryKeys ?? []),
+                    ]),
+                  };
+                  deletedFeedSourceIdSet.delete(normalizedFeed.id);
+                  pulledCount++;
+                }
+              } else {
+                feedSources.push(normalizedFeed);
+                deletedFeedSourceIdSet.delete(normalizedFeed.id);
+                pulledCount++;
+              }
+            }
+          }
+        } catch (err) {
+          console.warn('[MutationLog] Failed to unseal feed_source delta:', err);
+        }
+        continue;
+      }
+
+      // Guard: never fall through unknown entity types into the bookmark branch.
+      if (delta.entityType !== 'bookmark' && delta.entityType !== 'tombstone') {
+        continue;
+      }
+
       // 3. Handle full Bookmark deltas
       const aad = buildDeltaAad(delta.entityType, delta.entityId);
       const recordKey = deriveRecordKey(masterKey, delta.entityId);
@@ -1646,6 +1817,8 @@ export class MutationLog {
       updatedBookmarks: bookmarks,
       updatedCollections: collections,
       updatedTags: tags,
+      updatedFeedSources: feedSources,
+      deletedFeedSourceIds: Array.from(deletedFeedSourceIdSet),
       ...(updatedVaultConfig ? { updatedVaultConfig, vaultConfigUpdatedAt, vaultConfigHlc } : {}),
       ...(updatedUserPreferences
         ? { updatedUserPreferences, userPrefsUpdatedAt, userPrefsHlc }

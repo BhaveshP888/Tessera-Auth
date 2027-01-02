@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Trash2, Check } from 'lucide-react';
-import type { Collection } from '@tessera/schemas';
+import type { Collection, CollectionFolderKind } from '@tessera/schemas';
+import { RSS_ENABLED } from '../config/features.js';
 import {
   COLLECTION_EMOJI_PRESETS,
   COLLECTION_LUCIDE_ICON_KEYS,
@@ -30,6 +31,7 @@ export interface CollectionEditorModalProps {
     color: string;
     parentId: string | null;
     icon: string | null;
+    folderKind?: CollectionFolderKind;
   }) => void;
   onDelete?: (id: string) => void;
 }
@@ -49,6 +51,7 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
   const [color, setColor] = useState<string>(COLLECTION_PALETTE[0]!);
   const [parentId, setParentId] = useState<string | null>(null);
   const [icon, setIcon] = useState<string>('');
+  const [folderKind, setFolderKind] = useState<CollectionFolderKind>('bookmarks');
   const [customEmoji, setCustomEmoji] = useState('');
   const [iconTab, setIconTab] = useState<'emoji' | 'icons'>('emoji');
   const [error, setError] = useState('');
@@ -61,6 +64,7 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
       setColor(getCollectionColor(collection.name, collection.color));
       setParentId(collection.parentId || null);
       setIcon(collection.icon || '');
+      setFolderKind(collection.folderKind ?? 'bookmarks');
       const parsed = parseCollectionIcon(collection.icon);
       setIconTab(parsed?.kind === 'lucide' ? 'icons' : 'emoji');
       setCustomEmoji(parsed?.kind === 'emoji' ? parsed.value : '');
@@ -70,6 +74,7 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
       setColor(COLLECTION_PALETTE[0]!);
       setParentId(initialParentId || null);
       setIcon('');
+      setFolderKind('bookmarks');
       setIconTab('emoji');
       setCustomEmoji('');
     }
@@ -144,6 +149,7 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
       color,
       parentId,
       icon: icon.trim() ? icon.trim() : null,
+      ...(RSS_ENABLED ? { folderKind } : {}),
     });
     onClose();
   };
@@ -273,6 +279,54 @@ export const CollectionEditorModal: React.FC<CollectionEditorModalProps> = ({
               }}
             />
           </div>
+
+          {RSS_ENABLED && (
+            <div>
+              <span
+                style={{
+                  display: 'block',
+                  fontSize: '11.5px',
+                  fontWeight: 600,
+                  color: 'var(--text-secondary)',
+                  marginBottom: '5px',
+                }}
+              >
+                Folder Type
+              </span>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                {(
+                  [
+                    { id: 'bookmarks', label: 'Bookmarks + Feeds' },
+                    { id: 'feed', label: 'RSS Feed Folder' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={folderKind === opt.id}
+                    onClick={() => {
+                      setFolderKind(opt.id);
+                      if (opt.id === 'feed' && !icon) {
+                        setIcon(formatLucideCollectionIcon('rss'));
+                      }
+                    }}
+                    style={{
+                      padding: '7px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: `1px solid ${folderKind === opt.id ? 'var(--accent)' : 'var(--border)'}`,
+                      background: folderKind === opt.id ? 'var(--accent-dim)' : 'var(--surface)',
+                      color: folderKind === opt.id ? 'var(--accent-text)' : 'var(--text-secondary)',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '10px' }}>
             <div>

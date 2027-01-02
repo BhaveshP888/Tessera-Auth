@@ -4,8 +4,13 @@ import type {
   AuditEvent,
   Bookmark,
   Collection,
+  CollectionFolderKind,
   CreateBookmarkInput,
+  CreateFeedSourceInput,
   ExtensionManifest,
+  FeedMaxItems,
+  FeedRetentionDays,
+  FeedSource,
   FullArchiveMeta,
   Tag,
   UpdateBookmarkInput,
@@ -355,6 +360,7 @@ export interface LibraryState {
   bookmarks: Bookmark[];
   tags: Tag[];
   collections: Collection[];
+  feedSources: FeedSource[];
   pendingDeltasCount: number;
   deadLetterCount: number;
   deferredDeltasCount: number;
@@ -431,14 +437,32 @@ export interface LibraryState {
     parentId?: string | null,
     description?: string,
     icon?: string,
+    folderKind?: CollectionFolderKind,
   ) => Collection;
   updateCollection: (
     id: string,
     updates: Partial<
-      Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
+      Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder' | 'folderKind'>
     > & { icon?: string | null },
   ) => Collection | null;
   deleteCollection: (id: string) => void;
+
+  addFeedSource: (input: CreateFeedSourceInput) => FeedSource;
+  updateFeedSource: (
+    id: string,
+    updates: Partial<{
+      url: string;
+      title: string;
+      siteUrl: string;
+      folderId: string | null;
+      enabled: boolean;
+      retentionDays: FeedRetentionDays;
+      maxItems: FeedMaxItems;
+      readEntryKeys: string[];
+    }>,
+  ) => FeedSource | null;
+  deleteFeedSource: (id: string) => void;
+  setFeedEntryRead: (feedId: string, entryKey: string, isRead: boolean) => void;
 
   setupVault: (
     secret: string,
@@ -529,6 +553,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   bookmarks: getAllEngineBookmarks(engine),
   tags: engine.getTags(),
   collections: engine.getCollections(),
+  feedSources: engine.getFeedSources(),
   pendingDeltasCount: engine.getPendingDeltasCount(),
   deadLetterCount: engine.getDeadLetterDeltasCount(),
   deferredDeltasCount: engine.getDeferredDeltasCount(),
@@ -952,8 +977,8 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     }
   },
 
-  addCollection: (name, color, parentId = null, description, icon) => {
-    const created = engine.addCollection(name, color, parentId, description, icon);
+  addCollection: (name, color, parentId = null, description, icon, folderKind) => {
+    const created = engine.addCollection(name, color, parentId, description, icon, folderKind);
     get().logAudit('sync_push', 'success', { action: 'create_collection', id: created.id });
     scheduleSyncAndNotifyBridge();
     return created;
@@ -971,6 +996,34 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
   deleteCollection: (id) => {
     const deleted = engine.deleteCollection(id);
     if (deleted) {
+      scheduleSyncAndNotifyBridge();
+    }
+  },
+
+  addFeedSource: (input) => {
+    const created = engine.addFeedSource(input);
+    scheduleSyncAndNotifyBridge();
+    return created;
+  },
+
+  updateFeedSource: (id, updates) => {
+    const updated = engine.updateFeedSource(id, updates);
+    if (updated) {
+      scheduleSyncAndNotifyBridge();
+    }
+    return updated;
+  },
+
+  deleteFeedSource: (id) => {
+    const deleted = engine.deleteFeedSource(id);
+    if (deleted) {
+      scheduleSyncAndNotifyBridge();
+    }
+  },
+
+  setFeedEntryRead: (feedId, entryKey, isRead) => {
+    const updated = engine.setFeedEntryRead(feedId, entryKey, isRead);
+    if (updated) {
       scheduleSyncAndNotifyBridge();
     }
   },
@@ -1102,6 +1155,7 @@ engine.subscribe(() => {
     bookmarks: getAllEngineBookmarks(engine),
     tags: engine.getTags(),
     collections: engine.getCollections(),
+    feedSources: engine.getFeedSources(),
     pendingDeltasCount: engine.getPendingDeltasCount(),
     deadLetterCount: engine.getDeadLetterDeltasCount(),
     deferredDeltasCount: engine.getDeferredDeltasCount(),

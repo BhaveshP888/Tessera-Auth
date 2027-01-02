@@ -150,6 +150,7 @@ const clearWebAccountCaches = () => {
     // Ignore restricted storage errors.
   }
   defaultMetadataCache.clear();
+  void getEngine().clearLocalFeedCache();
   if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
     void caches.delete('tessera-media-v1').catch(() => {});
   }

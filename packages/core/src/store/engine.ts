@@ -3,8 +3,13 @@ import type {
   ArchiveSnapshot,
   Bookmark,
   Collection,
+  CollectionFolderKind,
   CreateBookmarkInput,
+  CreateFeedSourceInput,
   EncryptedBlobRef,
+  FeedMaxItems,
+  FeedRetentionDays,
+  FeedSource,
   FullArchiveMeta,
   LinkHealth,
   PasskeyUnlockConfig,
@@ -79,10 +84,16 @@ import {
   pushEncryptedGistBackup,
   type GistConfig,
 } from '../backup/gist-backup.js';
+import {
+  createDefaultFeedItemStore,
+  type IFeedItemStore,
+} from '../rss/idb-feed-store.js';
+import { capReadEntryKeys } from '../rss/retention.js';
 import { MutationLog, VAULT_CONFIG_ENTITY_ID, USER_PREFS_ENTITY_ID } from './mutation-log.js';
 import {
   deriveBookmarkIdFromKey,
   deriveCollectionId,
+  deriveFeedSourceId,
   deriveIdempotentDeltaId,
   deriveTagId,
 } from './entity-ids.js';
@@ -433,6 +444,8 @@ export interface LocalStoreEngineOptions {
   perRecordBookmarks?: boolean;
   /** Optional binary archive store (defaults to dedicated IndexedDB 'tessera_archives_v1'). */
   archiveBlobStore?: IArchiveBlobStore;
+  /** Optional local RSS feed item store (defaults to dedicated IndexedDB 'tessera_rss_v1'). */
+  feedItemStore?: IFeedItemStore;
 }
 
 export interface FullBackupPayload {
@@ -443,6 +456,7 @@ export interface FullBackupPayload {
   bookmarks: Bookmark[];
   collections: Collection[];
   tags: Tag[];
+  feedSources?: FeedSource[];
   tombstones: Record<string, string>;
   vaultConfig?: VaultConfig;
   userPreferences?: UserPreferences;
@@ -470,6 +484,7 @@ export class LocalStoreEngine {
   private bookmarks: Bookmark[] = [];
   private tags: Tag[] = [];
   private collections: Collection[] = [];
+  private feedSources: FeedSource[] = [];
   private pendingDeltas: SyncDelta[] = [];
   private deferredVaultDeltas: SyncDelta[] = [];
   private deadLetterCount = 0;
@@ -492,6 +507,7 @@ export class LocalStoreEngine {
   private onSnapshotReset?: (info: { snapshotKey?: string; snapshotSeq?: number }) => Promise<void> | void;
   private readonly perRecordBookmarks: boolean;
   private readonly archiveBlobStore: IArchiveBlobStore;
+  private readonly feedItemStore: IFeedItemStore;
   private persistedBookmarkIds = new Set<string>();
   private sealedVaultEnvelopes = new Map<string, { signature: string; envelope: Record<string, unknown> }>();
 
@@ -531,6 +547,7 @@ export class LocalStoreEngine {
     this.onSnapshotReset = options.onSnapshotReset;
     this.perRecordBookmarks = Boolean(options.perRecordBookmarks);
     this.archiveBlobStore = options.archiveBlobStore || createDefaultArchiveBlobStore();
+    this.feedItemStore = options.feedItemStore || createDefaultFeedItemStore();
 
     // 1. Device ID
     const savedDeviceId = this.storage.getItem(`${this.prefix}deviceId`);
@@ -680,6 +697,7 @@ export class LocalStoreEngine {
       : [];
     this.tags = this.safeJsonParse<Tag[]>('tags', []);
     this.collections = this.safeJsonParse<Collection[]>('collections', []);
+    this.feedSources = this.safeJsonParse<FeedSource[]>('feedSources', []);
     this.pendingDeltas = this.safeJsonParse<SyncDelta[]>('pendingDeltas', []);
     this.deferredVaultDeltas = this.safeJsonParse<SyncDelta[]>('deferredVaultDeltas', []);
     const rawDeadLetters = this.safeJsonParse<SyncDelta[]>('deadLetterDeltas', []);
@@ -963,6 +981,7 @@ export class LocalStoreEngine {
         localBookmarks: this.bookmarks,
         localCollections: this.collections,
         localTags: this.tags,
+        localFeedSources: this.feedSources,
         localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
         localVaultConfigHlc: this.vaultConfig.hlc,
         localUserPrefsUpdatedAt: this.userPreferences.updatedAt,
@@ -976,6 +995,10 @@ export class LocalStoreEngine {
       this.bookmarks = result.updatedBookmarks;
       this.collections = result.updatedCollections;
       this.tags = result.updatedTags;
+      this.feedSources = result.updatedFeedSources;
+      for (const deletedId of result.deletedFeedSourceIds) {
+        void this.feedItemStore.deleteFeed(deletedId).catch(() => {});
+      }
       if (result.updatedVaultConfig) {
         this.applyRemoteVaultConfig(result.updatedVaultConfig);
       }
@@ -1001,6 +1024,7 @@ export class LocalStoreEngine {
       }
       this.persist('collections', this.collections);
       this.persist('tags', this.tags);
+      this.persist('feedSources', this.feedSources);
       if (prefsChanged) {
         this.persist('userPreferences', this.userPreferences);
       }
@@ -1765,6 +1789,150 @@ export class LocalStoreEngine {
 
   public getCollections(): Collection[] {
     return [...this.collections];
+  }
+
+  public getFeedSources(): FeedSource[] {
+    return [...this.feedSources];
+  }
+
+  public getFeedItemStore(): IFeedItemStore {
+    return this.feedItemStore;
+  }
+
+  public async clearLocalFeedCache(): Promise<void> {
+    await this.feedItemStore.clear().catch(() => {});
+  }
+
+  public addFeedSource(input: CreateFeedSourceInput): FeedSource {
+    const normalizedUrl = input.url.trim();
+    const id = deriveFeedSourceId(normalizedUrl);
+    const existing = this.feedSources.find((f) => f.id === id);
+    if (existing) return existing;
+
+    const now = new Date().toISOString();
+    let defaultTitle = 'RSS Feed';
+    try {
+      defaultTitle = new URL(normalizedUrl).hostname.replace(/^www\./, '');
+    } catch {
+      defaultTitle = normalizedUrl.slice(0, 128);
+    }
+
+    const validFolderId =
+      input.folderId && this.collections.some((c) => c.id === input.folderId)
+        ? input.folderId
+        : null;
+
+    const feed: FeedSource = {
+      id,
+      url: normalizedUrl,
+      title: (input.title?.trim() || defaultTitle).slice(0, 128),
+      siteUrl: input.siteUrl?.trim() || '',
+      folderId: validFolderId,
+      enabled: input.enabled ?? true,
+      retentionDays: input.retentionDays ?? 30,
+      maxItems: input.maxItems ?? 100,
+      readEntryKeys: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.feedSources.push(feed);
+    const delta = this.mutationLog.recordFeedSourceMutation({
+      feedSource: feed,
+      masterKey: this.masterKey,
+      deviceId: this.deviceId,
+    });
+    this.pendingDeltas.push(delta);
+    this.persist('feedSources', this.feedSources);
+    this.persist('pendingDeltas', this.pendingDeltas);
+    this.notify();
+    this.triggerGistAutoBackup();
+    return feed;
+  }
+
+  public updateFeedSource(
+    id: string,
+    updates: Partial<{
+      url: string;
+      title: string;
+      siteUrl: string;
+      folderId: string | null;
+      enabled: boolean;
+      retentionDays: FeedRetentionDays;
+      maxItems: FeedMaxItems;
+      readEntryKeys: string[];
+    }>,
+  ): FeedSource | null {
+    const idx = this.feedSources.findIndex((f) => f.id === id);
+    if (idx < 0) return null;
+    const existing = this.feedSources[idx]!;
+    const nextFolderId =
+      updates.folderId !== undefined
+        ? updates.folderId && this.collections.some((c) => c.id === updates.folderId)
+          ? updates.folderId
+          : null
+        : existing.folderId;
+
+    const updated: FeedSource = {
+      ...existing,
+      ...(updates.url !== undefined ? { url: updates.url.trim() } : {}),
+      ...(updates.title !== undefined && updates.title.trim()
+        ? { title: updates.title.trim().slice(0, 128) }
+        : {}),
+      ...(updates.siteUrl !== undefined ? { siteUrl: updates.siteUrl.trim() } : {}),
+      folderId: nextFolderId,
+      ...(updates.enabled !== undefined ? { enabled: updates.enabled } : {}),
+      ...(updates.retentionDays !== undefined ? { retentionDays: updates.retentionDays } : {}),
+      ...(updates.maxItems !== undefined ? { maxItems: updates.maxItems } : {}),
+      readEntryKeys: capReadEntryKeys(updates.readEntryKeys ?? existing.readEntryKeys ?? []),
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.feedSources[idx] = updated;
+    const delta = this.mutationLog.recordFeedSourceMutation({
+      feedSource: updated,
+      masterKey: this.masterKey,
+      deviceId: this.deviceId,
+    });
+    this.pendingDeltas.push(delta);
+    this.persist('feedSources', this.feedSources);
+    this.persist('pendingDeltas', this.pendingDeltas);
+    this.notify();
+    this.triggerGistAutoBackup();
+    return updated;
+  }
+
+  public setFeedEntryRead(feedId: string, entryKey: string, isRead: boolean): FeedSource | null {
+    const existing = this.feedSources.find((f) => f.id === feedId);
+    if (!existing) return null;
+    const current = existing.readEntryKeys ?? [];
+    const hasKey = current.includes(entryKey);
+    if (isRead === hasKey) return existing;
+    const nextKeys = isRead
+      ? capReadEntryKeys([...current, entryKey])
+      : current.filter((k) => k !== entryKey);
+    return this.updateFeedSource(feedId, { readEntryKeys: nextKeys });
+  }
+
+  public deleteFeedSource(id: string): boolean {
+    const idx = this.feedSources.findIndex((f) => f.id === id);
+    if (idx < 0) return false;
+    const existing = this.feedSources[idx]!;
+    this.feedSources.splice(idx, 1);
+
+    const delta = this.mutationLog.recordFeedSourceMutation({
+      feedSource: existing,
+      masterKey: this.masterKey,
+      deviceId: this.deviceId,
+      isDeleted: true,
+    });
+    this.pendingDeltas.push(delta);
+    this.persist('feedSources', this.feedSources);
+    this.persist('pendingDeltas', this.pendingDeltas);
+    void this.feedItemStore.deleteFeed(id).catch(() => {});
+    this.notify();
+    this.triggerGistAutoBackup();
+    return true;
   }
 
   public getPendingDeltasCount(): number {
@@ -2827,7 +2995,9 @@ export class LocalStoreEngine {
     this.bookmarks = [];
     this.collections = [];
     this.tags = [];
+    this.feedSources = [];
     this.pendingDeltas = [];
+    void this.feedItemStore.clear().catch(() => {});
     this.deferredVaultDeltas = [];
     this.deadLetterCount = 0;
     this.storage.removeItem(`${this.prefix}deadLetterDeltas`);
@@ -2854,6 +3024,7 @@ export class LocalStoreEngine {
 
     this.persist('collections', this.collections);
     this.persist('tags', this.tags);
+    this.persist('feedSources', this.feedSources);
     this.persist('pendingDeltas', this.pendingDeltas);
     this.persist('vaultConfig', this.vaultConfig);
     this.persist('gistConfig', this.gistConfig);
@@ -4294,6 +4465,7 @@ export class LocalStoreEngine {
     parentId: string | null = null,
     description?: string,
     icon?: string,
+    folderKind?: CollectionFolderKind,
   ): Collection {
     const trimmed = name.trim();
     const normalizedParentId = parentId || null;
@@ -4322,6 +4494,7 @@ export class LocalStoreEngine {
       ...(description ? { description } : {}),
       color: assignedColor,
       ...(normalizedIcon ? { icon: normalizedIcon } : {}),
+      ...(folderKind ? { folderKind } : {}),
       parentId: resolvedParentId,
       sortOrder: siblingCount,
       createdAt: new Date().toISOString(),
@@ -4348,7 +4521,7 @@ export class LocalStoreEngine {
   public updateCollection(
     id: string,
     updates: Partial<
-      Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
+      Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder' | 'folderKind'>
     > & { icon?: string | null },
   ): Collection | null {
     const existingIndex = this.collections.findIndex((c) => c.id === id);
@@ -4462,12 +4635,33 @@ export class LocalStoreEngine {
       return b;
     });
 
+    const feedDeltas: SyncDelta[] = [];
+    this.feedSources = this.feedSources.map((fs) => {
+      if (fs.folderId !== id) return fs;
+      const unfiled: FeedSource = {
+        ...fs,
+        folderId: null,
+        updatedAt: new Date().toISOString(),
+      };
+      const feedDelta = this.mutationLog.recordFeedSourceMutation({
+        feedSource: unfiled,
+        masterKey: this.masterKey,
+        deviceId: this.deviceId,
+      });
+      feedDeltas.push(feedDelta);
+      return unfiled;
+    });
+
     const delta = this.mutationLog.recordCollectionMutation({
       collection: col,
       masterKey: this.masterKey,
       deviceId: this.deviceId,
       isDeleted: true,
     });
+    if (feedDeltas.length > 0) {
+      this.pendingDeltas.push(...feedDeltas);
+      this.persist('feedSources', this.feedSources);
+    }
 
     this.pendingDeltas = [...this.pendingDeltas, ...patchDeltas, delta];
     this.persist('collections', this.collections);
@@ -4766,6 +4960,23 @@ export class LocalStoreEngine {
           );
           const delta = this.mutationLog.recordTagMutation({
             tag,
+            masterKey: this.masterKey,
+            deviceId: this.deviceId,
+            deltaIdOverride,
+            preserveClock: true,
+          });
+          deltasToPush.push(delta);
+          generatedFullDeltas.push(delta);
+        }
+
+        for (const feedSource of this.feedSources) {
+          const deltaIdOverride = deriveIdempotentDeltaId(
+            'feed_source',
+            this.masterKey,
+            JSON.stringify({ deviceId: this.deviceId, feedSource }),
+          );
+          const delta = this.mutationLog.recordFeedSourceMutation({
+            feedSource,
             masterKey: this.masterKey,
             deviceId: this.deviceId,
             deltaIdOverride,
@@ -5085,6 +5296,7 @@ export class LocalStoreEngine {
               localBookmarks: this.bookmarks,
               localCollections: this.collections,
               localTags: this.tags,
+              localFeedSources: this.feedSources,
               localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
               localVaultConfigHlc: this.vaultConfig.hlc,
               allowSelfVaultRestore,
@@ -5101,6 +5313,10 @@ export class LocalStoreEngine {
             this.bookmarks = result.updatedBookmarks;
             this.collections = result.updatedCollections;
             this.tags = result.updatedTags;
+            this.feedSources = result.updatedFeedSources;
+            for (const deletedId of result.deletedFeedSourceIds) {
+              void this.feedItemStore.deleteFeed(deletedId).catch(() => {});
+            }
             if (result.updatedVaultConfig) {
               this.applyRemoteVaultConfig(result.updatedVaultConfig);
             }
@@ -5133,6 +5349,7 @@ export class LocalStoreEngine {
             }
             this.persist('collections', this.collections);
             this.persist('tags', this.tags);
+            this.persist('feedSources', this.feedSources);
             this.persistTombstones();
             this.persist('lastHlc', this.mutationLog.getHlc());
             if (pullRes.hasMore) {
@@ -5218,6 +5435,7 @@ export class LocalStoreEngine {
       bookmarks: safeBookmarks,
       collections: this.collections,
       tags: this.tags,
+      feedSources: this.feedSources,
       tombstones: this.mutationLog.getTombstones(),
       tombstoneClocks: this.mutationLog.getTombstoneClocks(),
       purgedClocks: this.mutationLog.getPurgedClocks(),
@@ -5256,6 +5474,7 @@ export class LocalStoreEngine {
       bookmarks: safeBookmarks,
       collections: this.collections,
       tags: this.tags,
+      feedSources: this.feedSources,
       tombstones: this.mutationLog.getTombstones(),
       tombstoneClocks: this.mutationLog.getTombstoneClocks(),
       purgedClocks: this.mutationLog.getPurgedClocks(),
@@ -5394,6 +5613,7 @@ export class LocalStoreEngine {
       bookmarks?: Bookmark[];
       collections?: Collection[];
       tags?: Tag[];
+      feedSources?: FeedSource[];
       tombstones?: Record<string, string>;
       tombstoneClocks?: Record<string, import('@tessera/schemas').HlcTimestamp>;
       purgedClocks?: Record<string, import('@tessera/schemas').HlcTimestamp>;
@@ -5404,6 +5624,7 @@ export class LocalStoreEngine {
     let nextBookmarks = Array.isArray(data.bookmarks) ? data.bookmarks : [];
     let nextCollections = Array.isArray(data.collections) ? data.collections : [];
     let nextTags = Array.isArray(data.tags) ? data.tags : [];
+    let nextFeedSources = Array.isArray(data.feedSources) ? data.feedSources : [];
     this.mutationLog.setTombstones(
       data.tombstones && typeof data.tombstones === 'object' ? data.tombstones : {},
     );
@@ -5429,6 +5650,7 @@ export class LocalStoreEngine {
         localBookmarks: nextBookmarks,
         localCollections: nextCollections,
         localTags: nextTags,
+        localFeedSources: nextFeedSources,
         localVaultConfigUpdatedAt: this.vaultConfig.updatedAt,
         localVaultConfigHlc: this.vaultConfig.hlc,
         masterKey: this.masterKey,
@@ -5440,6 +5662,7 @@ export class LocalStoreEngine {
       nextBookmarks = reapplied.updatedBookmarks;
       nextCollections = reapplied.updatedCollections;
       nextTags = reapplied.updatedTags;
+      nextFeedSources = reapplied.updatedFeedSources;
       if (reapplied.deferredVaultDeltas.length > 0) {
         const seenIds = new Set(nextDeferred.map((d) => d.id));
         nextDeferred = [...nextDeferred];
@@ -5456,10 +5679,12 @@ export class LocalStoreEngine {
     this.bookmarks = nextBookmarks;
     this.collections = nextCollections;
     this.tags = nextTags;
+    this.feedSources = nextFeedSources;
     this.deferredVaultDeltas = nextDeferred;
     this.persistBookmarks();
     this.persist('collections', this.collections);
     this.persist('tags', this.tags);
+    this.persist('feedSources', this.feedSources);
     this.persist('deferredVaultDeltas', this.deferredVaultDeltas);
     this.persistTombstones();
     this.persistSyncCursor(snapshotSeq);
@@ -5728,6 +5953,7 @@ export class LocalStoreEngine {
       ) as unknown as Bookmark[],
       collections: this.collections,
       tags: this.tags,
+      ...(this.feedSources.length > 0 ? { feedSources: this.feedSources } : {}),
       tombstones: this.mutationLog.getTombstones(),
       ...(includeSecretsAndVault ? { vaultConfig: this.vaultConfig } : {}),
       ...(Object.keys(this.userPreferences).length > 0
@@ -5755,8 +5981,22 @@ export class LocalStoreEngine {
       const incomingBookmarks = Array.isArray(payload.bookmarks) ? payload.bookmarks : [];
       const incomingCollections = Array.isArray(payload.collections) ? payload.collections : [];
       const incomingTags = Array.isArray(payload.tags) ? payload.tags : [];
+      const incomingFeedSources = Array.isArray(payload.feedSources) ? payload.feedSources : [];
       const incomingTombstones =
         payload.tombstones && typeof payload.tombstones === 'object' ? payload.tombstones : {};
+
+      // Merge feed sources and queue sync deltas
+      const touchedFeedIds = new Set<string>();
+      for (const fs of incomingFeedSources) {
+        if (!fs?.id || !fs?.url) continue;
+        const existingIdx = this.feedSources.findIndex((f) => f.id === fs.id);
+        if (existingIdx >= 0) {
+          this.feedSources[existingIdx] = fs;
+        } else {
+          this.feedSources.push(fs);
+        }
+        touchedFeedIds.add(fs.id);
+      }
 
       // Merge collections and queue sync deltas
       const touchedCollectionIds = new Set<string>();
@@ -5854,6 +6094,16 @@ export class LocalStoreEngine {
         this.pendingDeltas.push(delta);
       }
 
+      for (const feedSource of this.feedSources) {
+        if (!touchedFeedIds.has(feedSource.id)) continue;
+        const delta = this.mutationLog.recordFeedSourceMutation({
+          feedSource,
+          masterKey: this.masterKey,
+          deviceId: this.deviceId,
+        });
+        this.pendingDeltas.push(delta);
+      }
+
       this.bookmarks = this.bookmarks.map((b) => {
         if (!touchedBookmarkIds.has(b.id) || b.deletedAt || this.mutationLog.isDeleted(b.id)) {
           return b;
@@ -5893,6 +6143,7 @@ export class LocalStoreEngine {
       this.persistBookmarks();
       this.persist('collections', this.collections);
       this.persist('tags', this.tags);
+      this.persist('feedSources', this.feedSources);
       this.persistTombstones();
       this.persist('pendingDeltas', this.pendingDeltas);
 
@@ -5933,6 +6184,7 @@ export class LocalStoreEngine {
     this.persistBookmarks();
     this.persist('collections', this.collections);
     this.persist('tags', this.tags);
+    this.persist('feedSources', this.feedSources);
     this.persist('pendingDeltas', this.pendingDeltas);
     this.notify();
     return prevCount - this.bookmarks.length;

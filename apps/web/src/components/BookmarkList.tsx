@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkCard } from './BookmarkCard.js';
 import { confirmAction } from './ConfirmDialog.js';
-import { MOSAICS_ENABLED } from '../config/features.js';
+import { MOSAICS_ENABLED, RSS_ENABLED } from '../config/features.js';
+import { FeedPanel } from './FeedPanel.js';
 import { BookmarkGalleryCard, BookmarkTableView } from './BookmarkViews.js';
 import type { Bookmark, Collection } from '@tessera/schemas';
 import {
@@ -25,6 +26,7 @@ import {
   Pin,
   Plus,
   RotateCcw,
+  Rss,
   Share2,
   SlidersHorizontal,
   Star,
@@ -118,6 +120,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const storeSelectedCollectionId = useLibraryStore((s) => s.selectedCollectionId);
   const storeSelectedTag = useLibraryStore((s) => s.selectedTag);
   const storeCollections = useLibraryStore((s) => s.collections);
+  const storeFeedSources = useLibraryStore((s) => s.feedSources);
   const storeBookmarks = useLibraryStore((s) => s.bookmarks);
   const storeIsVaultUnlocked = useLibraryStore((s) => s.isVaultUnlocked);
   const activeSection = useLibraryStore((s) => s.activeSection);
@@ -148,6 +151,90 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const viewLayout = props.viewLayout || storeViewLayout;
   const onOpenAddModal = props.onOpenAddModal || (() => storeOpenAddBookmarkModal(null));
   const collections = props.collections || storeCollections;
+  const [folderTab, setFolderTab] = useState<'bookmarks' | 'feeds'>('bookmarks');
+
+  useEffect(() => {
+    setFolderTab('bookmarks');
+  }, [storeSelectedCollectionId]);
+
+  const activeFolder = useMemo(
+    () =>
+      storeSelectedCollectionId && activeSection !== 'vault' && props.bookmarks === undefined
+        ? collections.find((c) => c.id === storeSelectedCollectionId) ?? null
+        : null,
+    [storeSelectedCollectionId, activeSection, props.bookmarks, collections],
+  );
+  const activeFolderFeeds = useMemo(
+    () =>
+      activeFolder && RSS_ENABLED
+        ? storeFeedSources.filter((f) => f.folderId === activeFolder.id)
+        : [],
+    [activeFolder, storeFeedSources],
+  );
+  const isFeedOnlyFolder = Boolean(RSS_ENABLED && activeFolder?.folderKind === 'feed');
+  const folderSwitchBar =
+    RSS_ENABLED && activeFolder && !isFeedOnlyFolder ? (
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '10px 28px 0 28px',
+          gap: '10px',
+        }}
+      >
+        <div
+          role="tablist"
+          aria-label="Folder view"
+          style={{
+            display: 'inline-flex',
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-sm)',
+            padding: '2px',
+          }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={folderTab === 'bookmarks'}
+            onClick={() => setFolderTab('bookmarks')}
+            style={{
+              padding: '4px 10px',
+              borderRadius: '4px',
+              fontSize: '12px',
+              fontWeight: 500,
+              background: folderTab === 'bookmarks' ? 'var(--surface-active)' : 'transparent',
+              color: folderTab === 'bookmarks' ? 'var(--text-primary)' : 'var(--text-muted)',
+              cursor: 'pointer',
+            }}
+          >
+            Bookmarks ({items.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={folderTab === 'feeds'}
+            onClick={() => setFolderTab('feeds')}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '4px 10px',
+              borderRadius: '4px',
+              fontSize: '12px',
+              fontWeight: 500,
+              background: folderTab === 'feeds' ? 'var(--surface-active)' : 'transparent',
+              color: folderTab === 'feeds' ? 'var(--text-primary)' : 'var(--text-muted)',
+              cursor: 'pointer',
+            }}
+          >
+            <Rss size={11} style={{ color: 'var(--accent)' }} />
+            <span>Feeds ({activeFolderFeeds.length})</span>
+          </button>
+        </div>
+      </div>
+    ) : null;
   const isTrashView =
     props.bookmarks === undefined
       ? storeViewFilter === 'trash'
@@ -355,8 +442,19 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
     })();
   };
 
+  if (activeFolder && (isFeedOnlyFolder || folderTab === 'feeds')) {
+    return (
+      <div className="bookmark-list-wrapper">
+        {folderSwitchBar}
+        <FeedPanel folderId={activeFolder.id} />
+      </div>
+    );
+  }
+
   if (items.length === 0) {
     return (
+      <div className="bookmark-list-wrapper">
+        {folderSwitchBar}
       <div
         style={{
           display: 'flex',
@@ -444,6 +542,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
             <span>Add Bookmark</span>
           </button>
         )}
+      </div>
       </div>
     );
   }
@@ -1090,6 +1189,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
 
   return (
     <div className="bookmark-list-wrapper">
+      {folderSwitchBar}
       {selectionToolbar}
       <div
         ref={masonryContainerRef}

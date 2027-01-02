@@ -260,18 +260,46 @@ async function assertPublicDns(hostname: string): Promise<void> {
   }
 }
 
+export class UpstreamBodyTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`Upstream response exceeded ${maxBytes} bytes`);
+    this.name = 'UpstreamBodyTooLargeError';
+  }
+}
+
+export interface BoundedFetchOptions {
+  userAgent: string;
+  accept: string;
+  stopAtHeadClose: boolean;
+  allowedContentTypes?: string[];
+  maxBytes?: number;
+  rejectOnOverflow?: boolean;
+  extraHeaders?: Record<string, string>;
+}
+
+export interface BoundedFetchResult {
+  finalUrl: string;
+  contentType: string;
+  html: string;
+  statusCode: number;
+  etag?: string;
+  lastModified?: string;
+}
+
 async function readBoundedWebStream(
   response: Response,
   contentType: string,
   stopAtHeadClose: boolean,
+  maxBytes: number = UNFURL_MAX_DECOMPRESSED_BYTES,
+  rejectOnOverflow: boolean = false,
 ): Promise<string> {
   if (!response.body || typeof response.body.getReader !== 'function') {
     const raw = Buffer.from(await response.arrayBuffer());
-    const sliced =
-      raw.byteLength > UNFURL_MAX_DECOMPRESSED_BYTES
-        ? raw.subarray(0, UNFURL_MAX_DECOMPRESSED_BYTES)
-        : raw;
-    return contentType.includes('application/json')
+    if (rejectOnOverflow && raw.byteLength > maxBytes) {
+      throw new UpstreamBodyTooLargeError(maxBytes);
+    }
+    const sliced = raw.byteLength > maxBytes ? raw.subarray(0, maxBytes) : raw;
+    return contentType.includes('application/json') || contentType.includes('xml')
       ? sliced.toString('utf-8')
       : decodeHtmlBuffer(sliced, contentType);
   }
@@ -281,18 +309,23 @@ async function readBoundedWebStream(
   let total = 0;
 
   try {
-    while (total < UNFURL_MAX_DECOMPRESSED_BYTES) {
+    while (true) {
       const { done, value } = await reader.read();
       if (done || !value) break;
-      const remaining = UNFURL_MAX_DECOMPRESSED_BYTES - total;
-      const piece = value.byteLength <= remaining ? value : value.subarray(0, remaining);
-      chunks.push(piece);
-      total += piece.byteLength;
-      if (piece.byteLength < value.byteLength) {
+      const remaining = maxBytes - total;
+      if (value.byteLength > remaining) {
+        if (rejectOnOverflow) {
+          await reader.cancel().catch(() => {});
+          throw new UpstreamBodyTooLargeError(maxBytes);
+        }
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
         await reader.cancel().catch(() => {});
         break;
       }
-      if (stopAtHeadClose && total >= 16_384 && /<\/head\s*>/i.test(Buffer.from(piece).toString('latin1'))) {
+      chunks.push(value);
+      total += value.byteLength;
+      if (stopAtHeadClose && total >= 16_384 && /<\/head\s*>/i.test(Buffer.from(value).toString('latin1'))) {
         await reader.cancel().catch(() => {});
         break;
       }
@@ -302,7 +335,7 @@ async function readBoundedWebStream(
   }
 
   const merged = Buffer.concat(chunks);
-  return contentType.includes('application/json')
+  return contentType.includes('application/json') || contentType.includes('xml')
     ? merged.toString('utf-8')
     : decodeHtmlBuffer(merged, contentType);
 }
@@ -310,10 +343,17 @@ async function readBoundedWebStream(
 async function fetchBoundedBodyOnce(
   target: URL,
   deadlineMs: number,
-  options: { userAgent: string; accept: string; stopAtHeadClose: boolean },
+  options: BoundedFetchOptions,
 ): Promise<
   | { kind: 'redirect'; location: string }
-  | { kind: 'ok'; contentType: string; body: string; statusCode: number }
+  | {
+      kind: 'ok';
+      contentType: string;
+      body: string;
+      statusCode: number;
+      etag?: string;
+      lastModified?: string;
+    }
 > {
   await assertPublicDns(target.hostname);
 
@@ -332,11 +372,14 @@ async function fetchBoundedBodyOnce(
         'User-Agent': options.userAgent,
         Accept: options.accept,
         'Accept-Language': 'en-US,en;q=0.9',
+        ...(options.extraHeaders ?? {}),
       },
     });
 
     const statusCode = res.status;
     const location = res.headers.get('location') ?? '';
+    const etag = res.headers.get('etag') ?? undefined;
+    const lastModified = res.headers.get('last-modified') ?? undefined;
     if (REDIRECT_STATUSES.has(statusCode) && location) {
       await res.body?.cancel?.().catch(() => {});
       return { kind: 'redirect', location };
@@ -345,33 +388,41 @@ async function fetchBoundedBodyOnce(
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     const isBinaryMedia =
       contentType.includes('application/pdf') || contentType.startsWith('image/');
-    if (statusCode < 200 || statusCode >= 300 || isBinaryMedia) {
+    if (statusCode === 304 || statusCode < 200 || statusCode >= 300 || isBinaryMedia) {
       await res.body?.cancel?.().catch(() => {});
-      return { kind: 'ok', contentType, body: '', statusCode };
+      return { kind: 'ok', contentType, body: '', statusCode, etag, lastModified };
     }
 
+    const allowedList = options.allowedContentTypes ?? [
+      'text/html',
+      'application/xhtml+xml',
+      'application/json',
+    ];
     const isAllowedText =
-      !contentType ||
-      contentType.includes('text/html') ||
-      contentType.includes('application/xhtml+xml') ||
-      contentType.includes('application/json');
+      !contentType || allowedList.some((allowed) => contentType.includes(allowed));
     if (!isAllowedText) {
       await res.body?.cancel?.().catch(() => {});
-      return { kind: 'ok', contentType, body: '', statusCode };
+      return { kind: 'ok', contentType, body: '', statusCode, etag, lastModified };
     }
 
-    const body = await readBoundedWebStream(res, contentType, options.stopAtHeadClose);
-    return { kind: 'ok', contentType, body, statusCode };
+    const body = await readBoundedWebStream(
+      res,
+      contentType,
+      options.stopAtHeadClose,
+      options.maxBytes ?? UNFURL_MAX_DECOMPRESSED_BYTES,
+      options.rejectOnOverflow ?? false,
+    );
+    return { kind: 'ok', contentType, body, statusCode, etag, lastModified };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function fetchPublicWithRedirects(
+export async function fetchPublicWithRedirects(
   initialUrl: URL,
   deadlineMs: number,
-  options: { userAgent: string; accept: string; stopAtHeadClose: boolean },
-): Promise<{ finalUrl: string; contentType: string; html: string; statusCode: number }> {
+  options: BoundedFetchOptions,
+): Promise<BoundedFetchResult> {
   let current = initialUrl;
 
   for (let hop = 0; hop <= UNFURL_MAX_REDIRECTS; hop++) {
@@ -385,6 +436,8 @@ async function fetchPublicWithRedirects(
         contentType: result.contentType,
         html: result.body,
         statusCode: result.statusCode,
+        ...(result.etag ? { etag: result.etag } : {}),
+        ...(result.lastModified ? { lastModified: result.lastModified } : {}),
       };
     }
 
@@ -492,7 +545,7 @@ async function fetchPublicHtmlWithRedirects(
   return best;
 }
 
-function setPrivacyHeaders(reply: FastifyReply): void {
+export function setPrivacyHeaders(reply: FastifyReply): void {
   reply.header('Cache-Control', 'no-store');
   reply.header('Referrer-Policy', 'no-referrer');
   reply.header('X-Robots-Tag', 'noindex, nofollow, noarchive');

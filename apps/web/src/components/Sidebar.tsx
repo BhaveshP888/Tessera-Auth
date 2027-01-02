@@ -10,6 +10,7 @@ import {
   Lock,
   Unlock,
   Radio,
+  Rss,
   ChevronDown,
   ChevronRight,
   Trash2,
@@ -17,7 +18,7 @@ import {
   MoreHorizontal,
   X,
 } from 'lucide-react';
-import type { Bookmark, Collection, Tag } from '@tessera/schemas';
+import type { Bookmark, Collection, CollectionFolderKind, Tag } from '@tessera/schemas';
 import {
   buildCollectionTree,
   getCollectionColor,
@@ -25,7 +26,7 @@ import {
 } from '@tessera/core';
 import { CollectionIcon } from './CollectionIcon.js';
 import { CollectionEditorModal } from './CollectionEditorModal.js';
-import { MOSAICS_ENABLED } from '../config/features.js';
+import { MOSAICS_ENABLED, RSS_ENABLED } from '../config/features.js';
 import {
   useLibraryStore,
   useBookmarkCounts,
@@ -60,11 +61,12 @@ export interface SidebarProps {
     parentId?: string | null,
     description?: string,
     icon?: string,
+    folderKind?: CollectionFolderKind,
   ) => void;
   onUpdateCollection?: (
     id: string,
     updates: Partial<
-      Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder'>
+      Pick<Collection, 'name' | 'color' | 'description' | 'parentId' | 'sortOrder' | 'folderKind'>
     > & { icon?: string | null },
   ) => void;
   onDeleteCollection?: (id: string) => void;
@@ -90,6 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
   const storeViewFilter = useLibraryStore((s) => s.viewFilter);
   const storeSetViewFilter = useLibraryStore((s) => s.setViewFilter);
   const storeCollections = useLibraryStore((s) => s.collections);
+  const storeFeedSources = useLibraryStore((s) => s.feedSources);
   const storeSelectedCollectionId = useLibraryStore((s) => s.selectedCollectionId);
   const storeSetSelectedCollectionId = useLibraryStore((s) => s.setSelectedCollectionId);
   const storeAddCollection = useLibraryStore((s) => s.addCollection);
@@ -707,6 +710,15 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {col.name}
             </span>
+            {RSS_ENABLED &&
+              col.folderKind !== 'feed' &&
+              storeFeedSources.some((f) => f.folderId === col.id) && (
+                <Rss
+                  size={10}
+                  aria-label="Has RSS feeds"
+                  style={{ color: 'var(--accent)', flexShrink: 0, opacity: 0.85 }}
+                />
+              )}
           </button>
 
           {bookmarkCount > 0 && (
@@ -1496,6 +1508,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 color: payload.color,
                 parentId: payload.parentId,
                 icon: payload.icon,
+                ...(payload.folderKind ? { folderKind: payload.folderKind } : {}),
               });
             } else {
               onAddCollection(
@@ -1504,6 +1517,7 @@ export const Sidebar: React.FC<SidebarProps> = (props) => {
                 payload.parentId,
                 payload.description,
                 payload.icon || undefined,
+                payload.folderKind,
               );
             }
           }}

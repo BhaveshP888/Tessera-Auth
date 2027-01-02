@@ -39,6 +39,7 @@ export type ViewLayout = 'grid' | 'gallery' | 'list' | 'table';
 
 const PREVIEW_IMAGES_KEY = 'tessera_show_previews';
 const PREVIEW_PROXY_KEY = 'tessera_use_preview_proxy';
+const RSS_PROXY_KEY = 'tessera_use_rss_proxy';
 const VIEW_LAYOUT_KEY = 'tessera_view_layout';
 const VALID_VIEW_LAYOUTS = new Set<ViewLayout>(['grid', 'gallery', 'list', 'table']);
 
@@ -73,6 +74,15 @@ const getInitialUsePreviewProxy = (): boolean => {
   }
 };
 
+const getInitialUseRssProxy = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(RSS_PROXY_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
 export interface UIState {
   isSidebarOpen: boolean;
   viewLayout: ViewLayout;
@@ -87,6 +97,7 @@ export interface UIState {
   monoFont: TesseraMonoFontId;
   showPreviewImages: boolean;
   usePreviewProxy: boolean;
+  useRssProxy: boolean;
 
   // Actions
   toggleSidebar: () => void;
@@ -105,6 +116,7 @@ export interface UIState {
   setMonoFont: (font: TesseraMonoFontId) => void;
   setShowPreviewImages: (show: boolean) => void;
   setUsePreviewProxy: (enabled: boolean) => void;
+  setUseRssProxy: (enabled: boolean) => void;
   hydrateFromSyncedPreferences: (prefs: UserPreferences) => void;
 }
 
@@ -141,6 +153,7 @@ export const useUIStore = create<UIState>()((set) => ({
   monoFont: initialMonoFont,
   showPreviewImages: getInitialShowPreviews(),
   usePreviewProxy: getInitialUsePreviewProxy(),
+  useRssProxy: getInitialUseRssProxy(),
 
   toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
   setSidebarOpen: (isSidebarOpen) => set({ isSidebarOpen }),
@@ -214,6 +227,15 @@ export const useUIStore = create<UIState>()((set) => ({
     set({ usePreviewProxy });
     preferenceSyncListener?.({ usePreviewProxy });
   },
+  setUseRssProxy: (useRssProxy) => {
+    try {
+      localStorage.setItem(RSS_PROXY_KEY, useRssProxy ? '1' : '0');
+    } catch {
+      // Ignore storage access errors.
+    }
+    set({ useRssProxy });
+    preferenceSyncListener?.({ useRssProxy });
+  },
   hydrateFromSyncedPreferences: (prefs) => {
     set((state) => {
       const next: Partial<UIState> = {};
@@ -260,6 +282,17 @@ export const useUIStore = create<UIState>()((set) => ({
           // Ignore storage access errors.
         }
         next.usePreviewProxy = prefs.usePreviewProxy;
+      }
+      if (
+        typeof prefs.useRssProxy === 'boolean' &&
+        prefs.useRssProxy !== state.useRssProxy
+      ) {
+        try {
+          localStorage.setItem(RSS_PROXY_KEY, prefs.useRssProxy ? '1' : '0');
+        } catch {
+          // Ignore storage access errors.
+        }
+        next.useRssProxy = prefs.useRssProxy;
       }
       return Object.keys(next).length > 0 ? next : state;
     });

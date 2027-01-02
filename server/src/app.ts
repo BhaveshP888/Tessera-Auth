@@ -18,7 +18,8 @@ import { createCacheStore, type ICacheStore } from './cache/redis.js';
 import { createBlobStorage, type IBlobStorage } from './storage/r2.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import { registerMosaicRoutes } from './mosaics/routes.js';
-import { registerUnfurlRoutes } from './unfurl/routes.js';
+import { registerUnfurlRoutes, type BoundedFetchResult } from './unfurl/routes.js';
+import { registerRssRoutes } from './rss/routes.js';
 import { registerArchiveJobRoutes } from './archive/routes.js';
 import { verifyActiveAccessToken } from './auth/session.js';
 import {
@@ -59,6 +60,10 @@ export interface BuildServerOptions {
   enableSseSync?: boolean;
   /** Enables /api/unfurl metadata proxy (defaults to ENABLE_UNFURL_PROXY !== 'false'). */
   enableUnfurlProxy?: boolean;
+  /** Enables /api/rss/fetch CORS proxy (defaults to ENABLE_RSS_PROXY === 'true'). */
+  enableRssProxy?: boolean;
+  /** Optional test seam overriding outbound RSS fetching. */
+  rssFetchOverride?: (url: string, headers: Record<string, string>) => Promise<BoundedFetchResult>;
   /** Enables /api/archive/jobs queue & worker endpoints (defaults to ENABLE_ARCHIVE_QUEUE === 'true'). */
   enableArchiveQueue?: boolean;
   /** Optional worker secret override for testing archive worker endpoints. */
@@ -73,6 +78,7 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     (options.blobStorage !== undefined || process.env['ENABLE_R2_BLOBS'] === 'true');
   const sseSyncEnabled = options.enableSseSync ?? process.env['ENABLE_SSE_SYNC'] !== 'false';
   const unfurlProxyEnabled = options.enableUnfurlProxy ?? process.env['ENABLE_UNFURL_PROXY'] !== 'false';
+  const rssProxyEnabled = options.enableRssProxy ?? process.env['ENABLE_RSS_PROXY'] === 'true';
   const archiveQueueEnabled =
     options.enableArchiveQueue ?? process.env['ENABLE_ARCHIVE_QUEUE'] === 'true';
   const blobStorage = !r2BlobsEnabled
@@ -770,6 +776,15 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       getAuthenticatedUser: getAuthenticatedUserFromHeader,
       enforceUserRateLimit,
       fetchHtmlOverride: options.unfurlFetchOverride,
+    });
+  }
+
+  // Opt-in stateless, zero-retention RSS/Atom fetch proxy (disabled unless ENABLE_RSS_PROXY=true)
+  if (rssProxyEnabled) {
+    registerRssRoutes(app, {
+      getAuthenticatedUser: getAuthenticatedUserFromHeader,
+      enforceUserRateLimit,
+      fetchFeedOverride: options.rssFetchOverride,
     });
   }
 

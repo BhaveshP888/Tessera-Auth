@@ -36,6 +36,16 @@ export function deriveBookmarkIdFromKey(idempotencyKey: string): string {
 }
 
 /**
+ * Derives a deterministic, device-independent feed source ID from the normalized feed URL.
+ * Uses the `fs-` prefix so tombstone routing never collides with `t-`, `c-`, or bookmark UUIDs.
+ */
+export function deriveFeedSourceId(url: string): string {
+  const normalized = url.trim().toLowerCase();
+  const digest = sha256(encoder.encode(`tessera-feed:${normalized}`));
+  return `fs-${uint8ArrayToHex(digest).slice(0, 12)}`;
+}
+
+/**
  * Computes a keyed deterministic delta ID so repeated `forceFullPush` / Resync runs on
  * unchanged records deduplicate cleanly via `(user_id, delta_id)` on the server without
  * exposing key material or entity contents.

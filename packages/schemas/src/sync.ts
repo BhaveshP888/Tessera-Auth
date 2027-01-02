@@ -9,6 +9,7 @@ export const SyncEntityTypeSchema = z.enum([
   'bookmark_patch',
   'tag',
   'collection',
+  'feed_source',
   'tombstone',
   'vault_config',
   'user_prefs',
@@ -26,6 +27,7 @@ export const UserPreferencesSchema = z.object({
   viewLayout: z.enum(['grid', 'gallery', 'list', 'table']).optional(),
   showPreviewImages: z.boolean().optional(),
   usePreviewProxy: z.boolean().optional(),
+  useRssProxy: z.boolean().optional(),
   updatedAt: z.string().datetime().optional(),
   hlc: HlcTimestampSchema.optional(),
 });

@@ -41,6 +41,9 @@ export const TagSchema = z.object({
 });
 export type Tag = z.infer<typeof TagSchema>;
 
+export const CollectionFolderKindSchema = z.enum(['bookmarks', 'feed']);
+export type CollectionFolderKind = z.infer<typeof CollectionFolderKindSchema>;
+
 /**
  * Collection / Folder model schema.
  */
@@ -50,6 +53,7 @@ export const CollectionSchema = z.object({
   description: z.string().max(512).optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#1e3a5f'),
   icon: z.string().max(32).optional(),
+  folderKind: CollectionFolderKindSchema.optional(),
   parentId: z.string().min(1).nullable().default(null),
   sortOrder: z.number().int().default(0),
   createdAt: z.string().datetime(),
