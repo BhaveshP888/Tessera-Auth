@@ -18,10 +18,12 @@ import {
   ShieldCheck,
   Trash2,
   AtSign,
+  Upload,
 } from 'lucide-react';
 import { useAuthStore } from '../store/useAuthStore.js';
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
+import { isSafeAvatarDataUrl, processAvatarImageFile } from '../utils/avatar-image.js';
 
 type AccountTab = 'profile' | 'security' | 'devices' | 'danger';
 
@@ -607,8 +609,8 @@ export const ManageAccountModal: React.FC = () => {
               <div style={{ ...cardStyle, flexDirection: 'row', alignItems: 'center', gap: '14px' }}>
                 <div
                   style={{
-                    width: '44px',
-                    height: '44px',
+                    width: '48px',
+                    height: '48px',
                     borderRadius: '50%',
                     background: 'var(--accent)',
                     color: 'var(--accent-contrast)',
@@ -618,9 +620,19 @@ export const ManageAccountModal: React.FC = () => {
                     fontSize: '18px',
                     fontWeight: 700,
                     flexShrink: 0,
+                    overflow: 'hidden',
+                    border: '1px solid var(--border)',
                   }}
                 >
-                  {(user.username || user.email).charAt(0).toUpperCase()}
+                  {isSafeAvatarDataUrl(user.avatarUrl) ? (
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.username ? `@${user.username}` : 'User avatar'}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    (user.username || user.email).charAt(0).toUpperCase()
+                  )}
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)' }}>
@@ -629,6 +641,91 @@ export const ManageAccountModal: React.FC = () => {
                   <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                     {bookmarksCount} bookmarks · {collectionsCount} folders · Joined{' '}
                     {new Date(user.createdAt).toLocaleDateString()}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', flexWrap: 'wrap' }}>
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        padding: '3px 8px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--surface-elevated)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                        fontSize: '11px',
+                        fontWeight: 500,
+                        cursor: isBusy ? 'wait' : 'pointer',
+                      }}
+                    >
+                      <Upload size={11} />
+                      <span>{user.avatarUrl ? 'Change Photo' : 'Upload Photo'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        disabled={isBusy}
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          void (async () => {
+                            setErrorMessage(null);
+                            setStatusMessage(null);
+                            setIsBusy(true);
+                            try {
+                              const processed = await processAvatarImageFile(file);
+                              if (!processed.success) {
+                                setErrorMessage(processed.error);
+                                return;
+                              }
+                              const res = await useAuthStore.getState().updateAvatar(processed.dataUrl);
+                              if (!res.success) {
+                                setErrorMessage(res.error || 'Could not save avatar.');
+                              } else {
+                                setStatusMessage('Avatar updated (EXIF metadata stripped).');
+                              }
+                            } finally {
+                              setIsBusy(false);
+                            }
+                          })();
+                        }}
+                      />
+                    </label>
+                    {user.avatarUrl && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          void (async () => {
+                            setErrorMessage(null);
+                            setStatusMessage(null);
+                            setIsBusy(true);
+                            try {
+                              const res = await useAuthStore.getState().updateAvatar(null);
+                              if (!res.success) {
+                                setErrorMessage(res.error || 'Could not remove avatar.');
+                              } else {
+                                setStatusMessage('Avatar removed.');
+                              }
+                            } finally {
+                              setIsBusy(false);
+                            }
+                          })();
+                        }}
+                        style={{
+                          padding: '3px 8px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'transparent',
+                          border: '1px solid var(--border)',
+                          color: 'var(--text-muted)',
+                          fontSize: '11px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Remove
+                      </button>
+                    )}
                   </div>
                 </div>
                 <span

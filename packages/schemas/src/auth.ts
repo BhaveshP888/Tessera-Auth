@@ -15,6 +15,24 @@ export const UsernameSchema = z
   );
 export type Username = z.infer<typeof UsernameSchema>;
 
+export const MAX_AVATAR_DATA_URI_LENGTH = 32_000;
+
+/**
+ * Validated raster-only avatar data URI (no SVG, no external tracking URLs).
+ */
+export const AvatarDataUriSchema = z
+  .string()
+  .max(MAX_AVATAR_DATA_URI_LENGTH, 'Avatar image is too large (max ~24 KB compressed)')
+  .regex(
+    /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/,
+    'Avatar must be a base64 WebP, JPEG, or PNG image',
+  );
+
+export const UpdateAvatarRequestSchema = z.object({
+  avatarUrl: AvatarDataUriSchema.nullable(),
+});
+export type UpdateAvatarRequest = z.infer<typeof UpdateAvatarRequestSchema>;
+
 /**
  * User representation returned to the client.
  */
@@ -22,6 +40,7 @@ export const UserSchema = z.object({
   id: z.string().uuid(),
   email: z.string().email(),
   username: UsernameSchema.nullable().optional(),
+  avatarUrl: AvatarDataUriSchema.nullable().optional(),
   kdfVersion: z.number().int().min(1).max(2).optional(),
   totpEnabled: z.boolean(),
   recoveryEmail: z.string().email().nullable().optional(),

@@ -59,6 +59,9 @@ export interface AuthState {
     username: string | null,
     currentPassword: string,
   ) => Promise<{ success: boolean; error?: string }>;
+  updateAvatar: (
+    avatarUrl: string | null,
+  ) => Promise<{ success: boolean; error?: string }>;
   sendEmailChangeOtp: (
     newEmail: string,
     currentPassword: string,
@@ -447,6 +450,39 @@ export const useAuthStore = create<AuthState>()((set, get) => {
         set({ user: res.user });
       }
       return { success: res.success, error: res.error };
+    },
+
+    updateAvatar: async (avatarUrl) => {
+      const token = engine.getAuthToken();
+      const baseUrl = engine.getSyncServerUrl().replace(/\/+$/, '');
+      if (!token || !baseUrl) {
+        return { success: false, error: 'Sign in to update your avatar.' };
+      }
+      try {
+        const res = await fetch(`${baseUrl}/api/auth/avatar`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ avatarUrl }),
+        });
+        const body = (await res.json().catch(() => ({}))) as {
+          success?: boolean;
+          user?: User;
+          error?: string;
+        };
+        if (!res.ok || !body.user) {
+          return { success: false, error: body.error ?? `Avatar update failed (${res.status}).` };
+        }
+        set({ user: body.user });
+        return { success: true };
+      } catch (err) {
+        return {
+          success: false,
+          error: err instanceof Error ? err.message : 'Network error updating avatar.',
+        };
+      }
     },
 
     sendEmailChangeOtp: async (newEmail, currentPassword) => {

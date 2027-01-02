@@ -11,6 +11,7 @@ import {
   RefreshTokenRequestSchema,
   ChangePasswordRequestSchema,
   SetUsernameRequestSchema,
+  UpdateAvatarRequestSchema,
   SendEmailChangeOtpRequestSchema,
   ChangeEmailRequestSchema,
   SendRecoveryEmailOtpRequestSchema,
@@ -82,6 +83,7 @@ function formatUserProfile(user: DbUser): User {
     id: user.id,
     email: user.email,
     username: user.username ?? null,
+    avatarUrl: user.avatar_url ?? null,
     kdfVersion: Number(user.kdf_version ?? 1) === 2 ? 2 : 1,
     totpEnabled: Boolean(user.totp_enabled),
     recoveryEmail: user.recovery_email ?? null,
@@ -1179,6 +1181,33 @@ export const registerAuthRoutes = (
         throw err;
       }
 
+      const updated = await db.getUserById(user.id);
+      return reply.send({ success: true, user: updated ? formatUserProfile(updated) : null });
+    },
+  );
+
+  // 11.5 Update or clear profile avatar (raster WebP/JPEG/PNG data URI only, no SVG/URLs)
+  app.put(
+    '/api/auth/avatar',
+    { preHandler: [requireAuth] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const { userId } = request.authContext!;
+      const user = await db.getUserById(userId);
+      if (!user) return reply.status(404).send({ error: 'User not found.' });
+
+      const hits = await cache.incrementRateLimit(`rl:auth:avatar:${user.id}`, 60);
+      if (hits > 20) {
+        return reply.status(429).send({ error: 'Too many avatar updates. Please wait a minute.' });
+      }
+
+      const parsed = UpdateAvatarRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({
+          error: parsed.error.issues[0]?.message ?? 'Invalid avatar image payload.',
+        });
+      }
+
+      await db.updateUser(user.id, { avatar_url: parsed.data.avatarUrl });
       const updated = await db.getUserById(user.id);
       return reply.send({ success: true, user: updated ? formatUserProfile(updated) : null });
     },

@@ -4,6 +4,7 @@ export interface DbUser {
   id: string;
   email: string;
   username?: string | null;
+  avatar_url?: string | null;
   kdf_salt?: string | null;
   kdf_version?: number;
   auth_key_hash: string;
@@ -199,6 +200,7 @@ export interface ITesseraDatabase {
     updates: {
       email?: string;
       username?: string | null;
+      avatar_url?: string | null;
       kdf_salt?: string | null;
       kdf_version?: number;
       auth_key_hash?: string;

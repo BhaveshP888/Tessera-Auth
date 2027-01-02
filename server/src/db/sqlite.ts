@@ -106,6 +106,7 @@ export class TesseraDatabase implements ITesseraDatabase {
             id TEXT PRIMARY KEY,
             email TEXT UNIQUE NOT NULL,
             username TEXT,
+            avatar_url TEXT,
             kdf_salt TEXT,
             kdf_version INTEGER NOT NULL DEFAULT 1,
             auth_key_hash TEXT NOT NULL,
@@ -139,6 +140,7 @@ export class TesseraDatabase implements ITesseraDatabase {
         };
         await ensureColumn('users', 'token_version', 'INTEGER NOT NULL DEFAULT 0');
         await ensureColumn('users', 'username', 'TEXT');
+        await ensureColumn('users', 'avatar_url', 'TEXT');
         await ensureColumn('users', 'kdf_salt', 'TEXT');
         await ensureColumn('users', 'kdf_version', 'INTEGER NOT NULL DEFAULT 1');
         await ensureColumn('users', 'recovery_email', 'TEXT');
@@ -451,6 +453,7 @@ export class TesseraDatabase implements ITesseraDatabase {
     updates: {
       email?: string;
       username?: string | null;
+      avatar_url?: string | null;
       kdf_salt?: string | null;
       kdf_version?: number;
       auth_key_hash?: string;
@@ -479,6 +482,10 @@ export class TesseraDatabase implements ITesseraDatabase {
     if (updates.username !== undefined) {
       fields.push('username = ?');
       args.push(updates.username ? updates.username.toLowerCase().trim() : null);
+    }
+    if (updates.avatar_url !== undefined) {
+      fields.push('avatar_url = ?');
+      args.push(updates.avatar_url);
     }
     if (updates.kdf_salt !== undefined) {
       fields.push('kdf_salt = ?');

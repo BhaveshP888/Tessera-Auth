@@ -23,6 +23,7 @@ import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore, type ViewLayout } from '../store/useUIStore.js';
 import { useAuthStore } from '../store/useAuthStore.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
+import { isSafeAvatarDataUrl } from '../utils/avatar-image.js';
 
 export interface HeaderProps {
   searchQuery?: string;
@@ -693,9 +694,19 @@ export const Header: React.FC<HeaderProps> = (props) => {
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
+                  overflow: 'hidden',
+                  flexShrink: 0,
                 }}
               >
-                {(user.username || user.email).charAt(0).toUpperCase()}
+                {isSafeAvatarDataUrl(user.avatarUrl) ? (
+                  <img
+                    src={user.avatarUrl}
+                    alt={user.username ? `@${user.username}` : 'User avatar'}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                ) : (
+                  (user.username || user.email).charAt(0).toUpperCase()
+                )}
               </div>
               <span
                 className="hide-on-mobile"

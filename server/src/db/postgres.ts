@@ -31,6 +31,7 @@ function mapUserRow(row: Record<string, unknown>): DbUser {
     id: String(row['id']),
     email: String(row['email']),
     username: row['username'] != null ? String(row['username']) : null,
+    avatar_url: row['avatar_url'] != null ? String(row['avatar_url']) : null,
     kdf_salt: row['kdf_salt'] != null ? String(row['kdf_salt']) : null,
     kdf_version: row['kdf_version'] !== undefined ? Number(row['kdf_version']) : 1,
     auth_key_hash: String(row['auth_key_hash']),
@@ -253,6 +254,7 @@ export class PostgresDatabase implements ITesseraDatabase {
     updates: {
       email?: string;
       username?: string | null;
+      avatar_url?: string | null;
       kdf_salt?: string | null;
       kdf_version?: number;
       auth_key_hash?: string;
@@ -282,6 +284,9 @@ export class PostgresDatabase implements ITesseraDatabase {
     if (updates.email !== undefined) push('email', updates.email.toLowerCase().trim());
     if (updates.username !== undefined) {
       push('username', updates.username ? updates.username.toLowerCase().trim() : null);
+    }
+    if (updates.avatar_url !== undefined) {
+      push('avatar_url', updates.avatar_url);
     }
     if (updates.kdf_salt !== undefined) push('kdf_salt', updates.kdf_salt);
     if (updates.kdf_version !== undefined) push('kdf_version', updates.kdf_version);

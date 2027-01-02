@@ -223,9 +223,18 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
               alignItems: 'center',
               justifyContent: 'center',
               flexShrink: 0,
+              overflow: 'hidden',
             }}
           >
-            <UserIcon size={14} />
+            {user?.avatarUrl && /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/.test(user.avatarUrl) ? (
+              <img
+                src={user.avatarUrl}
+                alt={user.username ? `@${user.username}` : 'User avatar'}
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+            ) : (
+              <UserIcon size={14} />
+            )}
           </div>
           <div style={{ minWidth: 0 }}>
             <div
