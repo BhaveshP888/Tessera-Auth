@@ -12,10 +12,9 @@ export async function verifyActiveAccessToken(
   const payload = verifyAccessToken(token);
   if (!payload) return null;
 
-  const user = await db.getUserById(payload.sub);
-  if (!user) return null;
+  const currentVersion = await db.getUserTokenVersion(payload.sub);
+  if (currentVersion === null) return null;
 
-  const currentVersion = Number(user.token_version ?? 0);
   const tokenVersion = Number(payload.ver ?? 0);
   if (tokenVersion !== currentVersion) {
     return null;

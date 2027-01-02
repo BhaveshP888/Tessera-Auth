@@ -349,28 +349,44 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     const fileRecordByKey = new Map(storedFileRecords.map((record) => [record.blob_key, record]));
 
     if (blobStorage && typeof blobStorage.headObject === 'function') {
+      const headObject = blobStorage.headObject.bind(blobStorage);
+      const MAX_VERIFY_BLOBS = 100;
+      const HEAD_CONCURRENCY = 8;
+      if (uniqueFileKeys.length > MAX_VERIFY_BLOBS) {
+        return { ok: false, blobKey: uniqueFileKeys[MAX_VERIFY_BLOBS]! };
+      }
       const newlyVerifiedPendingKeys: string[] = [];
-      for (const fileKey of uniqueFileKeys) {
-        const fileRecord = fileRecordByKey.get(fileKey);
-        if (!fileRecord || fileRecord.status === 'deleted') {
-          return { ok: false, blobKey: fileKey };
-        }
-        const storageFileInfo = await blobStorage.headObject(fileKey);
-        if (!storageFileInfo) {
-          // Transient object-storage failure; ask client to retry rather than rejecting permanently.
-          return { ok: false, blobKey: fileKey, transient: true };
-        }
-        if (!storageFileInfo.exists) {
-          return { ok: false, blobKey: fileKey };
-        }
-        if (
-          storageFileInfo.contentLength !== undefined &&
-          storageFileInfo.contentLength !== fileRecord.byte_length
-        ) {
-          return { ok: false, blobKey: fileKey };
-        }
-        if (fileRecord.status === 'pending') {
-          newlyVerifiedPendingKeys.push(fileKey);
+      for (let i = 0; i < uniqueFileKeys.length; i += HEAD_CONCURRENCY) {
+        const batch = uniqueFileKeys.slice(i, i + HEAD_CONCURRENCY);
+        const results = await Promise.all(
+          batch.map(async (fileKey) => {
+            const fileRecord = fileRecordByKey.get(fileKey);
+            if (!fileRecord || fileRecord.status === 'deleted') {
+              return { ok: false as const, blobKey: fileKey };
+            }
+            const storageFileInfo = await headObject(fileKey);
+            if (!storageFileInfo) {
+              return { ok: false as const, blobKey: fileKey, transient: true };
+            }
+            if (!storageFileInfo.exists) {
+              return { ok: false as const, blobKey: fileKey };
+            }
+            if (
+              storageFileInfo.contentLength !== undefined &&
+              storageFileInfo.contentLength !== fileRecord.byte_length
+            ) {
+              return { ok: false as const, blobKey: fileKey };
+            }
+            return {
+              ok: true as const,
+              blobKey: fileKey,
+              isPending: fileRecord.status === 'pending',
+            };
+          }),
+        );
+        for (const r of results) {
+          if (!r.ok) return r;
+          if (r.isPending) newlyVerifiedPendingKeys.push(r.blobKey);
         }
       }
       return { ok: true, verifiedKeys: newlyVerifiedPendingKeys };
@@ -386,12 +402,12 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   };
 
   // Sync Relay: Push encrypted deltas (authentication required)
-  // Body limit accommodates bulk sync chunks (up to 500 deltas, client-capped at 2 MiB; server max 56 MiB).
+  // Body limit is 4 MiB (2× the client's 2 MiB chunk cap) to prevent OOM spikes on 512 MB containers.
   // Verify auth & rate limits in `onRequest` BEFORE Fastify buffers/parses.
   app.post(
     '/api/sync/push',
     {
-      bodyLimit: 56 * 1024 * 1024,
+      bodyLimit: 4 * 1024 * 1024,
       onRequest: async (request, reply) => {
         const authenticatedUser = await getAuthenticatedUserFromHeader(request.headers.authorization);
         if (!authenticatedUser) {
@@ -754,7 +770,8 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   });
 
   // Extension Registry
-  app.get('/api/registry/extensions', async () => {
+  app.get('/api/registry/extensions', async (_request, reply) => {
+    reply.header('Cache-Control', 'public, max-age=3600');
     return { extensions: extensionRegistry.listExtensions() };
   });
 

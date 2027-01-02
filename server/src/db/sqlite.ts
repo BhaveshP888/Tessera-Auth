@@ -448,6 +448,16 @@ export class TesseraDatabase implements ITesseraDatabase {
     return res.rows[0] as unknown as DbUser;
   }
 
+  public async getUserTokenVersion(id: string): Promise<number | null> {
+    await this.initTables();
+    const res = await this.client.execute({
+      sql: `SELECT token_version FROM users WHERE id = ?`,
+      args: [id],
+    });
+    if (res.rows.length === 0) return null;
+    return Number(res.rows[0]?.['token_version'] ?? 0);
+  }
+
   public async updateUser(
     id: string,
     updates: {

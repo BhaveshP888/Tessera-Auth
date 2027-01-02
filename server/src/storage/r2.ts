@@ -247,10 +247,14 @@ export async function runBlobGarbageCollection(
   if (candidates.length === 0) return 0;
 
   const deletedKeys: string[] = [];
-  for (const item of candidates) {
-    const ok = await storage.deleteObject(item.blob_key);
-    if (ok) {
-      deletedKeys.push(item.blob_key);
+  const GC_CONCURRENCY = 5;
+  for (let i = 0; i < candidates.length; i += GC_CONCURRENCY) {
+    const batch = candidates.slice(i, i + GC_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(async (item) => ((await storage.deleteObject(item.blob_key)) ? item.blob_key : null)),
+    );
+    for (const key of results) {
+      if (key) deletedKeys.push(key);
     }
   }
 

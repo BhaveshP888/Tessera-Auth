@@ -9,8 +9,29 @@ import {
 } from '@tessera/core';
 
 const UNFURL_TIMEOUT_MS = 10_000;
-const UNFURL_MAX_DECOMPRESSED_BYTES = 1_500_000;
+const UNFURL_MAX_DECOMPRESSED_BYTES = 512 * 1024;
 const UNFURL_MAX_REDIRECTS = 5;
+const MAX_CONCURRENT_OUTBOUND_FETCHES = 10;
+let activeOutboundFetches = 0;
+
+export class UpstreamConcurrencyLimitError extends Error {
+  constructor() {
+    super('Too many concurrent outbound fetch requests');
+    this.name = 'UpstreamConcurrencyLimitError';
+  }
+}
+
+export async function withOutboundFetchSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeOutboundFetches >= MAX_CONCURRENT_OUTBOUND_FETCHES) {
+    throw new UpstreamConcurrencyLimitError();
+  }
+  activeOutboundFetches++;
+  try {
+    return await fn();
+  } finally {
+    activeOutboundFetches--;
+  }
+}
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const PRIMARY_UA = 'TesseraMetadataPreview/1.0 (+https://tesserabm.pages.dev)';
 const SOCIAL_FALLBACK_UA =
@@ -282,6 +303,7 @@ export interface BoundedFetchResult {
   contentType: string;
   html: string;
   statusCode: number;
+  byteLength?: number;
   etag?: string;
   lastModified?: string;
 }
@@ -292,21 +314,24 @@ async function readBoundedWebStream(
   stopAtHeadClose: boolean,
   maxBytes: number = UNFURL_MAX_DECOMPRESSED_BYTES,
   rejectOnOverflow: boolean = false,
-): Promise<string> {
+): Promise<{ body: string; byteLength: number }> {
   if (!response.body || typeof response.body.getReader !== 'function') {
     const raw = Buffer.from(await response.arrayBuffer());
     if (rejectOnOverflow && raw.byteLength > maxBytes) {
       throw new UpstreamBodyTooLargeError(maxBytes);
     }
     const sliced = raw.byteLength > maxBytes ? raw.subarray(0, maxBytes) : raw;
-    return contentType.includes('application/json') || contentType.includes('xml')
-      ? sliced.toString('utf-8')
-      : decodeHtmlBuffer(sliced, contentType);
+    const body =
+      contentType.includes('application/json') || contentType.includes('xml')
+        ? sliced.toString('utf-8')
+        : decodeHtmlBuffer(sliced, contentType);
+    return { body, byteLength: sliced.byteLength };
   }
 
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let headTail = '';
 
   try {
     while (true) {
@@ -325,9 +350,13 @@ async function readBoundedWebStream(
       }
       chunks.push(value);
       total += value.byteLength;
-      if (stopAtHeadClose && total >= 16_384 && /<\/head\s*>/i.test(Buffer.from(value).toString('latin1'))) {
-        await reader.cancel().catch(() => {});
-        break;
+      if (stopAtHeadClose && total >= 16_384) {
+        const view = Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('latin1');
+        if (/<\/head\s*>/i.test(headTail + view)) {
+          await reader.cancel().catch(() => {});
+          break;
+        }
+        headTail = view.slice(-16);
       }
     }
   } finally {
@@ -335,9 +364,11 @@ async function readBoundedWebStream(
   }
 
   const merged = Buffer.concat(chunks);
-  return contentType.includes('application/json') || contentType.includes('xml')
-    ? merged.toString('utf-8')
-    : decodeHtmlBuffer(merged, contentType);
+  const body =
+    contentType.includes('application/json') || contentType.includes('xml')
+      ? merged.toString('utf-8')
+      : decodeHtmlBuffer(merged, contentType);
+  return { body, byteLength: merged.byteLength };
 }
 
 async function fetchBoundedBodyOnce(
@@ -350,6 +381,7 @@ async function fetchBoundedBodyOnce(
       kind: 'ok';
       contentType: string;
       body: string;
+      byteLength: number;
       statusCode: number;
       etag?: string;
       lastModified?: string;
@@ -390,7 +422,7 @@ async function fetchBoundedBodyOnce(
       contentType.includes('application/pdf') || contentType.startsWith('image/');
     if (statusCode === 304 || statusCode < 200 || statusCode >= 300 || isBinaryMedia) {
       await res.body?.cancel?.().catch(() => {});
-      return { kind: 'ok', contentType, body: '', statusCode, etag, lastModified };
+      return { kind: 'ok', contentType, body: '', byteLength: 0, statusCode, etag, lastModified };
     }
 
     const allowedList = options.allowedContentTypes ?? [
@@ -402,17 +434,17 @@ async function fetchBoundedBodyOnce(
       !contentType || allowedList.some((allowed) => contentType.includes(allowed));
     if (!isAllowedText) {
       await res.body?.cancel?.().catch(() => {});
-      return { kind: 'ok', contentType, body: '', statusCode, etag, lastModified };
+      return { kind: 'ok', contentType, body: '', byteLength: 0, statusCode, etag, lastModified };
     }
 
-    const body = await readBoundedWebStream(
+    const { body, byteLength } = await readBoundedWebStream(
       res,
       contentType,
       options.stopAtHeadClose,
       options.maxBytes ?? UNFURL_MAX_DECOMPRESSED_BYTES,
       options.rejectOnOverflow ?? false,
     );
-    return { kind: 'ok', contentType, body, statusCode, etag, lastModified };
+    return { kind: 'ok', contentType, body, byteLength, statusCode, etag, lastModified };
   } finally {
     clearTimeout(timer);
   }
@@ -423,42 +455,45 @@ export async function fetchPublicWithRedirects(
   deadlineMs: number,
   options: BoundedFetchOptions,
 ): Promise<BoundedFetchResult> {
-  let current = initialUrl;
+  return withOutboundFetchSlot(async () => {
+    let current = initialUrl;
 
-  for (let hop = 0; hop <= UNFURL_MAX_REDIRECTS; hop++) {
-    if (Date.now() >= deadlineMs) {
-      throw new Error('Upstream request timed out');
-    }
-    const result = await fetchBoundedBodyOnce(current, deadlineMs, options);
-    if (result.kind === 'ok') {
-      return {
-        finalUrl: current.toString(),
-        contentType: result.contentType,
-        html: result.body,
-        statusCode: result.statusCode,
-        ...(result.etag ? { etag: result.etag } : {}),
-        ...(result.lastModified ? { lastModified: result.lastModified } : {}),
-      };
-    }
-
-    if (hop === UNFURL_MAX_REDIRECTS) {
-      throw new Error('Too many redirects');
-    }
-    const resolvedNext = (() => {
-      try {
-        return new URL(result.location, current).toString();
-      } catch {
-        return '';
+    for (let hop = 0; hop <= UNFURL_MAX_REDIRECTS; hop++) {
+      if (Date.now() >= deadlineMs) {
+        throw new Error('Upstream request timed out');
       }
-    })();
-    const validatedNext = validatePublicTargetUrl(resolvedNext);
-    if (!validatedNext) {
-      throw new Error('Redirect blocked: non-public or unsupported destination');
-    }
-    current = validatedNext;
-  }
+      const result = await fetchBoundedBodyOnce(current, deadlineMs, options);
+      if (result.kind === 'ok') {
+        return {
+          finalUrl: current.toString(),
+          contentType: result.contentType,
+          html: result.body,
+          statusCode: result.statusCode,
+          byteLength: result.byteLength,
+          ...(result.etag ? { etag: result.etag } : {}),
+          ...(result.lastModified ? { lastModified: result.lastModified } : {}),
+        };
+      }
 
-  throw new Error('Too many redirects');
+      if (hop === UNFURL_MAX_REDIRECTS) {
+        throw new Error('Too many redirects');
+      }
+      const resolvedNext = (() => {
+        try {
+          return new URL(result.location, current).toString();
+        } catch {
+          return '';
+        }
+      })();
+      const validatedNext = validatePublicTargetUrl(resolvedNext);
+      if (!validatedNext) {
+        throw new Error('Redirect blocked: non-public or unsupported destination');
+      }
+      current = validatedNext;
+    }
+
+    throw new Error('Too many redirects');
+  });
 }
 
 async function tryFetchOEmbedMetadata(
@@ -645,6 +680,10 @@ export function registerUnfurlRoutes(app: FastifyInstance, deps: UnfurlRouteDeps
       const metadata: BackfillPageMetadata = parseHtmlMetadata(response.html, response.finalUrl);
       return { metadata, detectedKind: 'link' as const };
     } catch (error: unknown) {
+      if (error instanceof UpstreamConcurrencyLimitError) {
+        reply.header('Retry-After', '2');
+        return reply.status(503).send({ error: 'Preview proxy busy; retry shortly', errorCode: 'busy' });
+      }
       const msg = error instanceof Error ? error.message : 'Preview fetch failed';
       const rawCode =
         error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'

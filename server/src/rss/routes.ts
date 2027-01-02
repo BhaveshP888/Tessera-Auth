@@ -6,6 +6,7 @@ import {
 } from '@tessera/schemas';
 import {
   UpstreamBodyTooLargeError,
+  UpstreamConcurrencyLimitError,
   fetchPublicWithRedirects,
   setPrivacyHeaders,
   validatePublicTargetUrl,
@@ -14,7 +15,9 @@ import {
 
 const RSS_FETCH_TIMEOUT_MS = 10_000;
 const RSS_CACHE_TTL_MS = 15 * 60 * 1000;
-const RSS_CACHE_MAX_ENTRIES = 500;
+const RSS_CACHE_MAX_ENTRIES = 64;
+const RSS_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+const RSS_CACHE_MAX_ITEM_BYTES = 512 * 1024;
 const RSS_RATE_LIMIT_MAX = 60;
 const RSS_RATE_LIMIT_WINDOW_SEC = 60;
 const RSS_UA = 'TesseraRssReader/1.0 (+https://tesserabm.pages.dev)';
@@ -45,6 +48,7 @@ export interface RssRouteDeps {
 
 interface CacheEntry {
   expiresAt: number;
+  byteLength: number;
   finalUrl: string;
   contentType: string;
   xml: string;
@@ -68,15 +72,27 @@ function looksLikeXmlFeed(body: string): boolean {
  */
 export function registerRssRoutes(app: FastifyInstance, deps: RssRouteDeps): void {
   const memoryCache = new Map<string, CacheEntry>();
+  let totalCachedBytes = 0;
 
-  const pruneCacheIfNeeded = (now: number) => {
+  const deleteEntry = (key: string) => {
+    const existing = memoryCache.get(key);
+    if (!existing) return;
+    totalCachedBytes = Math.max(0, totalCachedBytes - existing.byteLength);
+    memoryCache.delete(key);
+  };
+
+  const pruneCacheIfNeeded = (now: number, incomingBytes: number) => {
     for (const [k, entry] of memoryCache) {
-      if (entry.expiresAt <= now) memoryCache.delete(k);
+      if (entry.expiresAt <= now) deleteEntry(k);
     }
-    while (memoryCache.size >= RSS_CACHE_MAX_ENTRIES) {
+    while (
+      memoryCache.size > 0 &&
+      (memoryCache.size >= RSS_CACHE_MAX_ENTRIES ||
+        totalCachedBytes + incomingBytes > RSS_CACHE_MAX_BYTES)
+    ) {
       const oldestKey = memoryCache.keys().next().value;
       if (!oldestKey) break;
-      memoryCache.delete(oldestKey);
+      deleteEntry(oldestKey);
     }
   };
 
@@ -113,6 +129,9 @@ export function registerRssRoutes(app: FastifyInstance, deps: RssRouteDeps): voi
     const now = Date.now();
     const cached = memoryCache.get(cacheKey);
     if (cached && cached.expiresAt > now) {
+      // Promote entry to MRU position for true LRU eviction.
+      memoryCache.delete(cacheKey);
+      memoryCache.set(cacheKey, cached);
       if (
         (parsed.data.etag && cached.etag && parsed.data.etag === cached.etag) ||
         (parsed.data.lastModified &&
@@ -171,7 +190,8 @@ export function registerRssRoutes(app: FastifyInstance, deps: RssRouteDeps): voi
         });
       }
 
-      if (Buffer.byteLength(response.html, 'utf-8') > FEED_MAX_XML_BYTES) {
+      const byteLength = response.byteLength ?? Buffer.byteLength(response.html, 'utf-8');
+      if (byteLength > FEED_MAX_XML_BYTES) {
         return reply.status(413).send({
           error: 'Feed exceeds the 1.5 MB size limit',
         });
@@ -186,15 +206,20 @@ export function registerRssRoutes(app: FastifyInstance, deps: RssRouteDeps): voi
         });
       }
 
-      pruneCacheIfNeeded(Date.now());
-      memoryCache.set(cacheKey, {
-        expiresAt: Date.now() + RSS_CACHE_TTL_MS,
-        finalUrl: response.finalUrl,
-        contentType: contentType || 'application/xml',
-        xml: response.html,
-        etag: response.etag,
-        lastModified: response.lastModified,
-      });
+      if (byteLength <= RSS_CACHE_MAX_ITEM_BYTES) {
+        deleteEntry(cacheKey);
+        pruneCacheIfNeeded(Date.now(), byteLength);
+        memoryCache.set(cacheKey, {
+          expiresAt: Date.now() + RSS_CACHE_TTL_MS,
+          byteLength,
+          finalUrl: response.finalUrl,
+          contentType: contentType || 'application/xml',
+          xml: response.html,
+          etag: response.etag,
+          lastModified: response.lastModified,
+        });
+        totalCachedBytes += byteLength;
+      }
 
       return {
         notModified: false,
@@ -207,6 +232,10 @@ export function registerRssRoutes(app: FastifyInstance, deps: RssRouteDeps): voi
     } catch (error: unknown) {
       if (error instanceof UpstreamBodyTooLargeError) {
         return reply.status(413).send({ error: 'Feed exceeds the 1.5 MB size limit' });
+      }
+      if (error instanceof UpstreamConcurrencyLimitError) {
+        reply.header('Retry-After', '2');
+        return reply.status(503).send({ error: 'RSS proxy busy; retry shortly' });
       }
       const msg = error instanceof Error ? error.message : 'Feed fetch failed';
       const isBlocked = /blocked|non-public|unsupported/i.test(msg);

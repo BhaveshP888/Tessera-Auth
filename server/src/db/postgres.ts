@@ -122,6 +122,7 @@ function mapBlobRow(row: Record<string, unknown>): DbUserBlob {
  */
 export class PostgresDatabase implements ITesseraDatabase {
   private readonly pool: Pool;
+  private schemaReadyCached = false;
 
   constructor(connectionString?: string) {
     const url = connectionString || process.env['DATABASE_URL'];
@@ -134,8 +135,9 @@ export class PostgresDatabase implements ITesseraDatabase {
     this.pool = new Pool({
       connectionString: pgConn.connectionString,
       max: Number(process.env['PG_POOL_MAX'] || 5),
-      idleTimeoutMillis: 20_000,
+      idleTimeoutMillis: 60_000,
       connectionTimeoutMillis: 10_000,
+      keepAlive: true,
       statement_timeout: Number.isFinite(statementTimeoutMs) && statementTimeoutMs > 0 ? statementTimeoutMs : 10_000,
       ssl: pgConn.ssl,
     });
@@ -160,18 +162,29 @@ export class PostgresDatabase implements ITesseraDatabase {
   }
 
   public async isSchemaReady(): Promise<boolean> {
+    if (this.schemaReadyCached) return true;
     try {
+      const required = [
+        '001_init.sql',
+        '002_blobs.sql',
+        '003_hardening.sql',
+        '004_blob_deletion.sql',
+        '005_account_profile_and_recovery.sql',
+        '006_mosaics.sql',
+        '007_mosaics_visibility.sql',
+        '008_archive_jobs.sql',
+        '009_user_avatar.sql',
+        '010_perf_indexes_and_changelog_bytes.sql',
+      ];
       const res = await this.pool.query(
         `SELECT version FROM schema_migrations WHERE version = ANY($1::text[])`,
-        [[
-          '001_init.sql',
-          '002_blobs.sql',
-          '003_hardening.sql',
-          '004_blob_deletion.sql',
-          '005_account_profile_and_recovery.sql',
-        ]],
+        [required],
       );
-      return res.rows.length >= 5;
+      if (res.rows.length >= required.length) {
+        this.schemaReadyCached = true;
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -247,6 +260,15 @@ export class PostgresDatabase implements ITesseraDatabase {
   public async getUserById(id: string): Promise<DbUser | null> {
     const res = await this.pool.query(`SELECT * FROM users WHERE id = $1`, [id]);
     return res.rows[0] ? mapUserRow(res.rows[0]) : null;
+  }
+
+  public async getUserTokenVersion(id: string): Promise<number | null> {
+    const res = await this.pool.query(
+      `SELECT token_version FROM users WHERE id = $1`,
+      [id],
+    );
+    if (res.rows.length === 0) return null;
+    return Number(res.rows[0]?.['token_version'] ?? 0);
   }
 
   public async updateUser(
@@ -664,10 +686,11 @@ export class PostgresDatabase implements ITesseraDatabase {
       );
 
       const stateRes = await client.query(
-        `SELECT latest_seq FROM user_sync_state WHERE user_id = $1 FOR UPDATE`,
+        `SELECT latest_seq, changelog_used_bytes FROM user_sync_state WHERE user_id = $1 FOR UPDATE`,
         [userId],
       );
       const currentLatestSeq = Number(stateRes.rows[0]?.['latest_seq'] ?? 0);
+      const usedBytes = Number(stateRes.rows[0]?.['changelog_used_bytes'] ?? 0);
 
       // Deduplicate within batch and against existing delta_ids for this user
       const uniqueBatch: SyncDelta[] = [];
@@ -719,13 +742,9 @@ export class PostgresDatabase implements ITesseraDatabase {
         byteLengths.push(buf.byteLength);
       }
 
-      // Enforce a per-user changelog storage quota to prevent unbounded growth
+      // Enforce a per-user changelog storage quota using the denormalized counter
+      // (avoids an O(N) SUM(byte_length) heap scan while holding the row lock).
       const quotaBytes = Number(process.env['SYNC_CHANGELOG_QUOTA_BYTES'] || 50 * 1024 * 1024);
-      const usageRes = await client.query(
-        `SELECT COALESCE(SUM(byte_length), 0)::bigint AS used FROM sync_changelog WHERE user_id = $1`,
-        [userId],
-      );
-      const usedBytes = Number(usageRes.rows[0]?.['used'] ?? 0);
       const incomingBytes = byteLengths.reduce((sum, n) => sum + n, 0);
       if (usedBytes + incomingBytes > quotaBytes) {
         await client.query('ROLLBACK');
@@ -757,10 +776,12 @@ export class PostgresDatabase implements ITesseraDatabase {
       await client.query(
         `
           UPDATE user_sync_state
-          SET latest_seq = $2, updated_at = NOW()
+          SET latest_seq = $2,
+              changelog_used_bytes = changelog_used_bytes + $3,
+              updated_at = NOW()
           WHERE user_id = $1
         `,
-        [userId, endSeq],
+        [userId, endSeq, incomingBytes],
       );
 
       await client.query('COMMIT');
@@ -905,15 +926,28 @@ export class PostgresDatabase implements ITesseraDatabase {
       }
 
       const delRes = await client.query(
-        `DELETE FROM sync_changelog WHERE user_id = $1 AND seq < $2`,
+        `WITH deleted AS (
+           DELETE FROM sync_changelog WHERE user_id = $1 AND seq < $2 RETURNING byte_length
+         )
+         SELECT COUNT(*)::int AS cnt, COALESCE(SUM(byte_length), 0)::bigint AS freed FROM deleted`,
         [params.userId, minRetainedSeq],
       );
+      const prunedCount = Number(delRes.rows[0]?.['cnt'] ?? 0);
+      const freedBytes = Number(delRes.rows[0]?.['freed'] ?? 0);
+      if (freedBytes > 0) {
+        await client.query(
+          `UPDATE user_sync_state
+           SET changelog_used_bytes = GREATEST(0, changelog_used_bytes - $2)
+           WHERE user_id = $1`,
+          [params.userId, freedBytes],
+        );
+      }
 
       await client.query('COMMIT');
       return {
         ok: true,
         minRetainedSeq,
-        prunedCount: delRes.rowCount ?? 0,
+        prunedCount,
       };
     } catch (err) {
       await client.query('ROLLBACK');

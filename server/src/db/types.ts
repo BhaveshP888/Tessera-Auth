@@ -195,6 +195,7 @@ export interface ITesseraDatabase {
   getUserByIdentifier(identifier: string): Promise<DbUser | null>;
   getUserByRecoveryEmail(email: string): Promise<DbUser | null>;
   getUserById(id: string): Promise<DbUser | null>;
+  getUserTokenVersion(id: string): Promise<number | null>;
   updateUser(
     id: string,
     updates: {

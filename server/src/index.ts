@@ -42,6 +42,7 @@ const start = async () => {
     });
     process.on('uncaughtException', (err: Error) => {
       console.error('[Tessera UncaughtException]', err.stack ?? err.message);
+      process.exit(1);
     });
 
     const app = await buildServer({ db, cache, blobStorage });
@@ -63,11 +64,18 @@ const start = async () => {
       isShuttingDown = true;
       console.info(`[Tessera] Received ${signal}, draining connections...`);
       if (pruneTimer) clearInterval(pruneTimer);
+      const forceExitTimer = setTimeout(() => {
+        console.error('[Tessera] Shutdown timed out after 8s, forcing exit.');
+        process.exit(1);
+      }, 8_000);
+      forceExitTimer.unref?.();
       try {
         await app.close();
         await db.close();
       } catch (err) {
         console.error('[Tessera] Shutdown error:', err);
+      } finally {
+        clearTimeout(forceExitTimer);
       }
       process.exit(0);
     };
