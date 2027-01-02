@@ -13,6 +13,7 @@ import {
   Globe,
   FileText,
   Image as ImageIcon,
+  Layers,
   StickyNote,
 } from 'lucide-react';
 import type { Bookmark, Collection } from '@tessera/schemas';
@@ -29,6 +30,7 @@ import { CollectionIcon } from './CollectionIcon.js';
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
 import { BookmarkDragHandle } from './DragHandle.js';
+import { ARCHIVE_ENABLED } from '../config/features.js';
 
 export interface BookmarkCardProps {
   bookmark: Bookmark;
@@ -483,6 +485,32 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                 >
                   <Star size={13} fill={bookmark.isFavorite ? '#fbbf24' : 'none'} />
                 </button>
+                {ARCHIVE_ENABLED && Boolean(bookmark.url) && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      useUIStore.getState().openSnapshotViewerModal(bookmark);
+                    }}
+                    title={
+                      bookmark.fullArchive
+                        ? 'Open saved offline web snapshot'
+                        : 'Save or upload full-page web snapshot'
+                    }
+                    aria-label={
+                      bookmark.fullArchive
+                        ? 'Open saved offline web snapshot'
+                        : 'Save or upload full-page web snapshot'
+                    }
+                    style={{
+                      padding: '4px',
+                      color: bookmark.fullArchive ? 'var(--green)' : 'var(--text-muted)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Layers size={13} />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -790,6 +818,33 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               >
                 <Star size={12} fill={bookmark.isFavorite ? '#fbbf24' : 'none'} />
               </button>
+              {ARCHIVE_ENABLED && Boolean(bookmark.url) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    useUIStore.getState().openSnapshotViewerModal(bookmark);
+                  }}
+                  title={
+                    bookmark.fullArchive
+                      ? 'Open saved offline web snapshot'
+                      : 'Save or upload full-page web snapshot'
+                  }
+                  aria-label={
+                    bookmark.fullArchive
+                      ? 'Open saved offline web snapshot'
+                      : 'Save or upload full-page web snapshot'
+                  }
+                  style={{
+                    padding: '3px',
+                    borderRadius: 'var(--radius-sm)',
+                    color: bookmark.fullArchive ? 'var(--green)' : 'var(--text-muted)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Layers size={12} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={(e) => {

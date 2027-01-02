@@ -6,6 +6,7 @@ import type {
   Collection,
   CreateBookmarkInput,
   ExtensionManifest,
+  FullArchiveMeta,
   Tag,
   UpdateBookmarkInput,
   VaultConfig,
@@ -471,6 +472,22 @@ export interface LibraryState {
   enableVaultSync: (passphrase: string, userSecret: string) => { success: boolean; error?: string };
   disableVaultSync: () => void;
 
+  saveFullArchiveHtml: (
+    bookmarkId: string,
+    rawHtml: string,
+    options: {
+      source: FullArchiveMeta['source'];
+      finalUrl?: string;
+      title?: string;
+      truncatedAssets?: number;
+      preferCloud?: boolean;
+    },
+  ) => Promise<{ success: boolean; meta?: FullArchiveMeta; error?: string }>;
+  loadFullArchiveHtml: (
+    bookmarkId: string,
+  ) => Promise<{ success: boolean; html?: string; meta?: FullArchiveMeta; error?: string }>;
+  deleteFullArchive: (bookmarkId: string) => Promise<{ success: boolean }>;
+
   importMasterKey: (b64: string) => { success: boolean; error?: string };
   performSync: (
     forceFullPush?: boolean,
@@ -725,6 +742,30 @@ export const useLibraryStore = create<LibraryState>()((set, get) => ({
     set({ vaultConfig: engine.getVaultConfig() });
     get().logAudit('vault_sync_disabled', 'success', {});
     scheduleSyncAndNotifyBridge();
+  },
+
+  saveFullArchiveHtml: async (bookmarkId, rawHtml, options) => {
+    const res = await engine.saveFullArchiveHtml(bookmarkId, rawHtml, options);
+    if (res.success) {
+      get().logAudit('sync_push', 'success', {
+        action: 'save_full_archive',
+        id: bookmarkId,
+        storage: res.meta?.storage ?? 'local',
+        bytes: res.meta?.byteLength ?? 0,
+      });
+      scheduleSyncAndNotifyBridge();
+    }
+    return res;
+  },
+
+  loadFullArchiveHtml: async (bookmarkId) => engine.loadFullArchiveHtml(bookmarkId),
+
+  deleteFullArchive: async (bookmarkId) => {
+    const res = await engine.deleteFullArchive(bookmarkId);
+    if (res.success) {
+      scheduleSyncAndNotifyBridge();
+    }
+    return res;
   },
 
   addBookmark: (input) => {

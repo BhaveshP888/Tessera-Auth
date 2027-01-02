@@ -173,6 +173,20 @@ export interface ExtensionStoreState {
   ) => Promise<BookmarkMutationResult>;
   captureReader: (bookmarkId: string) => Promise<BookmarkMutationResult>;
   archiveBookmark: (bookmarkId: string) => Promise<BookmarkMutationResult>;
+  saveFullArchiveHtml: (
+    bookmarkId: string,
+    rawHtml: string,
+    options: {
+      source: 'extension' | 'upload' | 'worker';
+      finalUrl?: string;
+      title?: string;
+      truncatedAssets?: number;
+    },
+  ) => Promise<{ success: boolean; error?: string }>;
+  loadFullArchiveHtml: (
+    bookmarkId: string,
+  ) => Promise<{ success: boolean; html?: string; error?: string }>;
+  deleteFullArchive: (bookmarkId: string) => Promise<{ success: boolean }>;
   checkLinkHealth: (bookmarkId: string) => Promise<LinkHealthResult>;
   mergeDuplicateBookmarks: (
     primaryId: string,
@@ -1039,6 +1053,38 @@ export const useExtensionStore = create<ExtensionStoreState>()((set, get) => ({
     }
     const res = await engine.archiveBookmark(bookmarkId, { fetchFn: activeFetchFn });
     return finalizeBookmarkMutation(engine, res);
+  },
+
+  saveFullArchiveHtml: async (bookmarkId, rawHtml, options) => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    const res = await engine.saveFullArchiveHtml(bookmarkId, rawHtml, options);
+    if (res.success) {
+      await flushAndSyncState(engine);
+      emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+    }
+    return { success: res.success, error: res.error };
+  },
+
+  loadFullArchiveHtml: async (bookmarkId) => {
+    if (!engine || !adapter) {
+      return { success: false, error: NOT_INITIALIZED_ERROR };
+    }
+    const res = await engine.loadFullArchiveHtml(bookmarkId);
+    return { success: res.success, html: res.html, error: res.error };
+  },
+
+  deleteFullArchive: async (bookmarkId) => {
+    if (!engine || !adapter) {
+      return { success: false };
+    }
+    const res = await engine.deleteFullArchive(bookmarkId);
+    if (res.success) {
+      await flushAndSyncState(engine);
+      emitRuntimeMessage({ type: 'TESSERA_MUTATION_PUSHED' });
+    }
+    return res;
   },
 
   checkLinkHealth: async (bookmarkId: string): Promise<LinkHealthResult> => {

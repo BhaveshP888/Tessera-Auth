@@ -157,6 +157,27 @@ export const EncryptedBlobRefSchema = z.object({
 });
 export type EncryptedBlobRef = z.infer<typeof EncryptedBlobRefSchema>;
 
+/**
+ * Metadata for an encrypted SingleFile-like full-page HTML archive snapshot.
+ * The encrypted binary payload lives in local IndexedDB ('tessera_archives_v1')
+ * or R2 object storage, never inline inside CRDT sync deltas.
+ */
+export const FullArchiveMetaSchema = z.object({
+  archivedAt: z.string().datetime(),
+  finalUrl: OptionalHttpUrlSchema.default(''),
+  title: z.string().max(512).default(''),
+  byteLength: z.number().int().positive(),
+  uncompressedBytes: z.number().int().positive(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/i),
+  nonce: z.string().min(1).max(128),
+  storage: z.enum(['local', 'r2']),
+  blobKey: z.string().min(1).max(256).optional(),
+  truncatedAssets: z.number().int().nonnegative().optional(),
+  source: z.enum(['extension', 'upload', 'worker']),
+  compression: z.enum(['gzip', 'none']),
+});
+export type FullArchiveMeta = z.infer<typeof FullArchiveMetaSchema>;
+
 export const BookmarkKindSchema = z.enum(['link', 'image', 'pdf', 'note']);
 export type BookmarkKind = z.infer<typeof BookmarkKindSchema>;
 
@@ -203,6 +224,7 @@ const BookmarkObjectSchema = z.object({
   linkHealth: LinkHealthSchema.optional(),
   readerBlob: EncryptedBlobRefSchema.optional(),
   archiveBlob: EncryptedBlobRefSchema.optional(),
+  fullArchive: FullArchiveMetaSchema.optional(),
   /** Optional rich bookmark subtype; omitted defaults to 'link' for full backward compatibility. */
   kind: BookmarkKindSchema.optional(),
   /** Note rendering format when kind === 'note'. */

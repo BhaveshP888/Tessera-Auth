@@ -111,7 +111,7 @@ export const RegisteredDeviceSchema = z.object({
 });
 export type RegisteredDevice = z.infer<typeof RegisteredDeviceSchema>;
 
-export const MAX_BLOB_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB per encrypted blob
+export const MAX_BLOB_UPLOAD_BYTES = 8 * 1024 * 1024; // 8 MB per encrypted blob (supports full-page gzipped HTML archives)
 export const MAX_SNAPSHOT_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB per encrypted compacted snapshot
 
 export const PresignUploadRequestSchema = z

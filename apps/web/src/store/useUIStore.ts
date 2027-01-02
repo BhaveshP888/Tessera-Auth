@@ -26,7 +26,8 @@ export type ModalType =
   | 'duplicates'
   | 'create-mosaic'
   | 'add-to-mosaic'
-  | 'viewer';
+  | 'viewer'
+  | 'snapshot-viewer';
 
 export interface ShareDraft {
   url: string;
@@ -94,6 +95,7 @@ export interface UIState {
   openModal: (modal: ModalType) => void;
   openAddBookmarkModal: (bookmark?: Bookmark | null) => void;
   openViewerModal: (bookmark: Bookmark) => void;
+  openSnapshotViewerModal: (bookmark: Bookmark) => void;
   openCreateMosaicModal: (collectionId?: string | null, bookmarkIds?: string[]) => void;
   openAddToMosaicModal: (bookmarkIds: string[]) => void;
   closeModal: () => void;
@@ -156,6 +158,8 @@ export const useUIStore = create<UIState>()((set) => ({
     set({ activeModal: 'add', editingBookmark: bookmark }),
   openViewerModal: (bookmark) =>
     set({ activeModal: 'viewer', viewingBookmark: bookmark, editingBookmark: null }),
+  openSnapshotViewerModal: (bookmark) =>
+    set({ activeModal: 'snapshot-viewer', viewingBookmark: bookmark, editingBookmark: null }),
   openCreateMosaicModal: (collectionId = null, bookmarkIds = []) =>
     set({
       activeModal: 'create-mosaic',

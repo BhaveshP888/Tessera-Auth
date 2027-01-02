@@ -32,6 +32,7 @@ const TwoFactorSettingsModal = lazy(() => import('./components/TwoFactorSettings
 const CreateMosaicModal = lazy(() => import('./components/CreateMosaicModal.js').then((m) => ({ default: m.CreateMosaicModal })));
 const AddToMosaicModal = lazy(() => import('./components/AddToMosaicModal.js').then((m) => ({ default: m.AddToMosaicModal })));
 const ItemViewerModal = lazy(() => import('./components/ItemViewerModal.js').then((m) => ({ default: m.ItemViewerModal })));
+const SnapshotViewerModal = lazy(() => import('./components/SnapshotViewerModal.js').then((m) => ({ default: m.SnapshotViewerModal })));
 
 const TRASH_TOAST_DURATION_MS = 20_000;
 
@@ -677,6 +678,7 @@ export const App: React.FC = () => {
           {MOSAICS_ENABLED && activeModal === 'create-mosaic' && <CreateMosaicModal />}
           {MOSAICS_ENABLED && activeModal === 'add-to-mosaic' && <AddToMosaicModal />}
           {activeModal === 'viewer' && <ItemViewerModal />}
+          {activeModal === 'snapshot-viewer' && <SnapshotViewerModal />}
         </Suspense>
       </ErrorBoundary>
 

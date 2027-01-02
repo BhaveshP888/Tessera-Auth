@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   Archive,
   BookOpen,
+  Download,
   Highlighter,
+  Layers,
   Link2,
   Loader2,
   RefreshCw,
@@ -11,9 +13,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { searchPassages } from '@tessera/core';
+import { formatArchiveBytes, searchPassages } from '@tessera/core';
 import type { Bookmark, Highlight } from '@tessera/schemas';
 
+import { captureFullPageSnapshotForTab } from '../shared/tab-snapshot.js';
 import { useExtensionStore } from '../shared/useExtensionStore.js';
 
 export interface ReaderPanelProps {
@@ -63,6 +66,9 @@ function renderHighlightedText(
 export const ReaderPanel: React.FC<ReaderPanelProps> = ({ bookmark, onClose }) => {
   const captureReader = useExtensionStore((s) => s.captureReader);
   const archiveBookmark = useExtensionStore((s) => s.archiveBookmark);
+  const saveFullArchiveHtml = useExtensionStore((s) => s.saveFullArchiveHtml);
+  const loadFullArchiveHtml = useExtensionStore((s) => s.loadFullArchiveHtml);
+  const deleteFullArchive = useExtensionStore((s) => s.deleteFullArchive);
   const checkLinkHealth = useExtensionStore((s) => s.checkLinkHealth);
   const addHighlight = useExtensionStore((s) => s.addHighlight);
   const removeHighlight = useExtensionStore((s) => s.removeHighlight);
@@ -129,6 +135,58 @@ export const ReaderPanel: React.FC<ReaderPanelProps> = ({ bookmark, onClose }) =
       'archive',
       () => archiveBookmark(bookmark.id),
       'Archive snapshot saved locally.',
+    );
+
+  const handleFullSnapshot = () =>
+    void runAction(
+      'full-snapshot',
+      async () => {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const activeTab = tabs[0];
+        if (!activeTab?.id || !activeTab.url || !/^https?:\/\//i.test(activeTab.url)) {
+          return {
+            success: false,
+            error: 'Open this bookmark in the active tab to capture a full-page snapshot.',
+          };
+        }
+        const captured = await captureFullPageSnapshotForTab(activeTab.id);
+        if (!captured.success || !captured.html) {
+          return { success: false, error: captured.error ?? 'Failed to capture active tab.' };
+        }
+        return saveFullArchiveHtml(bookmark.id, captured.html, {
+          source: 'extension',
+          finalUrl: captured.finalUrl,
+          title: captured.title || bookmark.title,
+          truncatedAssets: captured.truncatedAssets,
+        });
+      },
+      'Full-page HTML snapshot encrypted & saved.',
+    );
+
+  const handleDownloadFullSnapshot = async () => {
+    setError(null);
+    const res = await loadFullArchiveHtml(bookmark.id);
+    if (!res.success || !res.html) {
+      setError(res.error ?? 'Could not load snapshot.');
+      return;
+    }
+    const slug = bookmark.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'snapshot';
+    const blob = new Blob([res.html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slug}.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDeleteFullSnapshot = () =>
+    void runAction(
+      'delete-snapshot',
+      () => deleteFullArchive(bookmark.id),
+      'Full-page snapshot deleted.',
     );
 
   const handleCheckLink = () =>
@@ -218,15 +276,53 @@ export const ReaderPanel: React.FC<ReaderPanelProps> = ({ bookmark, onClose }) =
           className="tessera-btn tessera-btn-secondary tessera-btn-compact"
           disabled={Boolean(busyAction)}
           onClick={handleArchive}
-          title="Save an offline readable snapshot of this page locally"
+          title="Save an offline readable text snapshot locally"
         >
           {busyAction === 'archive' ? (
             <Loader2 size={12} className="animate-spin" />
           ) : (
             <Archive size={12} />
           )}
-          <span>{archiveSnapshot ? 'Refresh Archive' : 'Archive Page'}</span>
+          <span>{archiveSnapshot ? 'Refresh Text' : 'Save Text'}</span>
         </button>
+        <button
+          type="button"
+          className="tessera-btn tessera-btn-secondary tessera-btn-compact"
+          disabled={Boolean(busyAction)}
+          onClick={handleFullSnapshot}
+          title="Capture the live active tab as a self-contained HTML snapshot (zero-AGPL, encrypted)"
+        >
+          {busyAction === 'full-snapshot' ? (
+            <Loader2 size={12} className="animate-spin" />
+          ) : (
+            <Layers size={12} />
+          )}
+          <span>{bookmark.fullArchive ? 'Recapture HTML' : 'Full Snapshot'}</span>
+        </button>
+        {bookmark.fullArchive && (
+          <>
+            <button
+              type="button"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleDownloadFullSnapshot()}
+              title={`Download sanitized HTML snapshot (${formatArchiveBytes(bookmark.fullArchive.byteLength)})`}
+            >
+              <Download size={12} />
+              <span>{formatArchiveBytes(bookmark.fullArchive.byteLength)}</span>
+            </button>
+            <button
+              type="button"
+              className="tessera-btn tessera-btn-secondary tessera-btn-compact"
+              disabled={Boolean(busyAction)}
+              onClick={handleDeleteFullSnapshot}
+              title="Delete saved full-page HTML snapshot"
+              aria-label="Delete saved full-page HTML snapshot"
+            >
+              <Trash2 size={12} />
+            </button>
+          </>
+        )}
         <button
           type="button"
           className="tessera-btn tessera-btn-secondary tessera-btn-compact"

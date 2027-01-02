@@ -5,6 +5,7 @@ import type {
   Collection,
   CreateBookmarkInput,
   EncryptedBlobRef,
+  FullArchiveMeta,
   LinkHealth,
   PasskeyUnlockConfig,
   ReaderContent,
@@ -63,6 +64,15 @@ import {
   captureArchiveForUrl,
   checkLinkHealth,
 } from '../archive/archive.js';
+import {
+  createDefaultArchiveBlobStore,
+  type IArchiveBlobStore,
+} from '../archive/idb-archive-store.js';
+import {
+  decryptFullArchiveHtml,
+  encryptFullArchiveHtml,
+} from '../archive/snapshot-codec.js';
+import { sanitizeArchivedHtml } from '../archive/snapshot-serializer.js';
 import { mergeDuplicateBookmarkRecords } from '../archive/duplicates.js';
 import {
   pullEncryptedGistBackup,
@@ -421,6 +431,8 @@ export interface LocalStoreEngineOptions {
    * in IndexedDB instead of rewriting the entire bookmark array on every edit.
    */
   perRecordBookmarks?: boolean;
+  /** Optional binary archive store (defaults to dedicated IndexedDB 'tessera_archives_v1'). */
+  archiveBlobStore?: IArchiveBlobStore;
 }
 
 export interface FullBackupPayload {
@@ -479,6 +491,7 @@ export class LocalStoreEngine {
   private customTransport?: SyncTransport;
   private onSnapshotReset?: (info: { snapshotKey?: string; snapshotSeq?: number }) => Promise<void> | void;
   private readonly perRecordBookmarks: boolean;
+  private readonly archiveBlobStore: IArchiveBlobStore;
   private persistedBookmarkIds = new Set<string>();
   private sealedVaultEnvelopes = new Map<string, { signature: string; envelope: Record<string, unknown> }>();
 
@@ -517,6 +530,7 @@ export class LocalStoreEngine {
     this.customTransport = options.syncTransport;
     this.onSnapshotReset = options.onSnapshotReset;
     this.perRecordBookmarks = Boolean(options.perRecordBookmarks);
+    this.archiveBlobStore = options.archiveBlobStore || createDefaultArchiveBlobStore();
 
     // 1. Device ID
     const savedDeviceId = this.storage.getItem(`${this.prefix}deviceId`);
@@ -3555,6 +3569,214 @@ export class LocalStoreEngine {
     this.persistBookmarks([bookmarkId]);
     this.notify();
     return hydrated;
+  }
+
+  /**
+   * Sanitizes, gzips, encrypts (AAD-bound), and persists a full-page HTML archive
+   * snapshot for a bookmark. Stores binary ciphertext in R2 when available and
+   * requested, falling back cleanly to the dedicated local IndexedDB archive store.
+   * Private Vault items strictly use the Vault Master Key and never leave the device
+   * via server scraping.
+   */
+  public async saveFullArchiveHtml(
+    bookmarkId: string,
+    rawHtml: string,
+    options: {
+      source: FullArchiveMeta['source'];
+      finalUrl?: string;
+      title?: string;
+      truncatedAssets?: number;
+      preferCloud?: boolean;
+    },
+  ): Promise<{ success: boolean; meta?: FullArchiveMeta; error?: string }> {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing || existing.deletedAt) {
+      return { success: false, error: 'Bookmark not found.' };
+    }
+    if (existing.isVault && !this.vaultSession.isUnlocked()) {
+      return { success: false, error: 'Unlock Private Vault before archiving this item.' };
+    }
+
+    const sanitized = sanitizeArchivedHtml(rawHtml, {
+      title: options.title ?? existing.title,
+    });
+    if (sanitized.truncated) {
+      return {
+        success: false,
+        error: 'Archived HTML exceeds the 12 MB uncompressed size limit.',
+      };
+    }
+
+    const encryptionKey = existing.isVault
+      ? this.vaultSession.getVaultMasterKey()!
+      : this.masterKey;
+
+    const encrypted = await encryptFullArchiveHtml(
+      sanitized.html,
+      encryptionKey,
+      bookmarkId,
+      {
+        source: options.source,
+        storage: 'local',
+        finalUrl: options.finalUrl ?? existing.url,
+        title: options.title ?? existing.title,
+        truncatedAssets: options.truncatedAssets,
+      },
+    );
+    if (!encrypted.success) {
+      return { success: false, error: encrypted.error };
+    }
+
+    let finalMeta = encrypted.meta;
+
+    // Attempt binary R2 upload when authenticated & requested (graceful fallback to local IndexedDB).
+    if (options.preferCloud !== false && this.authToken && this.getSyncServerUrl()) {
+      const presigned = await this.relayTransport.presignUpload({
+        kind: 'blob',
+        sha256: finalMeta.sha256,
+        byteLength: finalMeta.byteLength,
+      });
+      if (presigned.success && presigned.blobKey && presigned.uploadUrl) {
+        const fetchFn =
+          (this.relayTransport as unknown as { fetchFn?: typeof fetch }).fetchFn ||
+          globalThis.fetch;
+        try {
+          const uploadCopy = new Uint8Array(encrypted.ciphertextBytes.byteLength);
+          uploadCopy.set(encrypted.ciphertextBytes);
+          const putRes = await fetchFn(presigned.uploadUrl, {
+            method: 'PUT',
+            headers: {
+              ...(presigned.requiredHeaders ?? {}),
+              'Content-Type': 'application/octet-stream',
+            },
+            body: uploadCopy,
+            ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? { signal: AbortSignal.timeout(25_000) }
+              : {}),
+          });
+          if (putRes.ok) {
+            finalMeta = {
+              ...finalMeta,
+              storage: 'r2',
+              blobKey: presigned.blobKey,
+            };
+          }
+        } catch {
+          // R2 unavailable — keep local copy cleanly.
+        }
+      }
+    }
+
+    try {
+      await this.archiveBlobStore.put(bookmarkId, encrypted.ciphertextBytes);
+    } catch (err) {
+      if (finalMeta.storage !== 'r2') {
+        return {
+          success: false,
+          error: err instanceof Error ? err.message : 'Failed to store archive locally.',
+        };
+      }
+    }
+
+    this.updateBookmark(bookmarkId, { fullArchive: finalMeta });
+    return { success: true, meta: finalMeta };
+  }
+
+  /**
+   * Loads, verifies SHA-256 integrity, decrypts, and decompresses the full-page
+   * HTML snapshot for a bookmark (checking local IndexedDB cache first, then R2).
+   */
+  public async loadFullArchiveHtml(
+    bookmarkId: string,
+  ): Promise<{ success: boolean; html?: string; meta?: FullArchiveMeta; error?: string }> {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing) {
+      return { success: false, error: 'Bookmark not found.' };
+    }
+    if (existing.isVault && !this.vaultSession.isUnlocked()) {
+      return { success: false, error: 'Unlock Private Vault to view this archive.' };
+    }
+    const meta = existing.fullArchive;
+    if (!meta) {
+      return { success: false, error: 'No full-page archive saved for this bookmark.' };
+    }
+
+    let ciphertextBytes = await this.archiveBlobStore.get(bookmarkId).catch(() => null);
+
+    if (!ciphertextBytes && meta.storage === 'r2' && meta.blobKey) {
+      if (!this.authToken || !this.getSyncServerUrl()) {
+        return {
+          success: false,
+          error: 'Sign in to download this cloud archive from storage.',
+        };
+      }
+      const presigned = await this.relayTransport.presignDownload([meta.blobKey]);
+      const url = presigned.urls?.[meta.blobKey];
+      if (!presigned.success || !url) {
+        return { success: false, error: 'Could not retrieve cloud archive download link.' };
+      }
+      const fetchFn =
+        (this.relayTransport as unknown as { fetchFn?: typeof fetch }).fetchFn ||
+        globalThis.fetch;
+      try {
+        const res = await fetchFn(url, {
+          method: 'GET',
+          ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? { signal: AbortSignal.timeout(25_000) }
+            : {}),
+        });
+        if (!res.ok) {
+          return { success: false, error: `Cloud archive download failed (${res.status}).` };
+        }
+        ciphertextBytes = new Uint8Array(await res.arrayBuffer());
+        await this.archiveBlobStore.put(bookmarkId, ciphertextBytes).catch(() => {});
+      } catch {
+        return { success: false, error: 'Network error downloading cloud archive.' };
+      }
+    }
+
+    if (!ciphertextBytes) {
+      return {
+        success: false,
+        error:
+          meta.storage === 'local'
+            ? 'This archive is stored locally on another browser/device.'
+            : 'Archive payload is missing.',
+      };
+    }
+
+    const encryptionKey = existing.isVault
+      ? this.vaultSession.getVaultMasterKey()!
+      : this.masterKey;
+
+    const decrypted = await decryptFullArchiveHtml(
+      ciphertextBytes,
+      encryptionKey,
+      bookmarkId,
+      meta,
+    );
+    if (!decrypted.success) {
+      return { success: false, error: decrypted.error };
+    }
+    return { success: true, html: decrypted.html, meta };
+  }
+
+  /**
+   * Deletes the local full-page archive binary and clears metadata on the bookmark.
+   */
+  public async deleteFullArchive(bookmarkId: string): Promise<{ success: boolean }> {
+    const existing = this.bookmarks.find((b) => b.id === bookmarkId);
+    if (!existing) return { success: false };
+    await this.archiveBlobStore.delete(bookmarkId).catch(() => {});
+    this.updateBookmark(bookmarkId, { fullArchive: undefined });
+    return { success: true };
+  }
+
+  /**
+   * Clears all locally cached encrypted full-page archive binaries.
+   */
+  public async clearLocalArchives(): Promise<void> {
+    await this.archiveBlobStore.clear().catch(() => {});
   }
 
   /**
