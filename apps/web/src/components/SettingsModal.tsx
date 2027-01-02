@@ -1215,9 +1215,29 @@ export const SettingsModal: React.FC = () => {
                         padding: '10px 16px',
                         fontSize: '11px',
                         color: 'var(--text-muted)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '8px',
                       }}
                     >
-                      Tessera is not affiliated with or endorsed by the authors of these themes.
+                      <span>
+                        Tessera is not affiliated with or endorsed by the authors of these themes.
+                      </span>
+                      <a
+                        href="/THIRD_PARTY_NOTICES.md"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          color: 'var(--text-secondary)',
+                          fontSize: '11.5px',
+                          textDecoration: 'underline',
+                          textUnderlineOffset: '2px',
+                        }}
+                      >
+                        Third-Party Notices (Fonts, Icons &amp; Themes)
+                      </a>
                     </div>
                   </div>
                 </section>
