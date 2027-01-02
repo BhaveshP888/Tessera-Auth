@@ -50,6 +50,7 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
   const bookmarks = useLibraryStore((s) => s.bookmarks);
   const addBookmark = useLibraryStore((s) => s.addBookmark);
   const setFeedEntryRead = useLibraryStore((s) => s.setFeedEntryRead);
+  const sortBy = useLibraryStore((s) => s.sortBy);
   const showPreviewImages = useUIStore((s) => s.showPreviewImages);
   const viewLayout = useUIStore((s) => s.viewLayout);
 
@@ -131,10 +132,34 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
         list.push({ item, feed, isRead, isKept });
       }
     }
-    return list.sort(
-      (a, b) => Date.parse(b.item.publishedAt) - Date.parse(a.item.publishedAt),
-    );
-  }, [folderFeeds, itemsByFeed, savedUrlSet, filter]);
+    return list.sort((a, b) => {
+      switch (sortBy) {
+        case 'oldest':
+          return Date.parse(a.item.publishedAt) - Date.parse(b.item.publishedAt);
+        case 'title_asc':
+          return a.item.title.localeCompare(b.item.title);
+        case 'title_desc':
+          return b.item.title.localeCompare(a.item.title);
+        case 'domain': {
+          const getHost = (raw: string) => {
+            try {
+              return new URL(raw).hostname.replace(/^www\./, '').toLowerCase();
+            } catch {
+              return raw.toLowerCase();
+            }
+          };
+          const hostCmp = getHost(a.item.url).localeCompare(getHost(b.item.url));
+          return hostCmp !== 0
+            ? hostCmp
+            : Date.parse(b.item.publishedAt) - Date.parse(a.item.publishedAt);
+        }
+        case 'newest':
+        case 'updated':
+        default:
+          return Date.parse(b.item.publishedAt) - Date.parse(a.item.publishedAt);
+      }
+    });
+  }, [folderFeeds, itemsByFeed, savedUrlSet, filter, sortBy]);
 
   const getSafeCoverUrl = (raw?: string): string => {
     if (!showPreviewImages || !raw) return '';
