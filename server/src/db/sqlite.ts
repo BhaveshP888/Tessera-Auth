@@ -6,8 +6,10 @@ import os from 'node:os';
 import type { SyncDelta } from '@tessera/schemas';
 import type {
   ApplyCheckpointResult,
+  CreateArchiveJobDbResult,
   CreateMosaicDbResult,
   CreatePendingBlobResult,
+  DbArchiveJob,
   DbDevice,
   DbEmailOtp,
   DbMosaic,
@@ -279,6 +281,39 @@ export class TesseraDatabase implements ITesseraDatabase {
 
         await this.client.execute(
           `CREATE INDEX IF NOT EXISTS idx_mosaics_user_created ON mosaics(user_id, created_at DESC);`,
+        );
+
+        await this.client.execute(`
+          CREATE TABLE IF NOT EXISTS archive_jobs (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            bookmark_id TEXT NOT NULL,
+            url TEXT NOT NULL,
+            recipient_public_key_hex TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            blob_key TEXT,
+            sha256 TEXT,
+            nonce TEXT,
+            worker_public_key_hex TEXT,
+            byte_length INTEGER,
+            uncompressed_bytes INTEGER,
+            title TEXT,
+            final_url TEXT,
+            compression TEXT,
+            truncated_assets INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+          );
+        `);
+
+        await this.client.execute(
+          `CREATE INDEX IF NOT EXISTS idx_archive_jobs_status_created ON archive_jobs(status, created_at ASC);`,
+        );
+        await this.client.execute(
+          `CREATE INDEX IF NOT EXISTS idx_archive_jobs_user_created ON archive_jobs(user_id, created_at DESC);`,
         );
       })();
     }
@@ -1605,11 +1640,264 @@ export class TesseraDatabase implements ITesseraDatabase {
     return { revoked: true, blobKey: blobKey != null ? String(blobKey) : null };
   }
 
+  private mapArchiveJobRow(row: Record<string, unknown>): DbArchiveJob {
+    return {
+      id: String(row['id']),
+      user_id: String(row['user_id']),
+      bookmark_id: String(row['bookmark_id']),
+      url: String(row['url'] ?? ''),
+      recipient_public_key_hex: String(row['recipient_public_key_hex']),
+      status: String(row['status']) as DbArchiveJob['status'],
+      attempts: Number(row['attempts'] ?? 0),
+      blob_key: row['blob_key'] != null ? String(row['blob_key']) : null,
+      sha256: row['sha256'] != null ? String(row['sha256']) : null,
+      nonce: row['nonce'] != null ? String(row['nonce']) : null,
+      worker_public_key_hex:
+        row['worker_public_key_hex'] != null ? String(row['worker_public_key_hex']) : null,
+      byte_length: row['byte_length'] != null ? Number(row['byte_length']) : null,
+      uncompressed_bytes:
+        row['uncompressed_bytes'] != null ? Number(row['uncompressed_bytes']) : null,
+      title: row['title'] != null ? String(row['title']) : null,
+      final_url: row['final_url'] != null ? String(row['final_url']) : null,
+      compression:
+        row['compression'] === 'gzip' || row['compression'] === 'none'
+          ? row['compression']
+          : null,
+      truncated_assets: Number(row['truncated_assets'] ?? 0),
+      error_message: row['error_message'] != null ? String(row['error_message']) : null,
+      created_at: String(row['created_at']),
+      updated_at: String(row['updated_at']),
+      completed_at: row['completed_at'] != null ? String(row['completed_at']) : null,
+    };
+  }
+
+  public async createArchiveJob(params: {
+    id: string;
+    userId: string;
+    bookmarkId: string;
+    url: string;
+    recipientPublicKeyHex: string;
+    maxActivePerUser: number;
+  }): Promise<CreateArchiveJobDbResult> {
+    await this.initTables();
+    const userCheck = await this.client.execute({
+      sql: `SELECT id FROM users WHERE id = ?`,
+      args: [params.userId],
+    });
+    if (userCheck.rows.length === 0) return { ok: false, reason: 'user_not_found' };
+
+    const activeCount = await this.client.execute({
+      sql: `SELECT COUNT(*) AS cnt FROM archive_jobs WHERE user_id = ? AND status IN ('queued', 'processing')`,
+      args: [params.userId],
+    });
+    if (Number(activeCount.rows[0]?.['cnt'] ?? 0) >= params.maxActivePerUser) {
+      return { ok: false, reason: 'limit_exceeded' };
+    }
+
+    const exists = await this.client.execute({
+      sql: `SELECT id FROM archive_jobs WHERE id = ?`,
+      args: [params.id],
+    });
+    if (exists.rows.length > 0) return { ok: false, reason: 'id_conflict' };
+
+    const now = new Date().toISOString();
+    await this.client.execute({
+      sql: `
+        INSERT INTO archive_jobs (
+          id, user_id, bookmark_id, url, recipient_public_key_hex,
+          status, attempts, truncated_assets, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'queued', 0, 0, ?, ?)
+      `,
+      args: [
+        params.id,
+        params.userId,
+        params.bookmarkId,
+        params.url,
+        params.recipientPublicKeyHex,
+        now,
+        now,
+      ],
+    });
+
+    const row = await this.getArchiveJobById(params.id);
+    if (!row) return { ok: false, reason: 'id_conflict' };
+    return { ok: true, job: row };
+  }
+
+  public async listArchiveJobsForUser(userId: string, limit = 50): Promise<DbArchiveJob[]> {
+    await this.initTables();
+    const res = await this.client.execute({
+      sql: `
+        SELECT * FROM archive_jobs
+        WHERE user_id = ?
+        ORDER BY created_at DESC
+        LIMIT ?
+      `,
+      args: [userId, Math.max(1, Math.min(100, limit))],
+    });
+    return res.rows.map((r) => this.mapArchiveJobRow(r as unknown as Record<string, unknown>));
+  }
+
+  public async getArchiveJobById(id: string): Promise<DbArchiveJob | null> {
+    await this.initTables();
+    const res = await this.client.execute({
+      sql: `SELECT * FROM archive_jobs WHERE id = ?`,
+      args: [id],
+    });
+    if (res.rows.length === 0) return null;
+    return this.mapArchiveJobRow(res.rows[0] as unknown as Record<string, unknown>);
+  }
+
+  public async claimNextArchiveJob(): Promise<DbArchiveJob | null> {
+    await this.initTables();
+    const tx = await this.client.transaction('write');
+    try {
+      const next = await tx.execute({
+        sql: `
+          SELECT id FROM archive_jobs
+          WHERE status = 'queued'
+          ORDER BY created_at ASC
+          LIMIT 1
+        `,
+        args: [],
+      });
+      const id = next.rows[0]?.['id'];
+      if (!id) {
+        await tx.rollback();
+        return null;
+      }
+      const now = new Date().toISOString();
+      await tx.execute({
+        sql: `
+          UPDATE archive_jobs
+          SET status = 'processing', attempts = attempts + 1, updated_at = ?
+          WHERE id = ? AND status = 'queued'
+        `,
+        args: [now, String(id)],
+      });
+      const claimed = await tx.execute({
+        sql: `SELECT * FROM archive_jobs WHERE id = ?`,
+        args: [String(id)],
+      });
+      await tx.commit();
+      if (claimed.rows.length === 0) return null;
+      return this.mapArchiveJobRow(claimed.rows[0] as unknown as Record<string, unknown>);
+    } catch (err) {
+      await tx.rollback().catch(() => {});
+      throw err;
+    }
+  }
+
+  public async completeArchiveJob(params: {
+    id: string;
+    blobKey: string;
+    sha256: string;
+    nonce: string;
+    workerPublicKeyHex: string;
+    byteLength: number;
+    uncompressedBytes: number;
+    title: string;
+    finalUrl: string;
+    compression: 'gzip' | 'none';
+    truncatedAssets: number;
+  }): Promise<boolean> {
+    await this.initTables();
+    const now = new Date().toISOString();
+    // Clear raw URL immediately upon completion for privacy hygiene.
+    const res = await this.client.execute({
+      sql: `
+        UPDATE archive_jobs
+        SET status = 'completed',
+            url = '',
+            blob_key = ?,
+            sha256 = ?,
+            nonce = ?,
+            worker_public_key_hex = ?,
+            byte_length = ?,
+            uncompressed_bytes = ?,
+            title = ?,
+            final_url = ?,
+            compression = ?,
+            truncated_assets = ?,
+            error_message = NULL,
+            updated_at = ?,
+            completed_at = ?
+        WHERE id = ? AND status = 'processing'
+      `,
+      args: [
+        params.blobKey,
+        params.sha256,
+        params.nonce,
+        params.workerPublicKeyHex,
+        params.byteLength,
+        params.uncompressedBytes,
+        params.title,
+        params.finalUrl,
+        params.compression,
+        params.truncatedAssets,
+        now,
+        now,
+        params.id,
+      ],
+    });
+    return (res.rowsAffected ?? 0) > 0;
+  }
+
+  public async failArchiveJob(params: {
+    id: string;
+    errorMessage: string;
+    retryable: boolean;
+    maxAttempts: number;
+  }): Promise<boolean> {
+    await this.initTables();
+    const existing = await this.getArchiveJobById(params.id);
+    if (!existing || existing.status !== 'processing') return false;
+    const shouldRetry = params.retryable && existing.attempts < params.maxAttempts;
+    const now = new Date().toISOString();
+    const res = await this.client.execute({
+      sql: `
+        UPDATE archive_jobs
+        SET status = ?,
+            url = ?,
+            error_message = ?,
+            updated_at = ?
+        WHERE id = ? AND status = 'processing'
+      `,
+      args: [
+        shouldRetry ? 'queued' : 'failed',
+        shouldRetry ? existing.url : '',
+        params.errorMessage.slice(0, 256),
+        now,
+        params.id,
+      ],
+    });
+    return (res.rowsAffected ?? 0) > 0;
+  }
+
+  public async deleteArchiveJob(
+    userId: string,
+    id: string,
+  ): Promise<{ deleted: boolean; blobKey: string | null }> {
+    await this.initTables();
+    const existing = await this.client.execute({
+      sql: `SELECT blob_key FROM archive_jobs WHERE id = ? AND user_id = ?`,
+      args: [id, userId],
+    });
+    if (existing.rows.length === 0) return { deleted: false, blobKey: null };
+    const blobKey = existing.rows[0]?.['blob_key'];
+    await this.client.execute({
+      sql: `DELETE FROM archive_jobs WHERE id = ? AND user_id = ?`,
+      args: [id, userId],
+    });
+    return { deleted: true, blobKey: blobKey != null ? String(blobKey) : null };
+  }
+
   public async wipeAllData(): Promise<void> {
     await this.initTables();
     await this.client.batch(
       [
         'DELETE FROM email_verifications;',
+        'DELETE FROM archive_jobs;',
         'DELETE FROM mosaics;',
         'DELETE FROM user_blobs;',
         'DELETE FROM sync_changelog;',

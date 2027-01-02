@@ -6,17 +6,22 @@ import {
   ExternalLink,
   Layers,
   Loader2,
+  CloudUpload,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {
+  base64ToUint8Array,
+  deriveArchiveJobKeypair,
   formatArchiveBytes,
   getEffectiveBookmarkKind,
   safeHttpUrl,
 } from '@tessera/core';
+import { createArchiveJobApi } from '../archive/jobs-api.js';
 import { confirmAction } from './ConfirmDialog.js';
-import { useLibraryStore } from '../store/useLibraryStore.js';
+import { useAuthStore } from '../store/useAuthStore.js';
+import { getEngine, useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
 
 export const SnapshotViewerModal: React.FC = () => {
@@ -26,9 +31,12 @@ export const SnapshotViewerModal: React.FC = () => {
 
   const bookmarks = useLibraryStore((s) => s.bookmarks);
   const isVaultUnlocked = useLibraryStore((s) => s.isVaultUnlocked);
+  const masterKeyBase64 = useLibraryStore((s) => s.masterKeyBase64);
+  const syncServerUrl = useLibraryStore((s) => s.syncServerUrl);
   const saveFullArchiveHtml = useLibraryStore((s) => s.saveFullArchiveHtml);
   const loadFullArchiveHtml = useLibraryStore((s) => s.loadFullArchiveHtml);
   const deleteFullArchive = useLibraryStore((s) => s.deleteFullArchive);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
   // Always read the live bookmark record so newly saved/deleted metadata reflects immediately.
   const bookmark = useMemo(
@@ -43,6 +51,8 @@ export const SnapshotViewerModal: React.FC = () => {
   const [snapshotHtml, setSnapshotHtml] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [queueing, setQueueing] = useState(false);
+  const [queueMessage, setQueueMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -162,6 +172,49 @@ export const SnapshotViewerModal: React.FC = () => {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  };
+
+  const handleQueueCloudArchive = async () => {
+    if (!safeUrl || bookmark.isVault || queueing) return;
+    if (!isAuthenticated) {
+      setError('Sign in to queue a cloud archive.');
+      return;
+    }
+    const token = getEngine().getAuthToken();
+    if (!token || !syncServerUrl || !masterKeyBase64) {
+      setError('Cloud session or encryption key unavailable.');
+      return;
+    }
+
+    setQueueing(true);
+    setError(null);
+    setQueueMessage(null);
+    try {
+      const jobId = `arch-${crypto.randomUUID().replace(/-/g, '')}`;
+      const masterKey = base64ToUint8Array(masterKeyBase64);
+      const keypair = deriveArchiveJobKeypair(masterKey, bookmark.id, jobId);
+      try {
+        const res = await createArchiveJobApi(syncServerUrl, token, {
+          jobId,
+          bookmarkId: bookmark.id,
+          url: safeUrl,
+          recipientPublicKeyHex: keypair.publicKeyHex,
+        });
+        if (!res.success) {
+          setError(
+            res.statusCode === 404
+              ? 'Cloud archive queue is not enabled on the server yet (waiting for R2 + worker).'
+              : res.error ?? 'Failed to queue cloud archive.',
+          );
+          return;
+        }
+        setQueueMessage('Queued for cloud archiving — output will be sealed to your encryption key.');
+      } finally {
+        keypair.privateKey.fill(0);
+      }
+    } finally {
+      setQueueing(false);
+    }
   };
 
   const handleDeleteArchive = async () => {
@@ -568,27 +621,56 @@ export const SnapshotViewerModal: React.FC = () => {
                   stripped, then everything is gzipped and end-to-end encrypted.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '7px',
-                  padding: '9px 16px',
-                  borderRadius: 'var(--radius-sm)',
-                  background: 'var(--accent)',
-                  color: 'var(--accent-contrast, #ffffff)',
-                  fontSize: '12.5px',
-                  fontWeight: 600,
-                  cursor: uploading ? 'wait' : 'pointer',
-                  marginTop: '4px',
-                }}
-              >
-                {uploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-                <span>{uploading ? 'Encrypting...' : 'Choose .html File'}</span>
-              </button>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  disabled={uploading || queueing}
+                  onClick={() => fileInputRef.current?.click()}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '7px',
+                    padding: '9px 16px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--accent)',
+                    color: 'var(--accent-contrast, #ffffff)',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: uploading ? 'wait' : 'pointer',
+                  }}
+                >
+                  {uploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                  <span>{uploading ? 'Encrypting...' : 'Choose .html File'}</span>
+                </button>
+                {!bookmark.isVault && isAuthenticated && safeUrl && (
+                  <button
+                    type="button"
+                    disabled={uploading || queueing}
+                    onClick={() => void handleQueueCloudArchive()}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                      padding: '9px 16px',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--surface-elevated)',
+                      border: '1px solid var(--border-hover)',
+                      color: 'var(--text-primary)',
+                      fontSize: '12.5px',
+                      fontWeight: 600,
+                      cursor: queueing ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {queueing ? <Loader2 size={14} className="animate-spin" /> : <CloudUpload size={14} />}
+                    <span>{queueing ? 'Queuing...' : 'Queue Cloud Archive'}</span>
+                  </button>
+                )}
+              </div>
+              {queueMessage && (
+                <p style={{ fontSize: '12px', color: 'var(--green)', margin: '2px 0 0', fontWeight: 500 }}>
+                  {queueMessage}
+                </p>
+              )}
               <p style={{ fontSize: '11px', color: 'var(--text-muted)', margin: '4px 0 0' }}>
                 Stored in encrypted local browser storage (syncs across devices automatically when R2 is configured).
               </p>

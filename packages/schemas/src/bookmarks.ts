@@ -105,7 +105,7 @@ const HttpUrlSchema = z
     }
   }, 'URL must use http:// or https://');
 
-const OptionalHttpUrlSchema = HttpUrlSchema.or(z.string().length(0));
+export const OptionalHttpUrlSchema = HttpUrlSchema.or(z.string().length(0));
 
 /**
  * Offline archive snapshot of a bookmark's readable page content.

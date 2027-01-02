@@ -19,6 +19,7 @@ import { createBlobStorage, type IBlobStorage } from './storage/r2.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import { registerMosaicRoutes } from './mosaics/routes.js';
 import { registerUnfurlRoutes } from './unfurl/routes.js';
+import { registerArchiveJobRoutes } from './archive/routes.js';
 import { verifyActiveAccessToken } from './auth/session.js';
 import {
   InMemorySyncNotifier,
@@ -58,6 +59,10 @@ export interface BuildServerOptions {
   enableSseSync?: boolean;
   /** Enables /api/unfurl metadata proxy (defaults to ENABLE_UNFURL_PROXY !== 'false'). */
   enableUnfurlProxy?: boolean;
+  /** Enables /api/archive/jobs queue & worker endpoints (defaults to ENABLE_ARCHIVE_QUEUE === 'true'). */
+  enableArchiveQueue?: boolean;
+  /** Optional worker secret override for testing archive worker endpoints. */
+  archiveWorkerSecret?: string;
 }
 
 export const buildServer = async (options: BuildServerOptions = {}) => {
@@ -68,6 +73,8 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     (options.blobStorage !== undefined || process.env['ENABLE_R2_BLOBS'] === 'true');
   const sseSyncEnabled = options.enableSseSync ?? process.env['ENABLE_SSE_SYNC'] !== 'false';
   const unfurlProxyEnabled = options.enableUnfurlProxy ?? process.env['ENABLE_UNFURL_PROXY'] !== 'false';
+  const archiveQueueEnabled =
+    options.enableArchiveQueue ?? process.env['ENABLE_ARCHIVE_QUEUE'] === 'true';
   const blobStorage = !r2BlobsEnabled
     ? null
     : options.blobStorage !== undefined
@@ -763,6 +770,17 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
       getAuthenticatedUser: getAuthenticatedUserFromHeader,
       enforceUserRateLimit,
       fetchHtmlOverride: options.unfurlFetchOverride,
+    });
+  }
+
+  // Phase 2: Full-Page Archive Job Queue (disabled by default until R2 + Playwright worker are live)
+  if (archiveQueueEnabled) {
+    registerArchiveJobRoutes(app, {
+      db,
+      blobStorage,
+      getAuthenticatedUser: getAuthenticatedUserFromHeader,
+      enforceUserRateLimit,
+      workerSecret: options.archiveWorkerSecret,
     });
   }
 

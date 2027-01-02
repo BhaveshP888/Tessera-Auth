@@ -2,8 +2,10 @@ import { Pool } from 'pg';
 import type { SyncDelta } from '@tessera/schemas';
 import type {
   ApplyCheckpointResult,
+  CreateArchiveJobDbResult,
   CreateMosaicDbResult,
   CreatePendingBlobResult,
+  DbArchiveJob,
   DbDevice,
   DbEmailOtp,
   DbMosaic,
@@ -1398,9 +1400,211 @@ export class PostgresDatabase implements ITesseraDatabase {
     return { revoked: true, blobKey: blobKey != null ? String(blobKey) : null };
   }
 
+  private mapArchiveJobRow(row: Record<string, unknown>): DbArchiveJob {
+    return {
+      id: String(row['id']),
+      user_id: String(row['user_id']),
+      bookmark_id: String(row['bookmark_id']),
+      url: String(row['url'] ?? ''),
+      recipient_public_key_hex: String(row['recipient_public_key_hex']),
+      status: String(row['status']) as DbArchiveJob['status'],
+      attempts: Number(row['attempts'] ?? 0),
+      blob_key: row['blob_key'] != null ? String(row['blob_key']) : null,
+      sha256: row['sha256'] != null ? String(row['sha256']) : null,
+      nonce: row['nonce'] != null ? String(row['nonce']) : null,
+      worker_public_key_hex:
+        row['worker_public_key_hex'] != null ? String(row['worker_public_key_hex']) : null,
+      byte_length: row['byte_length'] != null ? Number(row['byte_length']) : null,
+      uncompressed_bytes:
+        row['uncompressed_bytes'] != null ? Number(row['uncompressed_bytes']) : null,
+      title: row['title'] != null ? String(row['title']) : null,
+      final_url: row['final_url'] != null ? String(row['final_url']) : null,
+      compression:
+        row['compression'] === 'gzip' || row['compression'] === 'none'
+          ? row['compression']
+          : null,
+      truncated_assets: Number(row['truncated_assets'] ?? 0),
+      error_message: row['error_message'] != null ? String(row['error_message']) : null,
+      created_at: toIsoString(row['created_at']),
+      updated_at: toIsoString(row['updated_at']),
+      completed_at: row['completed_at'] != null ? toIsoString(row['completed_at']) : null,
+    };
+  }
+
+  public async createArchiveJob(params: {
+    id: string;
+    userId: string;
+    bookmarkId: string;
+    url: string;
+    recipientPublicKeyHex: string;
+    maxActivePerUser: number;
+  }): Promise<CreateArchiveJobDbResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const userCheck = await client.query(`SELECT id FROM users WHERE id = $1`, [params.userId]);
+      if (userCheck.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'user_not_found' };
+      }
+      const activeCount = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM archive_jobs WHERE user_id = $1 AND status IN ('queued', 'processing')`,
+        [params.userId],
+      );
+      if (Number(activeCount.rows[0]?.['cnt'] ?? 0) >= params.maxActivePerUser) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'limit_exceeded' };
+      }
+      const inserted = await client.query(
+        `
+          INSERT INTO archive_jobs (
+            id, user_id, bookmark_id, url, recipient_public_key_hex,
+            status, attempts, truncated_assets, created_at, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, 'queued', 0, 0, NOW(), NOW())
+          ON CONFLICT (id) DO NOTHING
+          RETURNING *
+        `,
+        [params.id, params.userId, params.bookmarkId, params.url, params.recipientPublicKeyHex],
+      );
+      if (inserted.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'id_conflict' };
+      }
+      await client.query('COMMIT');
+      return { ok: true, job: this.mapArchiveJobRow(inserted.rows[0] as Record<string, unknown>) };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async listArchiveJobsForUser(userId: string, limit = 50): Promise<DbArchiveJob[]> {
+    const res = await this.pool.query(
+      `
+        SELECT * FROM archive_jobs
+        WHERE user_id = $1
+        ORDER BY created_at DESC
+        LIMIT $2
+      `,
+      [userId, Math.max(1, Math.min(100, limit))],
+    );
+    return res.rows.map((r) => this.mapArchiveJobRow(r as Record<string, unknown>));
+  }
+
+  public async getArchiveJobById(id: string): Promise<DbArchiveJob | null> {
+    const res = await this.pool.query(`SELECT * FROM archive_jobs WHERE id = $1`, [id]);
+    if (res.rows.length === 0) return null;
+    return this.mapArchiveJobRow(res.rows[0] as Record<string, unknown>);
+  }
+
+  public async claimNextArchiveJob(): Promise<DbArchiveJob | null> {
+    const res = await this.pool.query(`
+      UPDATE archive_jobs
+      SET status = 'processing', attempts = attempts + 1, updated_at = NOW()
+      WHERE id = (
+        SELECT id FROM archive_jobs
+        WHERE status = 'queued'
+        ORDER BY created_at ASC
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1
+      )
+      RETURNING *
+    `);
+    if (res.rows.length === 0) return null;
+    return this.mapArchiveJobRow(res.rows[0] as Record<string, unknown>);
+  }
+
+  public async completeArchiveJob(params: {
+    id: string;
+    blobKey: string;
+    sha256: string;
+    nonce: string;
+    workerPublicKeyHex: string;
+    byteLength: number;
+    uncompressedBytes: number;
+    title: string;
+    finalUrl: string;
+    compression: 'gzip' | 'none';
+    truncatedAssets: number;
+  }): Promise<boolean> {
+    const res = await this.pool.query(
+      `
+        UPDATE archive_jobs
+        SET status = 'completed',
+            url = '',
+            blob_key = $2,
+            sha256 = $3,
+            nonce = $4,
+            worker_public_key_hex = $5,
+            byte_length = $6,
+            uncompressed_bytes = $7,
+            title = $8,
+            final_url = $9,
+            compression = $10,
+            truncated_assets = $11,
+            error_message = NULL,
+            updated_at = NOW(),
+            completed_at = NOW()
+        WHERE id = $1 AND status = 'processing'
+      `,
+      [
+        params.id,
+        params.blobKey,
+        params.sha256,
+        params.nonce,
+        params.workerPublicKeyHex,
+        params.byteLength,
+        params.uncompressedBytes,
+        params.title,
+        params.finalUrl,
+        params.compression,
+        params.truncatedAssets,
+      ],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  public async failArchiveJob(params: {
+    id: string;
+    errorMessage: string;
+    retryable: boolean;
+    maxAttempts: number;
+  }): Promise<boolean> {
+    const existing = await this.getArchiveJobById(params.id);
+    if (!existing || existing.status !== 'processing') return false;
+    const shouldRetry = params.retryable && existing.attempts < params.maxAttempts;
+    const res = await this.pool.query(
+      `
+        UPDATE archive_jobs
+        SET status = $2,
+            url = CASE WHEN $2 = 'queued' THEN url ELSE '' END,
+            error_message = $3,
+            updated_at = NOW()
+        WHERE id = $1 AND status = 'processing'
+      `,
+      [params.id, shouldRetry ? 'queued' : 'failed', params.errorMessage.slice(0, 256)],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  public async deleteArchiveJob(
+    userId: string,
+    id: string,
+  ): Promise<{ deleted: boolean; blobKey: string | null }> {
+    const res = await this.pool.query(
+      `DELETE FROM archive_jobs WHERE id = $1 AND user_id = $2 RETURNING blob_key`,
+      [id, userId],
+    );
+    if (res.rows.length === 0) return { deleted: false, blobKey: null };
+    const blobKey = res.rows[0]?.['blob_key'];
+    return { deleted: true, blobKey: blobKey != null ? String(blobKey) : null };
+  }
+
   public async wipeAllData(): Promise<void> {
     await this.pool.query(
-      `TRUNCATE TABLE email_verifications, mosaics, user_blobs, sync_changelog, user_sync_state, devices, session_token_history, sessions, users CASCADE`,
+      `TRUNCATE TABLE email_verifications, archive_jobs, mosaics, user_blobs, sync_changelog, user_sync_state, devices, session_token_history, sessions, users CASCADE`,
     );
   }
 

@@ -83,6 +83,34 @@ export interface DbMosaic {
   created_at: string;
 }
 
+export interface DbArchiveJob {
+  id: string;
+  user_id: string;
+  bookmark_id: string;
+  url: string;
+  recipient_public_key_hex: string;
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  attempts: number;
+  blob_key: string | null;
+  sha256: string | null;
+  nonce: string | null;
+  worker_public_key_hex: string | null;
+  byte_length: number | null;
+  uncompressed_bytes: number | null;
+  title: string | null;
+  final_url: string | null;
+  compression: 'gzip' | 'none' | null;
+  truncated_assets: number;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export type CreateArchiveJobDbResult =
+  | { ok: true; job: DbArchiveJob }
+  | { ok: false; reason: 'id_conflict' | 'limit_exceeded' | 'user_not_found' };
+
 export type CreateMosaicDbResult =
   | { ok: true; mosaic: DbMosaic }
   | { ok: false; reason: 'id_conflict' | 'limit_exceeded' | 'user_not_found' };
@@ -295,6 +323,39 @@ export interface ITesseraDatabase {
     userId: string,
     id: string,
   ): Promise<{ revoked: boolean; blobKey: string | null }>;
+
+  // Full-Page Archive Jobs (Phase 2 — zero-knowledge sealed worker handoff)
+  createArchiveJob(params: {
+    id: string;
+    userId: string;
+    bookmarkId: string;
+    url: string;
+    recipientPublicKeyHex: string;
+    maxActivePerUser: number;
+  }): Promise<CreateArchiveJobDbResult>;
+  listArchiveJobsForUser(userId: string, limit?: number): Promise<DbArchiveJob[]>;
+  getArchiveJobById(id: string): Promise<DbArchiveJob | null>;
+  claimNextArchiveJob(): Promise<DbArchiveJob | null>;
+  completeArchiveJob(params: {
+    id: string;
+    blobKey: string;
+    sha256: string;
+    nonce: string;
+    workerPublicKeyHex: string;
+    byteLength: number;
+    uncompressedBytes: number;
+    title: string;
+    finalUrl: string;
+    compression: 'gzip' | 'none';
+    truncatedAssets: number;
+  }): Promise<boolean>;
+  failArchiveJob(params: {
+    id: string;
+    errorMessage: string;
+    retryable: boolean;
+    maxAttempts: number;
+  }): Promise<boolean>;
+  deleteArchiveJob(userId: string, id: string): Promise<{ deleted: boolean; blobKey: string | null }>;
 
   wipeAllData(): Promise<void>;
   close(): Promise<void> | void;
