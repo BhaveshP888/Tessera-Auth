@@ -10,16 +10,16 @@ import { getCollectionColor } from '@tessera/core';
 import { CollectionIcon } from './components/CollectionIcon.js';
 import type { SortOption } from './store/useLibraryStore.js';
 import { DEMO_BOOKMARK_PREFIX } from './store/demo-data.js';
-import { ManageAccountModal } from './components/ManageAccountModal.js';
-import { SettingsModal } from './components/SettingsModal.js';
-import { RefreshPreviewsModal } from './components/RefreshPreviewsModal.js';
-import { DuplicatesModal } from './components/DuplicatesModal.js';
-import { MyMosaicsPanel } from './components/MyMosaicsPanel.js';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
 import { ConfirmDialogHost, confirmAction } from './components/ConfirmDialog.js';
 import { ARCHIVE_ENABLED, MOSAICS_ENABLED } from './config/features.js';
 
-// Lazy-loaded modals for fast initial page load and true on-demand code splitting
+// Lazy-loaded modals and secondary panels for fast initial page load and true on-demand code splitting
+const ManageAccountModal = lazy(() => import('./components/ManageAccountModal.js').then((m) => ({ default: m.ManageAccountModal })));
+const SettingsModal = lazy(() => import('./components/SettingsModal.js').then((m) => ({ default: m.SettingsModal })));
+const RefreshPreviewsModal = lazy(() => import('./components/RefreshPreviewsModal.js').then((m) => ({ default: m.RefreshPreviewsModal })));
+const DuplicatesModal = lazy(() => import('./components/DuplicatesModal.js').then((m) => ({ default: m.DuplicatesModal })));
+const MyMosaicsPanel = lazy(() => import('./components/MyMosaicsPanel.js').then((m) => ({ default: m.MyMosaicsPanel })));
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal.js').then((m) => ({ default: m.AddBookmarkModal })));
 const KeyManagementModal = lazy(() => import('./components/KeyManagementModal.js').then((m) => ({ default: m.KeyManagementModal })));
 const AuditLogModal = lazy(() => import('./components/AuditLogModal.js').then((m) => ({ default: m.AuditLogModal })));
@@ -261,7 +261,9 @@ export const App: React.FC = () => {
                   Unlisted, end-to-end encrypted pages of links and Markdown you can share anywhere.
                 </p>
               </div>
+            <Suspense fallback={<div style={{ padding: '24px', color: 'var(--text-muted)', fontSize: '13px' }}>Loading Mosaics…</div>}>
               <MyMosaicsPanel />
+            </Suspense>
             </div>
           ) : /* Vault locked hero state */
           isViewingVault && !isVaultUnlocked ? (
@@ -657,15 +659,13 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* Eager modals for zero-delay first open */}
-      {activeModal === 'manage-account' && <ManageAccountModal />}
-      {activeModal === 'settings' && <SettingsModal />}
-      {activeModal === 'refresh-previews' && <RefreshPreviewsModal />}
-      {activeModal === 'duplicates' && <DuplicatesModal />}
-
-      {/* Remaining modals load strictly on demand so they never block each other */}
+      {/* All modals load strictly on demand inside ErrorBoundary + Suspense */}
       <ErrorBoundary variant="modal" resetKey={activeModal ?? ''} onDismiss={closeModal}>
         <Suspense fallback={null}>
+          {activeModal === 'manage-account' && <ManageAccountModal />}
+          {activeModal === 'settings' && <SettingsModal />}
+          {activeModal === 'refresh-previews' && <RefreshPreviewsModal />}
+          {activeModal === 'duplicates' && <DuplicatesModal />}
           {activeModal === 'command-palette' && <CommandPalette />}
           {activeModal === 'add' && <AddBookmarkModal />}
           {activeModal === 'key' && <KeyManagementModal />}

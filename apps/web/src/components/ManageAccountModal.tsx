@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   User as UserIcon,
@@ -123,23 +123,25 @@ export const ManageAccountModal: React.FC = () => {
   const openModal = useUIStore((s) => s.openModal);
 
   const deviceId = useLibraryStore((s) => s.deviceId);
-  const bookmarksCount = useLibraryStore((s) => s.bookmarks.filter((b) => !b.deletedAt).length);
+  const bookmarks = useLibraryStore((s) => s.bookmarks);
+  const bookmarksCount = useMemo(
+    () => bookmarks.reduce((count, b) => count + (b.deletedAt ? 0 : 1), 0),
+    [bookmarks],
+  );
   const collectionsCount = useLibraryStore((s) => s.collections.length);
 
-  const {
-    user,
-    setUsername,
-    sendEmailChangeOtp,
-    changeEmail,
-    changePassword,
-    sendRecoveryEmailOtp,
-    verifyRecoveryEmail,
-    removeRecoveryEmail,
-    generateAndSaveRecoveryKey,
-    listDevices,
-    logoutAllDevices,
-    deleteAccount,
-  } = useAuthStore();
+  const user = useAuthStore((s) => s.user);
+  const setUsername = useAuthStore((s) => s.setUsername);
+  const sendEmailChangeOtp = useAuthStore((s) => s.sendEmailChangeOtp);
+  const changeEmail = useAuthStore((s) => s.changeEmail);
+  const changePassword = useAuthStore((s) => s.changePassword);
+  const sendRecoveryEmailOtp = useAuthStore((s) => s.sendRecoveryEmailOtp);
+  const verifyRecoveryEmail = useAuthStore((s) => s.verifyRecoveryEmail);
+  const removeRecoveryEmail = useAuthStore((s) => s.removeRecoveryEmail);
+  const generateAndSaveRecoveryKey = useAuthStore((s) => s.generateAndSaveRecoveryKey);
+  const listDevices = useAuthStore((s) => s.listDevices);
+  const logoutAllDevices = useAuthStore((s) => s.logoutAllDevices);
+  const deleteAccount = useAuthStore((s) => s.deleteAccount);
 
   const [tab, setTab] = useState<AccountTab>('profile');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);

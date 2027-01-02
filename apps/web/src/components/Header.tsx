@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useCallback, useRef, useEffect, useState } from 'react';
 import {
   Search,
   Plus,
@@ -83,8 +83,11 @@ export const Header: React.FC<HeaderProps> = (props) => {
   const isSidebarOpen = props.isSidebarOpen !== undefined ? props.isSidebarOpen : storeIsSidebarOpen;
   const onToggleSidebar = props.onToggleSidebar || storeToggleSidebar;
 
-  const onOpenCommandPalette =
-    props.onOpenCommandPalette || (() => storeOpenModal('command-palette'));
+  const openCommandPaletteFallback = useCallback(
+    () => storeOpenModal('command-palette'),
+    [storeOpenModal],
+  );
+  const onOpenCommandPalette = props.onOpenCommandPalette || openCommandPaletteFallback;
   const onOpenAddModal = props.onOpenAddModal || (() => storeOpenAddBookmarkModal(null));
   const onOpenKeyModal = props.onOpenKeyModal || (() => storeOpenModal('key'));
   const onOpenAuditModal = props.onOpenAuditModal || (() => storeOpenModal('audit'));

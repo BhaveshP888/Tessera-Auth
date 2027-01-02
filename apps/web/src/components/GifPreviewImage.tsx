@@ -13,9 +13,32 @@ export interface GifPreviewImageProps {
 
 const DATA_GIF_PREFIX = 'data:image/gif;base64,';
 
+// Shared module-level IntersectionObserver so GIF-heavy boards don't allocate N observers.
+const gifObserverCallbacks = new WeakMap<Element, (isIntersecting: boolean) => void>();
+let sharedGifObserver: IntersectionObserver | null = null;
+
+function getSharedGifObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === 'undefined') return null;
+  if (!sharedGifObserver) {
+    sharedGifObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const cb = gifObserverCallbacks.get(entry.target);
+          if (cb) cb(entry.isIntersecting);
+        }
+      },
+      {
+        rootMargin: '80px 0px',
+        threshold: 0.05,
+      },
+    );
+  }
+  return sharedGifObserver;
+}
+
 /**
  * Viewport-aware GIF preview component:
- * - Automatically plays when inside the viewport via IntersectionObserver.
+ * - Automatically plays when inside the viewport via shared IntersectionObserver.
  * - Stops animation decoding when scrolled offscreen to save CPU/battery.
  * - Captures a crisp static first frame for embedded data:image/gif URIs
  *   without ever setting crossOrigin on remote URLs (preserves non-CORS CDNs).
@@ -44,32 +67,25 @@ export const GifPreviewImage: React.FC<GifPreviewImageProps> = ({
 
   const isDataGif = src.startsWith(DATA_GIF_PREFIX);
 
-  // Track viewport visibility
+  // Track viewport visibility via shared observer
   useEffect(() => {
     if (forcePlay) {
       setIsInView(true);
       return;
     }
     const node = containerRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') {
+    const observer = getSharedGifObserver();
+    if (!node || !observer) {
       setIsInView(true);
       return;
     }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        setIsInView(entry.isIntersecting);
-      },
-      {
-        rootMargin: '80px 0px',
-        threshold: 0.05,
-      },
-    );
-
+    gifObserverCallbacks.set(node, setIsInView);
     observer.observe(node);
-    return () => observer.disconnect();
+    return () => {
+      gifObserverCallbacks.delete(node);
+      observer.unobserve(node);
+    };
   }, [forcePlay]);
 
   // Respect system reduced-motion preference

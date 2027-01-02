@@ -119,7 +119,7 @@ export interface BookmarkGalleryCardProps extends Omit<BookmarkViewActionsProps,
   isSelected: boolean;
 }
 
-export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
+export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = React.memo(({
   bookmark,
   collections,
   isTrashView,
@@ -702,7 +702,7 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
       </div>
     </article>
   );
-};
+});
 
 export interface BookmarkTableViewProps extends BookmarkViewActionsProps {
   bookmarks: readonly Bookmark[];
@@ -712,7 +712,7 @@ export interface BookmarkTableViewProps extends BookmarkViewActionsProps {
   onToggleSelectAll?: () => void;
 }
 
-export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
+export const BookmarkTableView: React.FC<BookmarkTableViewProps> = React.memo(({
   bookmarks,
   collections,
   isTrashView,
@@ -1721,4 +1721,4 @@ export const BookmarkTableView: React.FC<BookmarkTableViewProps> = ({
       </table>
     </div>
   );
-};
+});

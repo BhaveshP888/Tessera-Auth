@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Palette,
@@ -28,7 +28,9 @@ import { useUIStore } from '../store/useUIStore.js';
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { DEMO_BOOKMARK_PREFIX } from '../store/demo-data.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
-import { ExtensionManagerModal } from './ExtensionManagerModal.js';
+const ExtensionManagerModal = lazy(() =>
+  import('./ExtensionManagerModal.js').then((m) => ({ default: m.ExtensionManagerModal })),
+);
 import { MyMosaicsPanel } from './MyMosaicsPanel.js';
 import { MOSAICS_ENABLED, RSS_ENABLED, UNFURL_PROXY_ENABLED } from '../config/features.js';
 
@@ -169,7 +171,6 @@ export const SettingsModal: React.FC = () => {
   useEffect(() => {
     if (!isOpen) return;
     setSearchQuery('');
-    preloadAllFontPreviews();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         closeModal();
@@ -185,6 +186,11 @@ export const SettingsModal: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, closeModal]);
+
+  useEffect(() => {
+    if (!isOpen || tab !== 'appearance') return;
+    preloadAllFontPreviews();
+  }, [isOpen, tab]);
 
   const filteredTabs = useMemo(() => {
     const enabledTabs = MOSAICS_ENABLED
@@ -1103,7 +1109,9 @@ export const SettingsModal: React.FC = () => {
               <>
                 <section>
                   <div style={sectionLabelStyle}>Backups, Import & Export</div>
-                  <ExtensionManagerModal embedded />
+                  <Suspense fallback={<div style={{ padding: '16px', fontSize: '12.5px', color: 'var(--text-muted)' }}>Loading backup tools…</div>}>
+                    <ExtensionManagerModal embedded />
+                  </Suspense>
                 </section>
 
                 <section>

@@ -1447,48 +1447,46 @@ export const useFilteredBookmarks = (): Bookmark[] => {
       return true;
     });
 
-    filtered.sort((a, b) => {
-      if (!isTrashView && viewFilter === 'all' && !activeFilters.pinned) {
-        const pinA = a.isPinned ? 1 : 0;
-        const pinB = b.isPinned ? 1 : 0;
-        if (pinA !== pinB) return pinB - pinA;
-      }
+    const sortWithPins = !isTrashView && viewFilter === 'all' && !activeFilters.pinned;
+    const decorated = filtered.map((item) => ({
+      item,
+      pin: sortWithPins && item.isPinned ? 1 : 0,
+      time:
+        sortBy === 'updated'
+          ? new Date(item.updatedAt || item.createdAt || 0).getTime()
+          : new Date(isTrashView ? item.deletedAt || item.createdAt : item.createdAt || 0).getTime(),
+      domain: sortBy === 'domain' ? getBookmarkDomain(item.url) : '',
+      title: item.title || '',
+    }));
+
+    decorated.sort((a, b) => {
+      if (a.pin !== b.pin) return b.pin - a.pin;
 
       switch (sortBy) {
-        case 'oldest': {
-          const aTime = new Date(isTrashView ? a.deletedAt || a.createdAt : a.createdAt || 0).getTime();
-          const bTime = new Date(isTrashView ? b.deletedAt || b.createdAt : b.createdAt || 0).getTime();
-          return aTime - bTime;
-        }
-        case 'updated': {
-          const aTime = new Date(a.updatedAt || a.createdAt || 0).getTime();
-          const bTime = new Date(b.updatedAt || b.createdAt || 0).getTime();
-          return bTime - aTime;
-        }
+        case 'oldest':
+          return a.time - b.time;
+        case 'updated':
+          return b.time - a.time;
         case 'title_asc':
-          return (a.title || '').localeCompare(b.title || '');
+          return a.title.localeCompare(b.title);
         case 'title_desc':
-          return (b.title || '').localeCompare(a.title || '');
+          return b.title.localeCompare(a.title);
         case 'domain':
-          return (
-            getBookmarkDomain(a.url).localeCompare(getBookmarkDomain(b.url)) ||
-            (a.title || '').localeCompare(b.title || '')
-          );
+          return a.domain.localeCompare(b.domain) || a.title.localeCompare(b.title);
         case 'newest':
-        default: {
-          const aTime = new Date(isTrashView ? a.deletedAt || a.createdAt : a.createdAt || 0).getTime();
-          const bTime = new Date(isTrashView ? b.deletedAt || b.createdAt : b.createdAt || 0).getTime();
-          return bTime - aTime;
-        }
+        default:
+          return b.time - a.time;
       }
     });
 
+    const sorted = decorated.map((entry) => entry.item);
+
     if (!searchQuery.trim()) {
-      return filtered;
+      return sorted;
     }
 
     return fuzzyRankItems(
-      filtered,
+      sorted,
       searchQuery,
       (b) =>
         `${b.title || ''} ${b.url || ''} ${b.description || ''} ${(b.tags || []).join(' ')} ${b.notes || ''} ${b.noteBody || ''}`,
@@ -1500,7 +1498,6 @@ export const useFilteredBookmarks = (): Bookmark[] => {
     viewFilter,
     activeFilters,
     sortBy,
-    collections,
     selectedCollectionId,
     selectedTag,
     searchQuery,

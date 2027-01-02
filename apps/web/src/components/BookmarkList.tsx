@@ -280,7 +280,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [viewLayout, items.length]);
+  }, [viewLayout]);
 
   const activeFilterKeys = useMemo(
     () => FILTER_OPTIONS.filter((opt) => activeFilters[opt.key]),
