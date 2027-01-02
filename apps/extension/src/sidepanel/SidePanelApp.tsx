@@ -174,13 +174,25 @@ export const SidePanelApp: React.FC = () => {
 
     void bootstrap();
 
-    const handleStorageChanged = (changes: Record<string, chrome.storage.StorageChange>): void => {
-      const hasRelevantKey = Object.keys(changes).some(
-        (key) =>
+    const handleStorageChanged = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string,
+    ): void => {
+      if (areaName !== 'local' && areaName !== 'session') return;
+      const hasRelevantKey = Object.keys(changes).some((key) => {
+        if (
+          key === 'tessera_v1_lastHlc' ||
+          key === 'tessera_v1_recentPushedIds' ||
+          key === 'tessera_v1_syncCursor'
+        ) {
+          return false;
+        }
+        return (
           key.startsWith('tessera_v1_') ||
           key.startsWith('tessera_ext_') ||
-          key === VAULT_SESSION_STORAGE_KEY,
-      );
+          key === VAULT_SESSION_STORAGE_KEY
+        );
+      });
       if (hasRelevantKey) {
         void reloadFromExternalStorage();
       }

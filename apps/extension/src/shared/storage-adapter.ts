@@ -84,6 +84,35 @@ export class ExtensionStorageAdapter implements IStorageAdapter {
     return adapter;
   }
 
+  private pendingOps = new Map<string, { type: 'set'; value: string } | { type: 'remove' }>();
+  private batchScheduled = false;
+
+  private scheduleBatchFlush(): void {
+    if (this.batchScheduled) return;
+    this.batchScheduled = true;
+    queueMicrotask(() => {
+      this.batchScheduled = false;
+      this.flushPendingOps();
+    });
+  }
+
+  private flushPendingOps(): void {
+    if (this.pendingOps.size === 0) return;
+    const toSet: Record<string, string> = {};
+    const toRemove: string[] = [];
+    for (const [key, op] of this.pendingOps) {
+      if (op.type === 'set') toSet[key] = op.value;
+      else toRemove.push(key);
+    }
+    this.pendingOps.clear();
+    if (Object.keys(toSet).length > 0) {
+      void this.enqueue(() => this.area.set(toSet));
+    }
+    if (toRemove.length > 0) {
+      void this.enqueue(() => this.area.remove(toRemove));
+    }
+  }
+
   getItem(key: string): string | null {
     return this.cache.get(key) ?? null;
   }
@@ -91,18 +120,22 @@ export class ExtensionStorageAdapter implements IStorageAdapter {
   setItem(key: string, value: string): void {
     const coerced = typeof value === 'string' ? value : String(value);
     this.cache.set(key, coerced);
-    void this.enqueue(() => this.area.set({ [key]: coerced }));
+    this.pendingOps.set(key, { type: 'set', value: coerced });
+    this.scheduleBatchFlush();
   }
 
   removeItem(key: string): void {
     this.cache.delete(key);
-    void this.enqueue(() => this.area.remove(key));
+    this.pendingOps.set(key, { type: 'remove' });
+    this.scheduleBatchFlush();
   }
 
   clear(): void {
     const cachedKeys = Array.from(this.cache.keys());
+    const pendingKeys = Array.from(this.pendingOps.keys());
     this.cache.clear();
-    void this.enqueue(() => this.removePrefixedFromArea(cachedKeys));
+    this.pendingOps.clear();
+    void this.enqueue(() => this.removePrefixedFromArea([...cachedKeys, ...pendingKeys]));
   }
 
   async clearPrefix(): Promise<void> {
@@ -111,10 +144,16 @@ export class ExtensionStorageAdapter implements IStorageAdapter {
         this.cache.delete(key);
       }
     }
+    for (const key of Array.from(this.pendingOps.keys())) {
+      if (key.startsWith(this.prefix)) {
+        this.pendingOps.delete(key);
+      }
+    }
     await this.enqueue(() => this.removePrefixedFromArea());
   }
 
   async flush(): Promise<void> {
+    this.flushPendingOps();
     while (this.pendingWrites.size > 0) {
       await Promise.all(Array.from(this.pendingWrites));
     }

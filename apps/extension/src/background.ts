@@ -25,7 +25,11 @@ import {
   getExtensionSettings,
   type ExtensionSettings,
 } from './shared/storage-adapter.js';
-import { findDuplicateBookmark, validateHttpUrl } from './shared/url-match.js';
+import {
+  findDuplicateBookmark,
+  normalizeComparableUrl,
+  validateHttpUrl,
+} from './shared/url-match.js';
 import {
   clearVaultSessionKey,
   configureSessionStorageAccess,
@@ -175,6 +179,7 @@ export async function hydrateBackgroundEngine(
     storage: adapter,
     prefix: STORAGE_PREFIX,
     syncServerUrl: settings.serverUrl,
+    perRecordBookmarks: true,
     fetchFn: createTimeoutFetch(fetchFn ?? boundGlobalFetch),
     onSnapshotReset: async ({ snapshotKey, snapshotSeq }) => {
       if (!snapshotKey || snapshotSeq === undefined) {
@@ -387,7 +392,7 @@ export async function ensurePeriodicSyncAlarm(): Promise<void> {
   const existingEnrich = await chrome.alarms.get(PERIODIC_ENRICH_ALARM);
   if (!existingEnrich) {
     await chrome.alarms.create(PERIODIC_ENRICH_ALARM, {
-      periodInMinutes: PERIODIC_SYNC_MINUTES,
+      periodInMinutes: 30,
     });
   }
 }
@@ -625,17 +630,23 @@ export async function saveAllOpenTabs(
       return { saved: 0, skipped: tabs.length, authRequired: true };
     }
 
+    const existingUrlSet = new Set<string>();
+    const isVaultUnlocked = engine.isVaultUnlocked();
+    for (const existing of engine.getBookmarks()) {
+      if (existing.deletedAt) continue;
+      if (existing.isVault && !isVaultUnlocked) continue;
+      const comparable = normalizeComparableUrl(existing.url);
+      if (comparable) existingUrlSet.add(comparable);
+    }
+
     let saved = 0;
     for (const candidate of candidates) {
-      const duplicate = findDuplicateBookmark(
-        engine.getBookmarks(),
-        candidate.url,
-        engine.isVaultUnlocked(),
-      );
-      if (duplicate) {
+      const comparable = normalizeComparableUrl(candidate.url);
+      if (comparable && existingUrlSet.has(comparable)) {
         skipped += 1;
         continue;
       }
+      if (comparable) existingUrlSet.add(comparable);
       engine.addBookmark({
         url: candidate.url,
         title: candidate.title,
@@ -795,10 +806,16 @@ export async function handleOmniboxEntered(text: string): Promise<void> {
   }
 }
 
+let activeSyncPromise: Promise<void> | null = null;
+
 async function runAuthenticatedSyncCycle(
   broadcastIfChanged: boolean,
   skipPrecheck = false,
 ): Promise<void> {
+  if (activeSyncPromise) {
+    return activeSyncPromise;
+  }
+  const run = async (): Promise<void> => {
   const schedulerState = await getSyncSchedulerState();
   const nowMs = Date.now();
   if (schedulerState.upgradeRequired) {
@@ -826,6 +843,7 @@ async function runAuthenticatedSyncCycle(
           });
           if (chrome.alarms?.clear) {
             await chrome.alarms.clear(PERIODIC_SYNC_ALARM);
+            await chrome.alarms.clear(PERIODIC_ENRICH_ALARM);
           }
           await setActionBadge('UPD', BADGE_ERROR_COLOR);
           return;
@@ -874,6 +892,12 @@ async function runAuthenticatedSyncCycle(
     await context.adapter.flush();
     context.engine.destroy();
   }
+  };
+
+  activeSyncPromise = run().finally(() => {
+    activeSyncPromise = null;
+  });
+  return activeSyncPromise;
 }
 
 /**

@@ -282,6 +282,19 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
+function readStoredBookmarks(data: Map<string, unknown>): Bookmark[] {
+  const indexRaw = data.get(`${STORAGE_PREFIX}bm_index`);
+  if (typeof indexRaw === 'string') {
+    const ids = JSON.parse(indexRaw) as string[];
+    return ids
+      .map((id) => data.get(`${STORAGE_PREFIX}bm_${id}`))
+      .filter((raw): raw is string => typeof raw === 'string')
+      .map((raw) => JSON.parse(raw) as Bookmark);
+  }
+  const legacyRaw = data.get(`${STORAGE_PREFIX}bookmarks`);
+  return typeof legacyRaw === 'string' ? (JSON.parse(legacyRaw) as Bookmark[]) : [];
+}
+
 describe('background MV3 service worker', () => {
   it('setupInstalledState configures TRUSTED_CONTEXTS, context menus, and 5-min periodic sync alarm', async () => {
     const env = installMockChrome();
@@ -356,9 +369,7 @@ describe('background MV3 service worker', () => {
     ]);
 
     expect(result).toEqual({ saved: 2, skipped: 4 });
-    const saved = JSON.parse(
-      String(env.local.data.get(`${STORAGE_PREFIX}bookmarks`)),
-    ) as Bookmark[];
+    const saved = readStoredBookmarks(env.local.data);
     expect(saved).toHaveLength(3);
     const urls = saved.map((bookmark) => bookmark.url);
     expect(urls).toContain('https://one.example/page');
@@ -427,23 +438,25 @@ describe('background MV3 service worker', () => {
 
     await handleCommand(SAVE_ALL_TABS_COMMAND);
     expect(env.tabQueryCalls).toContainEqual({ currentWindow: true });
-    let saved = JSON.parse(
-      String(env.local.data.get(`${STORAGE_PREFIX}bookmarks`)),
-    ) as Bookmark[];
+    let saved = readStoredBookmarks(env.local.data);
     expect(saved.map((b) => b.url).sort()).toEqual([
       'https://win7-a.example',
       'https://win7-b.example',
       'https://win8-a.example',
     ]);
 
-    env.local.data.set(`${STORAGE_PREFIX}bookmarks`, JSON.stringify([]));
+    for (const key of Array.from(env.local.data.keys())) {
+      if (key === `${STORAGE_PREFIX}bm_index` || key.startsWith(`${STORAGE_PREFIX}bm_`) || key === `${STORAGE_PREFIX}bookmarks`) {
+        env.local.data.delete(key);
+      }
+    }
     env.tabQueryCalls.length = 0;
     await handleRuntimeMessage(
       { type: 'TESSERA_SAVE_ALL_TABS' },
       { id: 'tessera-ext-id', tab: { id: 1, windowId: 8 } as chrome.tabs.Tab },
     );
     expect(env.tabQueryCalls).toContainEqual({ windowId: 8 });
-    saved = JSON.parse(String(env.local.data.get(`${STORAGE_PREFIX}bookmarks`))) as Bookmark[];
+    saved = readStoredBookmarks(env.local.data);
     expect(saved.map((b) => b.url)).toEqual(['https://win8-a.example']);
   });
 
@@ -521,9 +534,7 @@ describe('background MV3 service worker', () => {
       { id: 1, url: 'https://docs.example.com/guide', title: 'Guide' } as chrome.tabs.Tab,
     );
 
-    const savedBookmarks = JSON.parse(
-      String(env.local.data.get(`${STORAGE_PREFIX}bookmarks`)),
-    ) as Bookmark[];
+    const savedBookmarks = readStoredBookmarks(env.local.data);
     expect(savedBookmarks).toHaveLength(1);
     expect(savedBookmarks[0]?.url).toBe('https://docs.example.com/guide');
 
@@ -545,9 +556,7 @@ describe('background MV3 service worker', () => {
       } as chrome.contextMenus.OnClickData,
       { id: 1, url: 'https://docs.example.com/guide/', title: 'Guide' } as chrome.tabs.Tab,
     );
-    const bookmarksAfterDuplicateClick = JSON.parse(
-      String(env.local.data.get(`${STORAGE_PREFIX}bookmarks`)),
-    ) as Bookmark[];
+    const bookmarksAfterDuplicateClick = readStoredBookmarks(env.local.data);
     expect(bookmarksAfterDuplicateClick).toHaveLength(1);
   });
 
@@ -572,9 +581,7 @@ describe('background MV3 service worker', () => {
       { id: 1, url: 'https://offline.example.com/page', title: 'Offline Page' } as chrome.tabs.Tab,
     );
 
-    const savedBookmarks = JSON.parse(
-      String(env.local.data.get(`${STORAGE_PREFIX}bookmarks`)),
-    ) as Bookmark[];
+    const savedBookmarks = readStoredBookmarks(env.local.data);
     expect(savedBookmarks).toHaveLength(1);
     expect(env.badgeHistory).toContainEqual({ tabId: 1, text: '!' });
     expect(env.alarms.get(BADGE_RESET_ALARM)).toBeDefined();

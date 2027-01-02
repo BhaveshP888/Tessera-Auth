@@ -37,7 +37,17 @@ export interface BookmarkCardProps {
   isCompact?: boolean;
 }
 
+const MAX_FAILED_FAVICONS = 500;
 const failedFaviconUrls = new Set<string>();
+
+function rememberFailedFavicon(url: string): void {
+  if (failedFaviconUrls.has(url)) return;
+  if (failedFaviconUrls.size >= MAX_FAILED_FAVICONS) {
+    const oldest = failedFaviconUrls.values().next().value;
+    if (oldest) failedFaviconUrls.delete(oldest);
+  }
+  failedFaviconUrls.add(url);
+}
 
 function getHostnameFromValidUrl(validUrl: string | null): string {
   if (!validUrl) return 'Invalid URL';
@@ -171,7 +181,7 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = ({
               referrerPolicy="no-referrer"
               style={{ width: '14px', height: '14px', borderRadius: '3px', flexShrink: 0 }}
               onError={() => {
-                failedFaviconUrls.add(safeFavicon);
+                rememberFailedFavicon(safeFavicon);
                 setFailedFaviconUrl(safeFavicon);
               }}
             />
