@@ -21,14 +21,17 @@ import type { Bookmark, Collection } from '@tessera/schemas';
 import {
   getCollectionColor,
   getEffectiveBookmarkKind,
+  isGifUrl,
   isPrivateOrLocalHost,
   isSafeEmbeddedImageDataUri,
+  resolveGifDirectUrl,
   safeHttpUrl,
   sanitizeFaviconUrl,
 } from '@tessera/core';
 
 import { CollectionIcon } from './CollectionIcon.js';
 import { BookmarkDragHandle } from './DragHandle.js';
+import { GifPreviewImage } from './GifPreviewImage.js';
 import type { SortOption } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
@@ -157,14 +160,24 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
   const showFavicon = Boolean(
     favicon && failedFaviconUrl !== favicon && !failedViewFaviconUrls.has(favicon),
   );
+  const rawPreviewCandidate = bookmark.previewImageUrl || (kind === 'image' ? bookmark.url : undefined);
+  const resolvedPreviewCandidate =
+    rawPreviewCandidate && isGifUrl(rawPreviewCandidate, bookmark.mimeType)
+      ? resolveGifDirectUrl(rawPreviewCandidate) || rawPreviewCandidate
+      : rawPreviewCandidate;
   const previewUrl =
     safeEmbedded && (!isVaultItem || showPreviewImages)
       ? safeEmbedded
       : resolveSafePreview(
-          bookmark.previewImageUrl || (kind === 'image' ? bookmark.url : undefined),
+          resolvedPreviewCandidate,
           showPreviewImages,
           isVaultItem,
         );
+  const isGifPreview = Boolean(
+    previewUrl &&
+      (isGifUrl(previewUrl, bookmark.mimeType) ||
+        (kind === 'image' && isGifUrl(bookmark.url, bookmark.mimeType))),
+  );
   const showPreview = Boolean(previewUrl && failedPreviewUrl !== previewUrl);
 
   const handleCopy = (e: React.MouseEvent) => {
@@ -228,26 +241,44 @@ export const BookmarkGalleryCard: React.FC<BookmarkGalleryCardProps> = ({
         }}
       >
         {showPreview ? (
-          <img
-            src={previewUrl}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            draggable={false}
-            referrerPolicy="no-referrer"
-            onError={() => {
-              if (!safeEmbedded) {
-                failedViewPreviewUrls.add(previewUrl);
-                setFailedPreviewUrl(previewUrl);
-              }
-            }}
-            style={{
-              width: '100%',
-              height: '100%',
-              objectFit: 'cover',
-              display: 'block',
-            }}
-          />
+          isGifPreview ? (
+            <GifPreviewImage
+              src={previewUrl}
+              alt={bookmark.title}
+              onError={() => {
+                if (!safeEmbedded) {
+                  failedViewPreviewUrls.add(previewUrl);
+                  setFailedPreviewUrl(previewUrl);
+                }
+              }}
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+              }}
+            />
+          ) : (
+            <img
+              src={previewUrl}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+              referrerPolicy="no-referrer"
+              onError={() => {
+                if (!safeEmbedded) {
+                  failedViewPreviewUrls.add(previewUrl);
+                  setFailedPreviewUrl(previewUrl);
+                }
+              }}
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                display: 'block',
+              }}
+            />
+          )
         ) : (
           <div
             style={{

@@ -24,8 +24,10 @@ import {
   getCollectionSelectPrefix,
   getEffectiveBookmarkKind,
   getOriginFaviconUrl,
+  isGifUrl,
   isPrivateOrLocalHost,
   isSafeEmbeddedImageDataUri,
+  resolveGifDirectUrl,
   resolvePdfViewerTarget,
   sanitizeFaviconUrl,
   type CollectionTreeNode,
@@ -36,6 +38,7 @@ import { useUIStore } from '../store/useUIStore.js';
 import { fetchMetadataHybrid } from '../utils/metadata-proxy.js';
 import { compressImageForE2ee } from '../utils/image-compress.js';
 import { SafeMarkdownView } from './ItemViewerModal.js';
+import { GifPreviewImage } from './GifPreviewImage.js';
 
 export interface BookmarkFormPayload {
   url: string;
@@ -383,13 +386,16 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       return;
     }
     if (detected.kind === 'image') {
+      const isGif = isGifUrl(normalized);
+      const directPreview = isGif ? resolveGifDirectUrl(normalized) || normalized : normalized;
       setKind('image');
-      setPreviewImageUrl(normalized);
+      if (isGif) setMimeType('image/gif');
+      setPreviewImageUrl(directPreview);
       setFailedPreviewImg(null);
       if (!title.trim()) {
         setTitle(deriveFilenameOrNoteTitle({ kind: 'image', url: normalized }));
       }
-      setAutofillStatus('Image link detected');
+      setAutofillStatus(isGif ? 'GIF link detected — auto-plays in viewport' : 'Image link detected');
       return;
     }
 
@@ -450,12 +456,19 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       return;
     }
     if (result.detectedKind === 'image') {
+      const isGif =
+        isGifUrl(normalized, result.contentType) ||
+        isGifUrl(result.metadata.previewImageUrl, result.contentType);
       setKind('image');
-      setMimeType(result.contentType || 'image/*');
-      setPreviewImageUrl(result.metadata.previewImageUrl || normalized);
+      setMimeType(isGif ? 'image/gif' : result.contentType || 'image/*');
+      setPreviewImageUrl(
+        (isGif ? resolveGifDirectUrl(result.metadata.previewImageUrl || normalized) : '') ||
+          result.metadata.previewImageUrl ||
+          normalized,
+      );
       setFailedPreviewImg(null);
       if (result.metadata.title && !hadTitle) setTitle(result.metadata.title);
-      setAutofillStatus('Image link detected');
+      setAutofillStatus(isGif ? 'GIF link detected — auto-plays in viewport' : 'Image link detected');
       return;
     }
 
@@ -533,6 +546,23 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       }
     }
 
+    const resolvedGifPreview =
+      kind === 'image' && !embeddedImage && finalUrl && isGifUrl(finalUrl, mimeType)
+        ? resolveGifDirectUrl(finalUrl) || finalUrl
+        : '';
+    const resolvedPreviewImageUrl =
+      kind === 'image' && !embeddedImage
+        ? resolvedGifPreview || finalUrl
+        : previewImageUrl.trim();
+    const resolvedImageMime =
+      kind === 'image'
+        ? isGifUrl(embeddedImage || finalUrl, mimeType)
+          ? 'image/gif'
+          : embeddedImage
+            ? mimeType || 'image/webp'
+            : mimeType || undefined
+        : undefined;
+
     const payload: BookmarkFormPayload = {
       url: finalUrl,
       title: resolvedTitle,
@@ -544,10 +574,11 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
       isFavorite: Boolean(isFavorite),
       isPinned: Boolean(isPinned),
       faviconUrl: sanitizedFavicon,
-      previewImageUrl: kind === 'image' && !embeddedImage ? finalUrl : previewImageUrl.trim(),
+      previewImageUrl: resolvedPreviewImageUrl,
       kind,
       ...(kind === 'note' ? { textFormat, noteBody } : {}),
-      ...(kind === 'image' && embeddedImage ? { embeddedImage, mimeType: mimeType || 'image/webp' } : {}),
+      ...(kind === 'image' && embeddedImage ? { embeddedImage } : {}),
+      ...(resolvedImageMime ? { mimeType: resolvedImageMime } : {}),
       ...(kind === 'pdf' ? { mimeType: 'application/pdf' } : {}),
     };
 
@@ -586,7 +617,12 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
   };
 
   const resolvedPdf = kind === 'pdf' && url.trim() ? resolvePdfViewerTarget(normalizeUrlString(url)) : null;
-  const activeImagePreview = embeddedImage || (kind === 'image' && url.trim() ? normalizeUrlString(url) : '');
+  const normalizedImageInput = kind === 'image' && url.trim() ? normalizeUrlString(url) : '';
+  const activeImagePreview =
+    embeddedImage ||
+    (normalizedImageInput && isGifUrl(normalizedImageInput, mimeType)
+      ? resolveGifDirectUrl(normalizedImageInput) || normalizedImageInput
+      : normalizedImageInput);
 
   const extraCount =
     (collectionId ? 1 : 0) +
@@ -766,7 +802,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                   placeholder={
                     kind === 'pdf'
                       ? 'Paste any PDF link (.pdf, arXiv, Drive, Dropbox, GitHub)…'
-                      : 'Paste a URL, PDF, image link, write a note, or Ctrl+V an image…'
+                      : 'Paste a URL, PDF, image/GIF link, write a note, or Ctrl+V an image…'
                   }
                   style={{
                     flex: 1,
@@ -942,7 +978,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                   setUrl(e.target.value);
                   setFormError(null);
                 }}
-                placeholder="Paste an image URL (https://…/photo.png) or Ctrl+V an image…"
+                placeholder="Paste an image or GIF URL (https://…/anim.gif, Giphy, Tenor) or Ctrl+V…"
                 style={{
                   width: '100%',
                   padding: '9px 12px',
@@ -970,18 +1006,41 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = (props) => {
                 }}
               >
                 {activeImagePreview && failedPreviewImg !== activeImagePreview ? (
-                  <img
-                    src={activeImagePreview}
-                    alt="Selected preview"
-                    referrerPolicy="no-referrer"
-                    onError={() => setFailedPreviewImg(activeImagePreview)}
-                    style={{
-                      maxWidth: '100%',
-                      maxHeight: '180px',
-                      objectFit: 'contain',
-                      borderRadius: '4px',
-                    }}
-                  />
+                  isGifUrl(activeImagePreview, mimeType) ? (
+                    <GifPreviewImage
+                      src={activeImagePreview}
+                      alt="Selected GIF preview"
+                      forcePlay
+                      onError={() => setFailedPreviewImg(activeImagePreview)}
+                      containerStyle={{
+                        width: 'auto',
+                        height: 'auto',
+                        maxWidth: '100%',
+                        borderRadius: '4px',
+                      }}
+                      style={{
+                        width: 'auto',
+                        height: 'auto',
+                        maxWidth: '100%',
+                        maxHeight: '180px',
+                        objectFit: 'contain',
+                        borderRadius: '4px',
+                      }}
+                    />
+                  ) : (
+                    <img
+                      src={activeImagePreview}
+                      alt="Selected preview"
+                      referrerPolicy="no-referrer"
+                      onError={() => setFailedPreviewImg(activeImagePreview)}
+                      style={{
+                        maxWidth: '100%',
+                        maxHeight: '180px',
+                        objectFit: 'contain',
+                        borderRadius: '4px',
+                      }}
+                    />
+                  )
                 ) : (
                   <ImageIcon size={18} style={{ color: 'var(--text-muted)' }} />
                 )}

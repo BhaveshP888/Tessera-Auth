@@ -7,9 +7,11 @@ import {
   deriveFilenameOrNoteTitle,
   detectQuickAddKind,
   getEffectiveBookmarkKind,
+  isGifUrl,
   isImageUrl,
   isPdfUrl,
   isSafeEmbeddedImageDataUri,
+  resolveGifDirectUrl,
   resolvePdfViewerTarget,
 } from '../src/bookmarks/media-type.js';
 
@@ -19,6 +21,35 @@ describe('Rich bookmark media-type helpers', () => {
     expect(isSafeEmbeddedImageDataUri(webp)).toBe(webp);
     expect(isSafeEmbeddedImageDataUri('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBe('');
     expect(isSafeEmbeddedImageDataUri('data:text/html;base64,PGh0bWw+')).toBe('');
+  });
+
+  test('detects GIF URLs and resolves Giphy/Imgur share links to direct GIFs', () => {
+    expect(isGifUrl('https://cdn.example.com/funny-cat.gif')).toBe(true);
+    expect(isGifUrl('https://example.com/anim?format=gif')).toBe(true);
+    expect(isGifUrl('https://media.tenor.com/abc123/wave.gif')).toBe(true);
+    expect(isGifUrl('https://giphy.com/gifs/dancing-cat-xT9IgDEI1iZyb2wqo8')).toBe(true);
+    expect(isGifUrl('https://i.imgur.com/abc123.gifv')).toBe(true);
+    expect(isGifUrl('data:image/gif;base64,R0lGODlhAQABAAAAACw=')).toBe(true);
+    expect(isGifUrl('https://example.com/asset', 'image/gif')).toBe(true);
+    expect(isGifUrl('https://example.com/photo.png')).toBe(false);
+
+    expect(isImageUrl('https://giphy.com/gifs/dancing-cat-xT9IgDEI1iZyb2wqo8')).toBe(true);
+    expect(detectQuickAddKind('https://giphy.com/gifs/dancing-cat-xT9IgDEI1iZyb2wqo8').kind).toBe('image');
+    expect(detectQuickAddKind('https://i.imgur.com/abc123.gifv').kind).toBe('image');
+
+    expect(resolveGifDirectUrl('https://giphy.com/gifs/dancing-cat-xT9IgDEI1iZyb2wqo8')).toBe(
+      'https://media.giphy.com/media/xT9IgDEI1iZyb2wqo8/giphy.gif',
+    );
+    expect(resolveGifDirectUrl('https://giphy.com/embed/xT9IgDEI1iZyb2wqo8')).toBe(
+      'https://media.giphy.com/media/xT9IgDEI1iZyb2wqo8/giphy.gif',
+    );
+    expect(resolveGifDirectUrl('https://i.imgur.com/abc123.gifv')).toBe(
+      'https://i.imgur.com/abc123.gif',
+    );
+    expect(resolveGifDirectUrl('https://cdn.example.com/loop.gif')).toBe(
+      'https://cdn.example.com/loop.gif',
+    );
+    expect(resolveGifDirectUrl('https://example.com/photo.jpg')).toBe('');
   });
 
   test('detects image URLs, all PDF URL styles, and plain vs markdown notes', () => {

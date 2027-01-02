@@ -6,7 +6,9 @@ import {
 } from '@tessera/schemas';
 
 const SAFE_EMBEDDED_IMAGE_RE = /^data:image\/(?:webp|jpeg|jpg|png|gif);base64,[A-Za-z0-9+/=]+$/;
-const IMAGE_EXTENSION_RE = /\.(?:png|jpe?g|webp|gif|avif|svg|bmp|ico)$/i;
+const SAFE_EMBEDDED_GIF_RE = /^data:image\/gif;base64,[A-Za-z0-9+/=]+$/;
+const IMAGE_EXTENSION_RE = /\.(?:png|jpe?g|webp|gif|gifv|avif|svg|bmp|ico)$/i;
+const GIF_EXTENSION_RE = /\.(?:gif|gifv)$/i;
 const PDF_EXTENSION_RE = /\.pdf$/i;
 
 const MARKDOWN_SIGNAL_RE =
@@ -37,9 +39,100 @@ function safeParseHttpUrl(rawUrl: string | undefined | null): URL | null {
 }
 
 /**
- * Detects direct image URLs and common image CDN URLs.
+ * Detects direct GIF URLs, GIF data URIs, image/gif MIME hints, and known GIF hosts
+ * (Giphy, Tenor, Imgur .gifv).
+ */
+export function isGifUrl(
+  rawUrl: string | undefined | null,
+  mimeType?: string | null,
+): boolean {
+  if (mimeType && mimeType.trim().toLowerCase() === 'image/gif') return true;
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (SAFE_EMBEDDED_GIF_RE.test(trimmed)) return true;
+
+  const parsed = safeParseHttpUrl(trimmed);
+  if (!parsed) return false;
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  const path = parsed.pathname.toLowerCase();
+
+  if (GIF_EXTENSION_RE.test(path)) return true;
+
+  const format = (parsed.searchParams.get('format') || parsed.searchParams.get('fm') || '').toLowerCase();
+  if (format === 'gif') return true;
+
+  if (
+    host === 'media.giphy.com' ||
+    host === 'i.giphy.com' ||
+    /^media\d+\.giphy\.com$/.test(host) ||
+    (host === 'giphy.com' && (path.startsWith('/gifs/') || path.startsWith('/embed/')))
+  ) {
+    return true;
+  }
+
+  if (
+    host === 'media.tenor.com' ||
+    host === 'c.tenor.com' ||
+    /^media\d+\.tenor\.com$/.test(host)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Resolves a GIF URL (direct .gif, data:image/gif, Giphy share/embed page,
+ * or Imgur .gifv) into a directly playable GIF image src.
+ */
+export function resolveGifDirectUrl(rawUrl: string | undefined | null): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (SAFE_EMBEDDED_GIF_RE.test(trimmed)) {
+    return isSafeEmbeddedImageDataUri(trimmed);
+  }
+
+  const parsed = safeParseHttpUrl(trimmed);
+  if (!parsed) return '';
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  const path = parsed.pathname;
+
+  // Giphy page URL: https://giphy.com/gifs/optional-slug-ID -> media.giphy.com/media/ID/giphy.gif
+  if (host === 'giphy.com') {
+    const embedMatch = /^\/embed\/([a-zA-Z0-9]+)\/?$/i.exec(path);
+    if (embedMatch?.[1]) {
+      return `https://media.giphy.com/media/${embedMatch[1]}/giphy.gif`;
+    }
+    const gifPageMatch = /^\/gifs\/([^/?#]+)\/?$/i.exec(path);
+    if (gifPageMatch?.[1]) {
+      const slug = gifPageMatch[1];
+      const parts = slug.split('-');
+      const candidateId = parts[parts.length - 1] ?? '';
+      if (/^[a-zA-Z0-9]{4,}$/.test(candidateId)) {
+        return `https://media.giphy.com/media/${candidateId}/giphy.gif`;
+      }
+    }
+    return '';
+  }
+
+  // Imgur .gifv wrapper -> direct .gif
+  if (host === 'i.imgur.com' && /\.gifv$/i.test(path)) {
+    const direct = new URL(parsed.toString());
+    direct.pathname = path.replace(/\.gifv$/i, '.gif');
+    return direct.toString();
+  }
+
+  if (isGifUrl(trimmed)) return parsed.toString();
+  return '';
+}
+
+/**
+ * Detects direct image URLs and common image/GIF CDN URLs.
  */
 export function isImageUrl(rawUrl: string | undefined | null): boolean {
+  if (isGifUrl(rawUrl)) return true;
   const parsed = safeParseHttpUrl(rawUrl);
   if (!parsed) return false;
   const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
@@ -273,7 +366,7 @@ export function deriveFilenameOrNoteTitle(params: {
       const last = segs[segs.length - 1];
       if (last) {
         try {
-          const decoded = decodeURIComponent(last).replace(/\.(?:pdf|png|jpe?g|webp|gif|avif|svg)$/i, '');
+          const decoded = decodeURIComponent(last).replace(/\.(?:pdf|png|jpe?g|webp|gifv?|avif|svg)$/i, '');
           const cleaned = decoded.replace(/[-_]+/g, ' ').trim();
           if (cleaned) return cleaned.slice(0, 120);
         } catch {

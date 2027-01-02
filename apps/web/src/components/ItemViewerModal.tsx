@@ -14,8 +14,10 @@ import {
 } from 'lucide-react';
 import {
   getEffectiveBookmarkKind,
+  isGifUrl,
   isSafeEmbeddedImageDataUri,
   parseSafeMarkdown,
+  resolveGifDirectUrl,
   resolvePdfViewerTarget,
   safeHttpUrl,
   type SafeBlockNode,
@@ -214,7 +216,13 @@ export const ItemViewerModal: React.FC = () => {
 
   const safeEmbedded = isSafeEmbeddedImageDataUri(bookmark.embeddedImage);
   const safeUrl = safeHttpUrl(bookmark.url);
-  const imageSrc = safeEmbedded || (kind === 'image' ? safeHttpUrl(bookmark.previewImageUrl) || safeUrl : '');
+  const rawImageCandidate = safeHttpUrl(bookmark.previewImageUrl) || safeUrl;
+  const resolvedGifSrc =
+    rawImageCandidate && isGifUrl(rawImageCandidate, bookmark.mimeType)
+      ? resolveGifDirectUrl(rawImageCandidate)
+      : '';
+  const imageSrc = safeEmbedded || (kind === 'image' ? resolvedGifSrc || rawImageCandidate : '');
+  const isGifItem = isGifUrl(imageSrc, bookmark.mimeType) || isGifUrl(safeUrl, bookmark.mimeType);
   const pdfTarget = kind === 'pdf' && safeUrl ? resolvePdfViewerTarget(safeUrl) : null;
   const noteText = bookmark.noteBody ?? bookmark.notes ?? '';
   const wordCount = noteText.trim() ? noteText.trim().split(/\s+/).length : 0;
@@ -234,7 +242,7 @@ export const ItemViewerModal: React.FC = () => {
     if (kind === 'image' && imageSrc) {
       const link = document.createElement('a');
       link.href = imageSrc;
-      const ext = bookmark.mimeType?.split('/')[1] || 'webp';
+      const ext = isGifItem ? 'gif' : bookmark.mimeType?.split('/')[1] || 'webp';
       link.download = `${bookmark.title.replace(/[^a-z0-9-_]+/gi, '-').toLowerCase() || 'image'}.${ext}`;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
@@ -340,8 +348,10 @@ export const ItemViewerModal: React.FC = () => {
                   `${bookmark.textFormat === 'markdown' ? 'Markdown' : 'Plain text'} · ${wordCount} words · ${noteText.length} chars`}
                 {kind === 'image' &&
                   (safeEmbedded
-                    ? `E2EE embedded image · ${bookmark.mimeType || 'image/webp'}`
-                    : safeUrl)}
+                    ? `E2EE embedded ${isGifItem ? 'GIF' : 'image'} · ${bookmark.mimeType || (isGifItem ? 'image/gif' : 'image/webp')}`
+                    : isGifItem
+                      ? `GIF · ${safeUrl}`
+                      : safeUrl)}
                 {kind === 'pdf' && (pdfTarget?.label || 'PDF')}
               </div>
             </div>

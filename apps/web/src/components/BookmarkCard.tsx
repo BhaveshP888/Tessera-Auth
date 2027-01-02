@@ -20,12 +20,15 @@ import type { Bookmark, Collection } from '@tessera/schemas';
 import {
   getCollectionColor,
   getEffectiveBookmarkKind,
+  isGifUrl,
   isPrivateOrLocalHost,
   isSafeEmbeddedImageDataUri,
+  resolveGifDirectUrl,
   safeHttpUrl,
   sanitizeFaviconUrl,
 } from '@tessera/core';
 import { CollectionIcon } from './CollectionIcon.js';
+import { GifPreviewImage } from './GifPreviewImage.js';
 
 import { useLibraryStore } from '../store/useLibraryStore.js';
 import { useUIStore } from '../store/useUIStore.js';
@@ -164,7 +167,10 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
   const safePreviewImage = (() => {
     if (safeEmbeddedImage && (!isVaultItem || showPreviewImages)) return safeEmbeddedImage;
     if (!showPreviewImages || isVaultItem) return '';
-    const candidate = (bookmark.previewImageUrl || (kind === 'image' ? bookmark.url : '')).trim();
+    const rawCandidate = (bookmark.previewImageUrl || (kind === 'image' ? bookmark.url : '')).trim();
+    const candidate = isGifUrl(rawCandidate, bookmark.mimeType)
+      ? resolveGifDirectUrl(rawCandidate) || rawCandidate
+      : rawCandidate;
     if (!candidate || failedPreviewUrl === candidate || failedPreviewUrls.has(candidate)) return '';
     try {
       const parsed = new URL(candidate);
@@ -181,6 +187,12 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
     }
   })();
 
+  const isGifPreview = Boolean(
+    safePreviewImage &&
+      (isGifUrl(safePreviewImage, bookmark.mimeType) ||
+        (kind === 'image' && isGifUrl(bookmark.url, bookmark.mimeType))),
+  );
+
   const kindBadgeLabel =
     kind === 'note'
       ? bookmark.textFormat === 'markdown'
@@ -190,8 +202,12 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
         ? 'PDF'
         : kind === 'image'
           ? safeEmbeddedImage
-            ? 'IMG · E2EE'
-            : 'IMAGE'
+            ? isGifPreview
+              ? 'GIF · E2EE'
+              : 'IMG · E2EE'
+            : isGifPreview
+              ? 'GIF'
+              : 'IMAGE'
           : null;
 
   // Compact Row Layout
@@ -903,28 +919,48 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
                 background: 'var(--bg)',
               }}
             >
-              <img
-                src={safePreviewImage}
-                alt={bookmark.title}
-                loading="lazy"
-                decoding="async"
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onError={() => {
-                  if (!safeEmbeddedImage) {
-                    failedPreviewUrls.add(safePreviewImage);
-                    setFailedPreviewUrl(safePreviewImage);
-                  }
-                }}
-                style={{
-                  display: 'block',
-                  width: '100%',
-                  aspectRatio: kind === 'image' ? 'auto' : '16 / 9',
-                  maxHeight: kind === 'image' ? '260px' : '160px',
-                  objectFit: 'cover',
-                  background: 'var(--bg)',
-                }}
-              />
+              {isGifPreview ? (
+                <GifPreviewImage
+                  src={safePreviewImage}
+                  alt={bookmark.title}
+                  onError={() => {
+                    if (!safeEmbeddedImage) {
+                      failedPreviewUrls.add(safePreviewImage);
+                      setFailedPreviewUrl(safePreviewImage);
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    aspectRatio: kind === 'image' ? 'auto' : '16 / 9',
+                    maxHeight: kind === 'image' ? '260px' : '160px',
+                    objectFit: 'cover',
+                    background: 'var(--bg)',
+                  }}
+                />
+              ) : (
+                <img
+                  src={safePreviewImage}
+                  alt={bookmark.title}
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    if (!safeEmbeddedImage) {
+                      failedPreviewUrls.add(safePreviewImage);
+                      setFailedPreviewUrl(safePreviewImage);
+                    }
+                  }}
+                  style={{
+                    display: 'block',
+                    width: '100%',
+                    aspectRatio: kind === 'image' ? 'auto' : '16 / 9',
+                    maxHeight: kind === 'image' ? '260px' : '160px',
+                    objectFit: 'cover',
+                    background: 'var(--bg)',
+                  }}
+                />
+              )}
             </button>
           ) : (
             <a
@@ -934,26 +970,44 @@ const BookmarkCardComponent: React.FC<BookmarkCardProps> = (props) => {
               draggable={false}
               style={{ display: 'block', marginBottom: '10px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--border)' }}
             >
-              <img
-                src={safePreviewImage}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onError={() => {
-                  failedPreviewUrls.add(safePreviewImage);
-                  setFailedPreviewUrl(safePreviewImage);
-                }}
-                style={{
-                  display: 'block',
-                  width: '100%',
-                  aspectRatio: '16 / 9',
-                  maxHeight: '160px',
-                  objectFit: 'cover',
-                  background: 'var(--bg)',
-                }}
-              />
+              {isGifPreview ? (
+                <GifPreviewImage
+                  src={safePreviewImage}
+                  alt={bookmark.title}
+                  onError={() => {
+                    failedPreviewUrls.add(safePreviewImage);
+                    setFailedPreviewUrl(safePreviewImage);
+                  }}
+                  style={{
+                    width: '100%',
+                    aspectRatio: '16 / 9',
+                    maxHeight: '160px',
+                    objectFit: 'cover',
+                    background: 'var(--bg)',
+                  }}
+                />
+              ) : (
+                <img
+                  src={safePreviewImage}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    failedPreviewUrls.add(safePreviewImage);
+                    setFailedPreviewUrl(safePreviewImage);
+                  }}
+                  style={{
+                    display: 'block',
+                    width: '100%',
+                    aspectRatio: '16 / 9',
+                    maxHeight: '160px',
+                    objectFit: 'cover',
+                    background: 'var(--bg)',
+                  }}
+                />
+              )}
             </a>
           )
         )}
