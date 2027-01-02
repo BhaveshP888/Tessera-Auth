@@ -250,18 +250,22 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
   const masonryContainerRef = useRef<HTMLDivElement | null>(null);
   const [masonryColumns, setMasonryColumns] = useState<number>(2);
 
+  const isMasonryActive =
+    viewLayout === 'grid' &&
+    !(activeFolder && (isFeedOnlyFolder || folderTab === 'feeds')) &&
+    items.length > 0;
+
   useEffect(() => {
-    if (viewLayout !== 'grid') return;
+    if (!isMasonryActive) return;
     const el = masonryContainerRef.current;
     if (!el) return;
 
-    const computeColumns = (contentWidth: number): number => {
-      if (contentWidth <= 0) return 1;
+    const computeColumns = (contentWidth: number): number =>
       // Matches columnWidth: 320px + columnGap: 14px
-      return Math.max(1, Math.floor((contentWidth + 14) / 334));
-    };
+      Math.max(1, Math.floor((contentWidth + 14) / 334));
 
     const updateFromWidth = (contentWidth: number) => {
+      if (contentWidth <= 0) return;
       const next = computeColumns(contentWidth);
       setMasonryColumns((prev) => (prev === next ? prev : next));
     };
@@ -280,7 +284,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [viewLayout]);
+  }, [isMasonryActive]);
 
   const activeFilterKeys = useMemo(
     () => FILTER_OPTIONS.filter((opt) => activeFilters[opt.key]),
