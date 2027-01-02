@@ -60,6 +60,7 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
   );
 
   const [filter, setFilter] = useState<FeedFilter>('all');
+  const [selectedFeedId, setSelectedFeedId] = useState<string | null>(null);
   const [itemsByFeed, setItemsByFeed] = useState<Record<string, CachedFeedItem[]>>({});
   const [metaByFeed, setMetaByFeed] = useState<Record<string, FeedFetchMeta>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -111,8 +112,15 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
   );
 
   useEffect(() => {
+    setSelectedFeedId(null);
     void loadAndRefresh(false);
   }, [folderId, folderFeeds.length]);
+
+  useEffect(() => {
+    if (selectedFeedId && !folderFeeds.some((f) => f.id === selectedFeedId)) {
+      setSelectedFeedId(null);
+    }
+  }, [folderFeeds, selectedFeedId]);
 
   const feedById = useMemo(
     () => new Map(folderFeeds.map((f) => [f.id, f])),
@@ -122,6 +130,7 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
   const combinedItems = useMemo(() => {
     const list: Array<{ item: CachedFeedItem; feed: FeedSource; isRead: boolean; isKept: boolean }> = [];
     for (const feed of folderFeeds) {
+      if (selectedFeedId && feed.id !== selectedFeedId) continue;
       const readSet = new Set(feed.readEntryKeys ?? []);
       const items = itemsByFeed[feed.id] ?? [];
       for (const item of items) {
@@ -159,7 +168,7 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
           return Date.parse(b.item.publishedAt) - Date.parse(a.item.publishedAt);
       }
     });
-  }, [folderFeeds, itemsByFeed, savedUrlSet, filter, sortBy]);
+  }, [folderFeeds, itemsByFeed, savedUrlSet, filter, sortBy, selectedFeedId]);
 
   const getSafeCoverUrl = (raw?: string): string => {
     if (!showPreviewImages || !raw) return '';
@@ -358,40 +367,94 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
         </div>
       </div>
 
-      {/* Feed pills for quick edit */}
+      {/* Feed filter pills (click pill to filter, settings icon to edit) */}
       {folderFeeds.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-          {folderFeeds.map((feed) => (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+          {folderFeeds.length > 1 && (
             <button
-              key={feed.id}
               type="button"
-              onClick={() => {
-                setEditingFeed(feed);
-                setIsModalOpen(true);
-              }}
-              title={`${feed.url} · ${feed.retentionDays}d / max ${feed.maxItems}`}
+              aria-pressed={selectedFeedId === null}
+              onClick={() => setSelectedFeedId(null)}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '5px',
-                padding: '3px 9px',
+                padding: '4px 10px',
                 borderRadius: '999px',
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                color: feed.enabled ? 'var(--text-secondary)' : 'var(--text-muted)',
+                background: selectedFeedId === null ? 'var(--accent-dim)' : 'var(--surface)',
+                border: `1px solid ${selectedFeedId === null ? 'var(--accent)' : 'var(--border)'}`,
+                color: selectedFeedId === null ? 'var(--accent-text)' : 'var(--text-secondary)',
                 fontSize: '11.5px',
+                fontWeight: selectedFeedId === null ? 600 : 500,
                 cursor: 'pointer',
-                opacity: feed.enabled ? 1 : 0.6,
               }}
             >
-              <Rss size={11} style={{ color: 'var(--accent)' }} />
-              <span>{feed.title}</span>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)' }}>
-                {feed.retentionDays}d·{feed.maxItems}
-              </span>
-              <Settings2 size={10} style={{ color: 'var(--text-muted)' }} />
+              All feeds
             </button>
-          ))}
+          )}
+          {folderFeeds.map((feed) => {
+            const isActive = selectedFeedId === feed.id;
+            return (
+              <div
+                key={feed.id}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  borderRadius: '999px',
+                  background: isActive ? 'var(--accent-dim)' : 'var(--surface)',
+                  border: `1px solid ${isActive ? 'var(--accent)' : 'var(--border)'}`,
+                  opacity: feed.enabled ? 1 : 0.6,
+                  overflow: 'hidden',
+                }}
+              >
+                <button
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => setSelectedFeedId((prev) => (prev === feed.id ? null : feed.id))}
+                  title={`Filter posts from ${feed.title} (click again to show all)`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '4px 6px 4px 10px',
+                    color: isActive
+                      ? 'var(--accent-text)'
+                      : feed.enabled
+                        ? 'var(--text-secondary)'
+                        : 'var(--text-muted)',
+                    fontSize: '11.5px',
+                    fontWeight: isActive ? 600 : 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Rss size={11} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                  <span>{feed.title}</span>
+                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)' }}>
+                    {feed.retentionDays}d·{feed.maxItems}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Edit ${feed.title} settings`}
+                  title={`Edit ${feed.title} (${feed.url})`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingFeed(feed);
+                    setIsModalOpen(true);
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '4px 8px 4px 4px',
+                    color: isActive ? 'var(--accent-text)' : 'var(--text-muted)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Settings2 size={11} />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
