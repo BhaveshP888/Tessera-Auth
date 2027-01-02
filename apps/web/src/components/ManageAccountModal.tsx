@@ -627,7 +627,7 @@ export const ManageAccountModal: React.FC = () => {
                   {isSafeAvatarDataUrl(user.avatarUrl) ? (
                     <img
                       src={user.avatarUrl}
-                      alt={user.username ? `@${user.username}` : 'User avatar'}
+                      alt={user.username ? user.username : 'User avatar'}
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                     />
                   ) : (
@@ -636,7 +636,7 @@ export const ManageAccountModal: React.FC = () => {
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                    {user.username ? `@${user.username}` : user.email}
+                    {user.username ? user.username : user.email}
                   </div>
                   <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                     {bookmarksCount} bookmarks · {collectionsCount} folders · Joined{' '}
@@ -751,7 +751,7 @@ export const ManageAccountModal: React.FC = () => {
                       <span>Username</span>
                     </div>
                     <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                      {user.username ? `@${user.username}` : 'Not set — hides your email on the homepage and lets you log in with a username.'}
+                      {user.username ? user.username : 'Not set — hides your email on the homepage and lets you log in with a username.'}
                     </div>
                   </div>
                   <button

@@ -229,7 +229,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
             {user?.avatarUrl && /^data:image\/(?:webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$/.test(user.avatarUrl) ? (
               <img
                 src={user.avatarUrl}
-                alt={user.username ? `@${user.username}` : 'User avatar'}
+                alt={user.username ? user.username : 'User avatar'}
                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
               />
             ) : (
@@ -247,7 +247,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
                 whiteSpace: 'nowrap',
               }}
             >
-              {user?.username ? `@${user.username}` : (user?.email ?? 'Signed in')}
+              {user?.username ? user.username : (user?.email ?? 'Signed in')}
             </div>
             <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
               {user?.username ? user.email : 'Zero-Knowledge Account'}

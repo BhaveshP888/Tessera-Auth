@@ -701,7 +701,7 @@ export const Header: React.FC<HeaderProps> = (props) => {
                 {isSafeAvatarDataUrl(user.avatarUrl) ? (
                   <img
                     src={user.avatarUrl}
-                    alt={user.username ? `@${user.username}` : 'User avatar'}
+                    alt={user.username ? user.username : 'User avatar'}
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                   />
                 ) : (
@@ -717,7 +717,7 @@ export const Header: React.FC<HeaderProps> = (props) => {
                   whiteSpace: 'nowrap',
                 }}
               >
-                {user.username ? `@${user.username}` : user.email.split('@')[0]}
+                {user.username ? user.username : user.email.split('@')[0]}
               </span>
               {user.totpEnabled && (
                 <ShieldCheck size={12} className="hide-on-mobile" style={{ color: 'var(--green)', flexShrink: 0 }} />
@@ -806,7 +806,7 @@ export const Header: React.FC<HeaderProps> = (props) => {
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {user.username ? `@${user.username}` : user.email}
+                  {user.username ? user.username : user.email}
                 </div>
                 {user.username && (
                   <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
