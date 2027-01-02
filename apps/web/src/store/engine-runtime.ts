@@ -3,6 +3,7 @@ import {
   openIndexedDbStorageAdapter,
   type IStorageAdapter,
 } from '@tessera/core';
+import { registerArgon2Worker } from '../crypto/register-argon2-worker.js';
 
 export const STORAGE_PREFIX = 'tessera_v1_';
 
@@ -44,6 +45,7 @@ function reportStorageWriteError(err: unknown): void {
  * IndexedDB is unavailable (private mode, SSR, tests).
  */
 export async function prepareWebStorage(): Promise<void> {
+  registerArgon2Worker();
   if (preparedAdapter || typeof window === 'undefined' || typeof indexedDB === 'undefined') {
     return;
   }

@@ -5,6 +5,7 @@ import {
   derivePinKey,
   derivePinKeyAsync,
   deriveVaultKekArgon2id,
+  deriveVaultKekArgon2idAsync,
   deriveVaultMasterKeyFromPassphrase,
   deriveVaultMasterKeyFromPassphraseV2,
   generateVaultMasterKey,
@@ -56,7 +57,7 @@ function deriveKekForConfig(secret: string, salt: Uint8Array, config: VaultConfi
 
 async function deriveKekForConfigAsync(secret: string, salt: Uint8Array, config: VaultConfig): Promise<Uint8Array> {
   if (isVaultArgon2Config(config)) {
-    return deriveVaultKekArgon2id(secret, salt, getVaultUnlockMode(config), config.kdfParams);
+    return deriveVaultKekArgon2idAsync(secret, salt, getVaultUnlockMode(config), config.kdfParams);
   }
   return derivePinKeyAsync(secret, salt);
 }

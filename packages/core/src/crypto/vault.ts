@@ -207,6 +207,23 @@ export const generateVaultMasterKey = (): Uint8Array => {
   return key;
 };
 
+export type Argon2idAsyncRunner = (
+  secret: string,
+  salt: Uint8Array,
+  mode: VaultUnlockMode,
+  params: VaultArgon2Params,
+) => Promise<Uint8Array>;
+
+let customArgon2idAsyncRunner: Argon2idAsyncRunner | null = null;
+
+/**
+ * Registers an off-main-thread Argon2id runner (e.g. a Web Worker in browser clients).
+ * Pass `null` to restore the synchronous pure-JS fallback.
+ */
+export const setArgon2idAsyncRunner = (runner: Argon2idAsyncRunner | null): void => {
+  customArgon2idAsyncRunner = runner;
+};
+
 /**
  * Derives a 256-bit Key Encryption Key (KEK) using Argon2id with domain separation.
  * Used for all v2 Vault unlock secrets (both Strong Password and optional 7-digit PIN).
@@ -232,6 +249,37 @@ export const deriveVaultKekArgon2id = (
     p: safeParams.p,
     dkLen: VAULT_KEY_BYTE_LENGTH,
   });
+};
+
+/**
+ * Async Argon2id KDF wrapper that delegates to a registered Web Worker runner when
+ * available, falling back cleanly to pure-JS execution in tests or restricted browsers.
+ */
+export const deriveVaultKekArgon2idAsync = async (
+  secret: string,
+  salt: Uint8Array,
+  mode: VaultUnlockMode,
+  params?: Partial<VaultArgon2Params> | null,
+): Promise<Uint8Array> => {
+  if (!isValidVaultSecret(secret, mode)) {
+    throw new Error(
+      mode === 'password'
+        ? 'Vault password must be at least 12 characters long and not purely numeric'
+        : 'PIN must be exactly 7 numeric digits',
+    );
+  }
+  const safeParams = sanitizeVaultArgon2Params(params);
+  if (customArgon2idAsyncRunner) {
+    try {
+      const derived = await customArgon2idAsyncRunner(secret, salt, mode, safeParams);
+      if (derived instanceof Uint8Array && derived.byteLength === VAULT_KEY_BYTE_LENGTH) {
+        return derived;
+      }
+    } catch {
+      // Fall back cleanly to synchronous derivation if the worker fails or is blocked.
+    }
+  }
+  return deriveVaultKekArgon2id(secret, salt, mode, safeParams);
 };
 
 /**
