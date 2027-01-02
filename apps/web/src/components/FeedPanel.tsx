@@ -51,6 +51,7 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
   const addBookmark = useLibraryStore((s) => s.addBookmark);
   const setFeedEntryRead = useLibraryStore((s) => s.setFeedEntryRead);
   const showPreviewImages = useUIStore((s) => s.showPreviewImages);
+  const viewLayout = useUIStore((s) => s.viewLayout);
 
   const folderFeeds = useMemo(
     () => allFeedSources.filter((f) => f.folderId === folderId),
@@ -149,6 +150,15 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
     }
   };
 
+  const markImageFailed = (url: string) => {
+    setFailedImages((prev) => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  };
+
   const handleKeep = (item: CachedFeedItem, feed: FeedSource) => {
     if (savedUrlSet.has(normalizeUrlForMatch(item.url))) return;
     const safeCover = getSafeCoverUrl(item.imageUrl);
@@ -165,12 +175,66 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
     setFeedEntryRead(feed.id, item.entryKey, true);
   };
 
+  const renderActionButtons = (
+    item: CachedFeedItem,
+    feed: FeedSource,
+    isRead: boolean,
+    isKept: boolean,
+    compact = false,
+  ) => (
+    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+      <button
+        type="button"
+        onClick={() => setFeedEntryRead(feed.id, item.entryKey, !isRead)}
+        title={isRead ? 'Mark as unread' : 'Mark as read'}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+          padding: compact ? '3px 6px' : '3px 8px',
+          borderRadius: 'var(--radius-sm)',
+          border: '1px solid var(--border)',
+          color: 'var(--text-muted)',
+          fontSize: '11px',
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <Check size={11} />
+        {!compact && <span>{isRead ? 'Unread' : 'Mark read'}</span>}
+      </button>
+
+      <button
+        type="button"
+        disabled={isKept}
+        onClick={() => handleKeep(item, feed)}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+          padding: compact ? '3px 7px' : '3px 9px',
+          borderRadius: 'var(--radius-sm)',
+          border: `1px solid ${isKept ? 'rgba(34, 197, 94, 0.35)' : 'var(--accent)'}`,
+          background: isKept ? 'rgba(34, 197, 94, 0.12)' : 'var(--accent-dim)',
+          color: isKept ? 'var(--green)' : 'var(--accent-text)',
+          fontSize: '11px',
+          fontWeight: 600,
+          cursor: isKept ? 'default' : 'pointer',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {isKept ? <BookmarkCheck size={12} /> : <BookmarkPlus size={12} />}
+        <span>{isKept ? 'Kept' : 'Keep'}</span>
+      </button>
+    </div>
+  );
+
   const errors = folderFeeds
     .map((f) => ({ feed: f, err: metaByFeed[f.id]?.lastError }))
     .filter((x): x is { feed: FeedSource; err: string } => Boolean(x.err));
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px 20px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px 28px 28px 28px' }}>
       {/* Toolbar */}
       <div
         style={{
@@ -218,7 +282,7 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {folderFeeds.length > 0 && (
             <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-              {folderFeeds.length} {folderFeeds.length === 1 ? 'feed' : 'feeds'} · auto-expire
+              {folderFeeds.length} {folderFeeds.length === 1 ? 'feed' : 'feeds'} · {combinedItems.length} posts
             </span>
           )}
           <button
@@ -329,7 +393,7 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
         </div>
       )}
 
-      {/* Empty state */}
+      {/* Empty states */}
       {folderFeeds.length === 0 ? (
         <div
           style={{
@@ -357,7 +421,258 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
         <div style={{ padding: '28px 16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12.5px' }}>
           {isRefreshing ? 'Loading feed posts…' : `No ${filter === 'all' ? '' : `${filter} `}posts in local cache.`}
         </div>
+      ) : viewLayout === 'table' ? (
+        /* TABLE VIEW */
+        <div
+          style={{
+            width: '100%',
+            overflowX: 'auto',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--surface)',
+          }}
+        >
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+            <thead>
+              <tr
+                style={{
+                  borderBottom: '1px solid var(--border)',
+                  textAlign: 'left',
+                  fontSize: '11px',
+                  fontFamily: 'var(--font-mono)',
+                  color: 'var(--text-muted)',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.04em',
+                }}
+              >
+                <th style={{ padding: '9px 12px' }}>Article</th>
+                <th style={{ padding: '9px 12px', width: '160px' }}>Source</th>
+                <th style={{ padding: '9px 12px', width: '96px' }}>Published</th>
+                <th style={{ padding: '9px 12px', width: '130px', textAlign: 'right' }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {combinedItems.map(({ item, feed, isRead, isKept }) => {
+                const href = safeHttpUrl(item.url) || '#';
+                const coverUrl = getSafeCoverUrl(item.imageUrl);
+                const resolvedFeed = feedById.get(feed.id) ?? feed;
+                return (
+                  <tr
+                    key={`${feed.id}:${item.entryKey}`}
+                    style={{
+                      borderBottom: '1px solid var(--border)',
+                      opacity: isRead ? 0.68 : 1,
+                    }}
+                  >
+                    <td style={{ padding: '8px 12px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: '240px' }}>
+                        {coverUrl && (
+                          <img
+                            src={coverUrl}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onError={() => markImageFailed(coverUrl)}
+                            style={{
+                              width: '44px',
+                              height: '28px',
+                              borderRadius: '4px',
+                              objectFit: 'cover',
+                              flexShrink: 0,
+                              background: 'var(--bg-secondary)',
+                            }}
+                          />
+                        )}
+                        {!isRead && (
+                          <Circle
+                            size={6}
+                            fill="var(--accent)"
+                            style={{ color: 'var(--accent)', flexShrink: 0 }}
+                          />
+                        )}
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          referrerPolicy="no-referrer"
+                          onClick={() => {
+                            if (!isRead) setFeedEntryRead(resolvedFeed.id, item.entryKey, true);
+                          }}
+                          style={{
+                            color: 'var(--text-primary)',
+                            textDecoration: 'none',
+                            fontWeight: 500,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {item.title}
+                        </a>
+                      </div>
+                    </td>
+                    <td style={{ padding: '8px 12px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                      {resolvedFeed.title}
+                    </td>
+                    <td style={{ padding: '8px 12px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', fontSize: '11px', whiteSpace: 'nowrap' }}>
+                      {formatRelativeTime(item.publishedAt)}
+                    </td>
+                    <td style={{ padding: '8px 12px', textAlign: 'right' }}>
+                      {renderActionButtons(item, resolvedFeed, isRead, isKept, true)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : viewLayout === 'grid' || viewLayout === 'gallery' ? (
+        /* GRID & GALLERY VIEWS */
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns:
+              viewLayout === 'gallery'
+                ? 'repeat(auto-fill, minmax(250px, 1fr))'
+                : 'repeat(auto-fill, minmax(290px, 1fr))',
+            gap: '14px',
+          }}
+        >
+          {combinedItems.map(({ item, feed, isRead, isKept }) => {
+            const href = safeHttpUrl(item.url) || '#';
+            const coverUrl = getSafeCoverUrl(item.imageUrl);
+            const resolvedFeed = feedById.get(feed.id) ?? feed;
+            const isGallery = viewLayout === 'gallery';
+            return (
+              <article
+                key={`${feed.id}:${item.entryKey}`}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--surface)',
+                  border: '1px solid var(--border)',
+                  overflow: 'hidden',
+                  opacity: isRead ? 0.72 : 1,
+                }}
+              >
+                {(coverUrl || isGallery) && (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    referrerPolicy="no-referrer"
+                    onClick={() => {
+                      if (!isRead) setFeedEntryRead(resolvedFeed.id, item.entryKey, true);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: '100%',
+                      aspectRatio: '16 / 9',
+                      background: 'var(--bg-secondary)',
+                      borderBottom: '1px solid var(--border)',
+                      overflow: 'hidden',
+                      textDecoration: 'none',
+                    }}
+                  >
+                    {coverUrl ? (
+                      <img
+                        src={coverUrl}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={() => markImageFailed(coverUrl)}
+                        style={{
+                          display: 'block',
+                          width: '100%',
+                          height: '100%',
+                          objectFit: 'cover',
+                        }}
+                      />
+                    ) : (
+                      <Rss size={24} style={{ color: 'var(--text-muted)', opacity: 0.4 }} />
+                    )}
+                  </a>
+                )}
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '12px 14px', flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10.5px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                    {!isRead && <Circle size={7} fill="var(--accent)" style={{ color: 'var(--accent)', flexShrink: 0 }} />}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {resolvedFeed.title}
+                    </span>
+                    <span>·</span>
+                    <span style={{ flexShrink: 0 }}>{formatRelativeTime(item.publishedAt)}</span>
+                  </div>
+
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    referrerPolicy="no-referrer"
+                    onClick={() => {
+                      if (!isRead) setFeedEntryRead(resolvedFeed.id, item.entryKey, true);
+                    }}
+                    style={{
+                      fontSize: '13.5px',
+                      fontWeight: 600,
+                      color: 'var(--text-primary)',
+                      textDecoration: 'none',
+                      lineHeight: 1.35,
+                      display: '-webkit-box',
+                      WebkitLineClamp: isGallery ? 2 : 3,
+                      WebkitBoxOrient: 'vertical',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    {item.title}
+                  </a>
+
+                  {!isGallery && item.excerpt && (
+                    <p
+                      style={{
+                        margin: 0,
+                        fontSize: '12px',
+                        color: 'var(--text-secondary)',
+                        lineHeight: 1.45,
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {item.excerpt}
+                    </p>
+                  )}
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', paddingTop: '4px' }}>
+                    <a
+                      href={href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      referrerPolicy="no-referrer"
+                      aria-label="Open article"
+                      onClick={() => {
+                        if (!isRead) setFeedEntryRead(resolvedFeed.id, item.entryKey, true);
+                      }}
+                      style={{ color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', textDecoration: 'none' }}
+                    >
+                      <ExternalLink size={11} />
+                      <span>Open</span>
+                    </a>
+                    {renderActionButtons(item, resolvedFeed, isRead, isKept, isGallery)}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
       ) : (
+        /* LIST VIEW — Thumbnail on LEFT side */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           {combinedItems.map(({ item, feed, isRead, isKept }) => {
             const href = safeHttpUrl(item.url) || '#';
@@ -370,7 +685,6 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
                   display: 'flex',
                   flexDirection: 'row',
                   alignItems: 'flex-start',
-                  justifyContent: 'space-between',
                   gap: '14px',
                   padding: '12px 14px',
                   borderRadius: 'var(--radius-sm)',
@@ -379,6 +693,44 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
                   opacity: isRead ? 0.72 : 1,
                 }}
               >
+                {coverUrl && (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    referrerPolicy="no-referrer"
+                    onClick={() => {
+                      if (!isRead) setFeedEntryRead(resolvedFeed.id, item.entryKey, true);
+                    }}
+                    style={{
+                      display: 'block',
+                      flexShrink: 0,
+                      width: '136px',
+                      height: '88px',
+                      borderRadius: 'var(--radius-sm)',
+                      overflow: 'hidden',
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-secondary)',
+                      alignSelf: 'center',
+                    }}
+                  >
+                    <img
+                      src={coverUrl}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={() => markImageFailed(coverUrl)}
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'cover',
+                      }}
+                    />
+                  </a>
+                )}
+
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
@@ -394,48 +746,7 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
                       )}
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <button
-                        type="button"
-                        onClick={() => setFeedEntryRead(resolvedFeed.id, item.entryKey, !isRead)}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '3px 8px',
-                          borderRadius: 'var(--radius-sm)',
-                          border: '1px solid var(--border)',
-                          color: 'var(--text-muted)',
-                          fontSize: '11px',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <Check size={11} />
-                        <span>{isRead ? 'Unread' : 'Mark read'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isKept}
-                        onClick={() => handleKeep(item, resolvedFeed)}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '3px 9px',
-                          borderRadius: 'var(--radius-sm)',
-                          border: `1px solid ${isKept ? 'rgba(34, 197, 94, 0.35)' : 'var(--accent)'}`,
-                          background: isKept ? 'rgba(34, 197, 94, 0.12)' : 'var(--accent-dim)',
-                          color: isKept ? 'var(--green)' : 'var(--accent-text)',
-                          fontSize: '11px',
-                          fontWeight: 600,
-                          cursor: isKept ? 'default' : 'pointer',
-                        }}
-                      >
-                        {isKept ? <BookmarkCheck size={12} /> : <BookmarkPlus size={12} />}
-                        <span>{isKept ? 'Kept' : 'Keep'}</span>
-                      </button>
-                    </div>
+                    {renderActionButtons(item, resolvedFeed, isRead, isKept)}
                   </div>
 
                   <a
@@ -478,51 +789,6 @@ export const FeedPanel: React.FC<FeedPanelProps> = ({ folderId }) => {
                     </p>
                   )}
                 </div>
-
-                {coverUrl && (
-                  <a
-                    href={href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    referrerPolicy="no-referrer"
-                    onClick={() => {
-                      if (!isRead) setFeedEntryRead(resolvedFeed.id, item.entryKey, true);
-                    }}
-                    style={{
-                      display: 'block',
-                      flexShrink: 0,
-                      width: '132px',
-                      height: '86px',
-                      borderRadius: 'var(--radius-sm)',
-                      overflow: 'hidden',
-                      border: '1px solid var(--border)',
-                      background: 'var(--bg-secondary)',
-                      alignSelf: 'center',
-                    }}
-                  >
-                    <img
-                      src={coverUrl}
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                      onError={() => {
-                        setFailedImages((prev) => {
-                          if (prev.has(coverUrl)) return prev;
-                          const next = new Set(prev);
-                          next.add(coverUrl);
-                          return next;
-                        });
-                      }}
-                      style={{
-                        display: 'block',
-                        width: '100%',
-                        height: '100%',
-                        objectFit: 'cover',
-                      }}
-                    />
-                  </a>
-                )}
               </article>
             );
           })}
