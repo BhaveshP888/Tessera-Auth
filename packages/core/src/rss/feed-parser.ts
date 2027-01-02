@@ -129,11 +129,20 @@ function parseIsoDate(raw: string | undefined, fallbackIso: string): string {
   return new Date(ms).toISOString();
 }
 
+const TAG_BLOCK_RE_CACHE = new Map<string, RegExp>();
+const FIRST_TAG_RE_CACHE = new Map<string, RegExp>();
+const ATTR_RE_CACHE = new Map<string, RegExp>();
+
 /**
  * Extracts raw inner XML for all occurrences of a tag name (ignoring namespace prefix optionally).
  */
 function extractTagBlocks(xml: string, tagName: string, limit = FEED_MAX_RAW_ITEMS_PER_PARSE): string[] {
-  const re = new RegExp(`<(?:[a-zA-Z0-9_-]+:)?${tagName}\\b[^>]*>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9_-]+:)?${tagName}\\s*>`, 'gi');
+  let re = TAG_BLOCK_RE_CACHE.get(tagName);
+  if (!re) {
+    re = new RegExp(`<(?:[a-zA-Z0-9_-]+:)?${tagName}\\b[^>]*>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9_-]+:)?${tagName}\\s*>`, 'gi');
+    TAG_BLOCK_RE_CACHE.set(tagName, re);
+  }
+  re.lastIndex = 0;
   const results: string[] = [];
   let match: RegExpExecArray | null;
   while ((match = re.exec(xml)) !== null && results.length < limit) {
@@ -144,10 +153,14 @@ function extractTagBlocks(xml: string, tagName: string, limit = FEED_MAX_RAW_ITE
 
 function extractFirstTagText(block: string, tagNames: string[]): string {
   for (const name of tagNames) {
-    const re = new RegExp(
-      `<(?:[a-zA-Z0-9_-]+:)?${name}\\b[^>]*>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9_-]+:)?${name}\\s*>`,
-      'i',
-    );
+    let re = FIRST_TAG_RE_CACHE.get(name);
+    if (!re) {
+      re = new RegExp(
+        `<(?:[a-zA-Z0-9_-]+:)?${name}\\b[^>]*>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9_-]+:)?${name}\\s*>`,
+        'i',
+      );
+      FIRST_TAG_RE_CACHE.set(name, re);
+    }
     const match = re.exec(block);
     if (match?.[1] !== undefined) {
       const value = unwrapCdata(match[1]).trim();
@@ -161,7 +174,11 @@ const TRACKING_PIXEL_URL_RE = /(?:pixel|beacon|spacer|tracker|feedburner\.com\/~
 const IMAGE_URL_EXT_RE = /\.(?:jpe?g|png|webp|gif|avif)(?:[?#]|$)/i;
 
 function getAttr(attrs: string, name: string): string {
-  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  let re = ATTR_RE_CACHE.get(name);
+  if (!re) {
+    re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+    ATTR_RE_CACHE.set(name, re);
+  }
   const m = re.exec(attrs);
   return decodeXmlEntitiesOnce(m?.[1] ?? m?.[2] ?? '').trim();
 }
@@ -275,7 +292,10 @@ export function parseFeedXml(
   if (!xml || typeof xml !== 'string') {
     throw new Error('Empty feed response.');
   }
-  if (encoder.encode(xml).byteLength > FEED_MAX_XML_BYTES) {
+  if (
+    xml.length > FEED_MAX_XML_BYTES ||
+    (xml.length * 3 > FEED_MAX_XML_BYTES && encoder.encode(xml).byteLength > FEED_MAX_XML_BYTES)
+  ) {
     throw new Error('Feed exceeds the 1.5 MB size limit.');
   }
   if (DTD_ENTITY_RE.test(xml)) {
@@ -294,9 +314,11 @@ export function parseFeedXml(
   }
 
   if (isAtom) {
-    const feedTitle = stripHtmlToPlainText(extractFirstTagText(sanitizedXml.split(/<entry\b/i)[0] ?? sanitizedXml, ['title']), 128);
+    const firstEntryIdx = sanitizedXml.search(/<entry\b/i);
+    const feedHeader = firstEntryIdx >= 0 ? sanitizedXml.slice(0, firstEntryIdx) : sanitizedXml;
+    const feedTitle = stripHtmlToPlainText(extractFirstTagText(feedHeader, ['title']), 128);
     const feedSiteUrl = safeHttpUrl(
-      extractAtomLink(sanitizedXml.split(/<entry\b/i)[0] ?? ''),
+      extractAtomLink(feedHeader),
       options.baseUrl,
     );
     const entries = extractTagBlocks(sanitizedXml, 'entry', FEED_MAX_RAW_ITEMS_PER_PARSE);
@@ -337,7 +359,8 @@ export function parseFeedXml(
   }
 
   // RSS 2.0 / RSS 1.0 (RDF)
-  const channelHeader = sanitizedXml.split(/<item\b/i)[0] ?? sanitizedXml;
+  const firstItemIdx = sanitizedXml.search(/<item\b/i);
+  const channelHeader = firstItemIdx >= 0 ? sanitizedXml.slice(0, firstItemIdx) : sanitizedXml;
   const feedTitle = stripHtmlToPlainText(extractFirstTagText(channelHeader, ['title']), 128);
   const feedSiteUrl = safeHttpUrl(
     extractFirstTagText(channelHeader, ['link']) || extractAtomLink(channelHeader),
@@ -351,11 +374,12 @@ export function parseFeedXml(
     if (!url) continue;
     const rawTitle = extractFirstTagText(block, ['title']);
     const title = stripHtmlToPlainText(rawTitle, 512) || url;
-    const rawDesc = extractFirstTagText(block, ['description', 'encoded', 'summary', 'content']);
+    const rawDescOnly = extractFirstTagText(block, ['description']);
     const rawEncoded = extractFirstTagText(block, ['encoded']);
+    const rawDesc = rawDescOnly || rawEncoded || extractFirstTagText(block, ['summary', 'content']);
     const imageUrl = extractFeedImageUrl(
       block,
-      [rawDesc, rawEncoded],
+      rawDescOnly ? [rawDescOnly, rawEncoded] : [rawDesc],
       feedSiteUrl || options.baseUrl,
     );
     const excerpt = stripHtmlToPlainText(rawDesc, FEED_MAX_EXCERPT_LENGTH);

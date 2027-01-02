@@ -28,6 +28,14 @@ export function sanitizeArchivedHtml(
   rawHtml: string,
   options: SanitizeArchivedHtmlOptions = {},
 ): SanitizeArchivedHtmlResult {
+  // Fast-fail severely oversized input before running regex sanitization passes.
+  if (rawHtml.length > FULL_ARCHIVE_LIMITS.MAX_HTML_BYTES * 2) {
+    return {
+      html: '',
+      byteLength: rawHtml.length,
+      truncated: true,
+    };
+  }
   let html = rawHtml;
 
   // 1. Remove active / dangerous container elements completely.

@@ -5,6 +5,8 @@ import {
 } from './keys.js';
 
 const NONCE_BYTE_LENGTH = 24;
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
 
 export interface EncryptedPayload {
   ciphertext: string;
@@ -17,7 +19,7 @@ export interface EncryptedPayload {
  * delta as a tombstone or swap ciphertexts across entities.
  */
 export const buildDeltaAad = (entityType: string, entityId: string): Uint8Array => {
-  return new TextEncoder().encode(`tessera-v2:${entityType}:${entityId}`);
+  return textEncoder.encode(`tessera-v2:${entityType}:${entityId}`);
 };
 
 /**
@@ -37,7 +39,7 @@ export const sealRecord = (
   crypto.getRandomValues(nonce);
 
   const jsonString = JSON.stringify(plaintext);
-  const encodedPlaintext = new TextEncoder().encode(jsonString);
+  const encodedPlaintext = textEncoder.encode(jsonString);
 
   const cipher = xchacha20poly1305(recordKey, nonce, aad);
   const ciphertextBytes = cipher.encrypt(encodedPlaintext);
@@ -73,7 +75,7 @@ export const unsealRecord = <T>(
 
     const cipher = xchacha20poly1305(recordKey, nonceBytes, aad);
     const decryptedBytes = cipher.decrypt(ciphertextBytes);
-    const jsonString = new TextDecoder().decode(decryptedBytes);
+    const jsonString = textDecoder.decode(decryptedBytes);
     const data = JSON.parse(jsonString) as T;
 
     return { data, error: null };

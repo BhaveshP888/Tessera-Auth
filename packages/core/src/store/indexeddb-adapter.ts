@@ -196,28 +196,48 @@ export class IndexedDbStorageAdapter implements IStorageAdapter {
     });
   }
 
+  private pendingOps = new Map<string, { type: 'put'; value: string } | { type: 'delete' }>();
+  private flushScheduled = false;
+
+  private scheduleBatchFlush(): void {
+    if (this.flushScheduled || this.closed) return;
+    this.flushScheduled = true;
+    queueMicrotask(() => {
+      this.flushScheduled = false;
+      if (this.closed || this.pendingOps.size === 0) return;
+      const ops = Array.from(this.pendingOps.entries());
+      this.pendingOps.clear();
+      this.runWrite('readwrite', (store) => {
+        for (const [key, op] of ops) {
+          if (op.type === 'put') store.put(op.value, key);
+          else store.delete(key);
+        }
+      });
+    });
+  }
+
   getItem(key: string): string | null {
     return this.cache.get(key) ?? null;
   }
 
   setItem(key: string, value: string): void {
     this.cache.set(key, value);
-    this.runWrite('readwrite', (store) => {
-      store.put(value, key);
-    });
+    this.pendingOps.set(key, { type: 'put', value });
+    this.scheduleBatchFlush();
   }
 
   removeItem(key: string): void {
     this.cache.delete(key);
-    this.runWrite('readwrite', (store) => {
-      store.delete(key);
-    });
+    this.pendingOps.set(key, { type: 'delete' });
+    this.scheduleBatchFlush();
   }
 
   clear(): void {
-    const keysToDelete = Array.from(this.cache.keys());
+    const keysToDelete = new Set<string>(this.cache.keys());
+    for (const key of this.pendingOps.keys()) keysToDelete.add(key);
     this.cache.clear();
-    if (keysToDelete.length === 0) return;
+    this.pendingOps.clear();
+    if (keysToDelete.size === 0) return;
     this.runWrite('readwrite', (store) => {
       for (const key of keysToDelete) {
         store.delete(key);
@@ -227,6 +247,16 @@ export class IndexedDbStorageAdapter implements IStorageAdapter {
 
   /** Resolves once all queued writes have committed to IndexedDB. */
   async flush(): Promise<void> {
+    if (!this.closed && this.pendingOps.size > 0) {
+      const ops = Array.from(this.pendingOps.entries());
+      this.pendingOps.clear();
+      this.runWrite('readwrite', (store) => {
+        for (const [key, op] of ops) {
+          if (op.type === 'put') store.put(op.value, key);
+          else store.delete(key);
+        }
+      });
+    }
     await this.writeChain;
   }
 

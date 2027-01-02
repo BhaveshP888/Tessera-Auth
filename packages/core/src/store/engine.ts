@@ -4210,7 +4210,7 @@ export class LocalStoreEngine {
     ];
     this.pendingDeltas.push(delta);
 
-    this.persistBookmarks();
+    this.persistBookmarks([bookmarkWithEnvelope.id]);
     this.persist('pendingDeltas', this.pendingDeltas);
     this.persistTombstones();
     if (b.isVault && this.vaultSession.isUnlocked()) {
@@ -4296,7 +4296,7 @@ export class LocalStoreEngine {
     this.bookmarks = this.bookmarks.filter((item) => item.id !== id);
     this.sealedVaultEnvelopes.delete(id);
 
-    this.persistBookmarks();
+    this.persistBookmarks([id]);
     this.persistTombstones();
     this.notify();
     this.triggerGistAutoBackup();
@@ -4329,7 +4329,7 @@ export class LocalStoreEngine {
     this.bookmarks = this.bookmarks.filter((b) => !purgedIds.has(b.id));
     this.pendingDeltas = [...this.pendingDeltas, ...newDeltas];
 
-    this.persistBookmarks();
+    this.persistBookmarks(Array.from(purgedIds));
     this.persistTombstones();
     this.persist('pendingDeltas', this.pendingDeltas);
     this.notify();
@@ -4749,11 +4749,10 @@ export class LocalStoreEngine {
 
   private chunkDeltasForPush(deltas: SyncDelta[]): SyncDelta[][] {
     if (deltas.length === 0) return [];
-    const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
-    const measureBytes = (delta: SyncDelta): number => {
-      const serialized = JSON.stringify(delta);
-      return encoder ? encoder.encode(serialized).byteLength : serialized.length;
-    };
+    // SyncDelta fields are ASCII (base64 ciphertext/nonce, UUIDs, ISO timestamps),
+    // so estimating byte size from lengths avoids O(N) JSON.stringify + TextEncoder work.
+    const measureBytes = (delta: SyncDelta): number =>
+      delta.ciphertext.length + delta.nonce.length + (delta.authTag?.length ?? 0) + 320;
 
     const chunks: SyncDelta[][] = [];
     let currentChunk: SyncDelta[] = [];

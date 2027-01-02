@@ -3,6 +3,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { x25519 } from '@noble/curves/ed25519';
 
 const MASTER_KEY_BYTE_LENGTH = 32;
+const keyTextEncoder = new TextEncoder();
 const HKDF_SALT = new TextEncoder().encode('tessera-v1-record-encryption-salt');
 
 /**
@@ -78,7 +79,7 @@ export const deriveRecordKey = (masterKey: Uint8Array, recordId: string): Uint8A
   if (masterKey.byteLength !== MASTER_KEY_BYTE_LENGTH) {
     throw new Error(`Master key must be exactly ${MASTER_KEY_BYTE_LENGTH} bytes`);
   }
-  const info = new TextEncoder().encode(`record:${recordId}`);
+  const info = keyTextEncoder.encode(`record:${recordId}`);
   return hkdf(sha256, masterKey, HKDF_SALT, info, 32);
 };
 

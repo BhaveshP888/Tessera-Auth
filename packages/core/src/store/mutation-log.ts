@@ -385,6 +385,7 @@ export class MutationLog {
         for (const field of MERGEABLE_BOOKMARK_FIELDS) {
           const prevVal = field === 'deletedAt' ? previousBookmark.deletedAt ?? null : previousBookmark[field];
           const nextVal = field === 'deletedAt' ? effectiveDeletedAt : bookmark[field];
+          if (prevVal === nextVal) continue;
           if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
             nextFieldClocks[field] = hlc;
           }
@@ -492,6 +493,7 @@ export class MutationLog {
     for (const field of MERGEABLE_BOOKMARK_FIELDS) {
       const prevVal = previousBookmark[field];
       const nextVal = bookmark[field];
+      if (prevVal === nextVal) continue;
       if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
         if (nextVal === undefined) {
           clearedFields.push(field);

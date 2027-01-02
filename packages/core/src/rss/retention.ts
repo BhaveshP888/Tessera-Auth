@@ -24,20 +24,21 @@ export function pruneFeedItemsForSource(
   nowMs: number = Date.now(),
 ): CachedFeedItem[] {
   const cutoffMs = nowMs - source.retentionDays * MS_PER_DAY;
-  const byKey = new Map<string, CachedFeedItem>();
+  const byKey = new Map<string, { item: CachedFeedItem; ts: number }>();
 
   for (const item of items) {
     const ts = getItemTimestampMs(item);
     if (ts < cutoffMs) continue;
     const prev = byKey.get(item.entryKey);
-    if (!prev || getItemTimestampMs(item) > getItemTimestampMs(prev)) {
-      byKey.set(item.entryKey, item);
+    if (!prev || ts > prev.ts) {
+      byKey.set(item.entryKey, { item, ts });
     }
   }
 
   return Array.from(byKey.values())
-    .sort((a, b) => getItemTimestampMs(b) - getItemTimestampMs(a))
-    .slice(0, source.maxItems);
+    .sort((a, b) => b.ts - a.ts)
+    .slice(0, source.maxItems)
+    .map((entry) => entry.item);
 }
 
 /**
@@ -71,8 +72,10 @@ export function pruneAllCachedFeedItems(
   if (kept.length <= globalMax) return kept;
 
   return kept
-    .sort((a, b) => getItemTimestampMs(b) - getItemTimestampMs(a))
-    .slice(0, globalMax);
+    .map((item) => ({ item, ts: getItemTimestampMs(item) }))
+    .sort((a, b) => b.ts - a.ts)
+    .slice(0, globalMax)
+    .map((entry) => entry.item);
 }
 
 /**
