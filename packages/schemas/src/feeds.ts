@@ -71,6 +71,7 @@ export const CachedFeedItemSchema = z.object({
   title: z.string().min(1).max(512),
   url: FeedHttpUrlSchema,
   excerpt: z.string().max(FEED_MAX_EXCERPT_LENGTH).default(''),
+  imageUrl: OptionalHttpUrlSchema.optional(),
   author: z.string().max(128).optional(),
   publishedAt: z.string().datetime(),
   fetchedAt: z.string().datetime(),

@@ -157,6 +157,80 @@ function extractFirstTagText(block: string, tagNames: string[]): string {
   return '';
 }
 
+const TRACKING_PIXEL_URL_RE = /(?:pixel|beacon|spacer|tracker|feedburner\.com\/~r\/|doubleclick\.net|googlesyndication)/i;
+const IMAGE_URL_EXT_RE = /\.(?:jpe?g|png|webp|gif|avif)(?:[?#]|$)/i;
+
+function getAttr(attrs: string, name: string): string {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const m = re.exec(attrs);
+  return decodeXmlEntitiesOnce(m?.[1] ?? m?.[2] ?? '').trim();
+}
+
+function isLikelyTrackingPixel(attrs: string, url: string): boolean {
+  if (TRACKING_PIXEL_URL_RE.test(url)) return true;
+  const w = Number.parseInt(getAttr(attrs, 'width'), 10);
+  const h = Number.parseInt(getAttr(attrs, 'height'), 10);
+  if ((Number.isFinite(w) && w > 0 && w <= 4) || (Number.isFinite(h) && h > 0 && h <= 4)) {
+    return true;
+  }
+  return false;
+}
+
+function extractFeedImageUrl(
+  block: string,
+  rawHtmlFields: string[],
+  baseUrl?: string,
+): string {
+  // 1. <media:content url="..." medium="image" | type="image/*" />
+  const mediaContentRe = /<(?:[a-zA-Z0-9_-]+:)?content\b([^>]*)\/?>(?:<\/(?:[a-zA-Z0-9_-]+:)?content>)?/gi;
+  let match: RegExpExecArray | null;
+  while ((match = mediaContentRe.exec(block)) !== null) {
+    const attrs = match[1] ?? '';
+    const url = safeHttpUrl(getAttr(attrs, 'url'), baseUrl);
+    if (!url || isLikelyTrackingPixel(attrs, url)) continue;
+    const medium = getAttr(attrs, 'medium').toLowerCase();
+    const type = getAttr(attrs, 'type').toLowerCase();
+    if (medium === 'image' || type.startsWith('image/') || IMAGE_URL_EXT_RE.test(url)) {
+      return url;
+    }
+  }
+
+  // 2. <media:thumbnail url="..." />
+  const mediaThumbRe = /<(?:[a-zA-Z0-9_-]+:)?thumbnail\b([^>]*)\/?>(?:<\/(?:[a-zA-Z0-9_-]+:)?thumbnail>)?/gi;
+  while ((match = mediaThumbRe.exec(block)) !== null) {
+    const attrs = match[1] ?? '';
+    const url = safeHttpUrl(getAttr(attrs, 'url'), baseUrl);
+    if (url && !isLikelyTrackingPixel(attrs, url)) return url;
+  }
+
+  // 3. <enclosure url="..." type="image/*" />
+  const enclosureRe = /<enclosure\b([^>]*)\/?>(?:<\/enclosure>)?/gi;
+  while ((match = enclosureRe.exec(block)) !== null) {
+    const attrs = match[1] ?? '';
+    const type = getAttr(attrs, 'type').toLowerCase();
+    const url = safeHttpUrl(getAttr(attrs, 'url'), baseUrl);
+    if (!url || isLikelyTrackingPixel(attrs, url)) continue;
+    if (type.startsWith('image/') || IMAGE_URL_EXT_RE.test(url)) {
+      return url;
+    }
+  }
+
+  // 4. First non-tracker <img src="..."> inside description/content HTML (decoded once)
+  const imgRe = /<img\b([^>]*)>/gi;
+  for (const field of rawHtmlFields) {
+    if (!field) continue;
+    const html = field.includes('&lt;img') ? decodeXmlEntitiesOnce(field) : field;
+    while ((match = imgRe.exec(html)) !== null) {
+      const attrs = match[1] ?? '';
+      const rawSrc = getAttr(attrs, 'src') || getAttr(attrs, 'data-src');
+      const url = safeHttpUrl(rawSrc, baseUrl);
+      if (url && !isLikelyTrackingPixel(attrs, url)) return url;
+    }
+  }
+
+  return '';
+}
+
 function extractAtomLink(block: string): string {
   const linkRe = /<link\b([^>]*)\/?>(?:<\/link>)?/gi;
   let fallback = '';
@@ -234,6 +308,7 @@ export function parseFeedXml(
       const rawTitle = extractFirstTagText(block, ['title']);
       const title = stripHtmlToPlainText(rawTitle, 512) || url;
       const rawSummary = extractFirstTagText(block, ['summary', 'content']);
+      const imageUrl = extractFeedImageUrl(block, [rawSummary], feedSiteUrl || options.baseUrl);
       const excerpt = stripHtmlToPlainText(rawSummary, FEED_MAX_EXCERPT_LENGTH);
       const author = extractAtomAuthor(block);
       const guid = extractFirstTagText(block, ['id']) || url;
@@ -247,6 +322,7 @@ export function parseFeedXml(
         title,
         url,
         excerpt,
+        ...(imageUrl ? { imageUrl } : {}),
         ...(author ? { author } : {}),
         publishedAt,
         fetchedAt,
@@ -276,6 +352,12 @@ export function parseFeedXml(
     const rawTitle = extractFirstTagText(block, ['title']);
     const title = stripHtmlToPlainText(rawTitle, 512) || url;
     const rawDesc = extractFirstTagText(block, ['description', 'encoded', 'summary', 'content']);
+    const rawEncoded = extractFirstTagText(block, ['encoded']);
+    const imageUrl = extractFeedImageUrl(
+      block,
+      [rawDesc, rawEncoded],
+      feedSiteUrl || options.baseUrl,
+    );
     const excerpt = stripHtmlToPlainText(rawDesc, FEED_MAX_EXCERPT_LENGTH);
     const authorRaw = extractFirstTagText(block, ['author', 'creator']);
     const author = stripHtmlToPlainText(authorRaw, 128);
@@ -290,6 +372,7 @@ export function parseFeedXml(
       title,
       url,
       excerpt,
+      ...(imageUrl ? { imageUrl } : {}),
       ...(author ? { author } : {}),
       publishedAt,
       fetchedAt,

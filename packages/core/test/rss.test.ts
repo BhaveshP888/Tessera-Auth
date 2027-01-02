@@ -84,6 +84,47 @@ describe('RSS parser (XXE-safe, zero-dep)', () => {
     expect(parsed.items[0]?.title).toBe('RDF Post');
   });
 
+  test('extracts thumbnails from media:content, media:thumbnail, enclosure, and HTML img while skipping trackers', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+        <channel>
+          <title>NDTV Sample</title>
+          <link>https://news.example.com</link>
+          <item>
+            <title>Media Content</title>
+            <link>https://news.example.com/1</link>
+            <media:content url="https://img.example.com/cover-1.jpg" medium="image" width="800" height="450" />
+          </item>
+          <item>
+            <title>Media Thumbnail</title>
+            <link>https://news.example.com/2</link>
+            <media:thumbnail url="https://img.example.com/thumb-2.webp" />
+          </item>
+          <item>
+            <title>Enclosure</title>
+            <link>https://news.example.com/3</link>
+            <enclosure url="https://img.example.com/enc-3.png" type="image/png" />
+          </item>
+          <item>
+            <title>Inline HTML</title>
+            <link>https://news.example.com/4</link>
+            <description><![CDATA[<img src="https://img.example.com/pixel.gif" width="1" height="1"/><img src="/inline-4.jpg"/>Summary text.]]></description>
+          </item>
+          <item>
+            <title>Unsafe Img</title>
+            <link>https://news.example.com/5</link>
+            <description><![CDATA[<img src="javascript:alert(1)"/>No cover.]]></description>
+          </item>
+        </channel>
+      </rss>`;
+    const parsed = parseFeedXml(xml, 'fs-img', { nowIso: NOW_ISO });
+    expect(parsed.items[0]?.imageUrl).toBe('https://img.example.com/cover-1.jpg');
+    expect(parsed.items[1]?.imageUrl).toBe('https://img.example.com/thumb-2.webp');
+    expect(parsed.items[2]?.imageUrl).toBe('https://img.example.com/enc-3.png');
+    expect(parsed.items[3]?.imageUrl).toBe('https://news.example.com/inline-4.jpg');
+    expect(parsed.items[4]?.imageUrl).toBeUndefined();
+  });
+
   test('rejects DTD / ENTITY declarations and oversized XML', () => {
     const xxe = `<!DOCTYPE lolz [<!ENTITY lol "lol">]><rss><channel><title>&lol;</title></channel></rss>`;
     expect(() => parseFeedXml(xxe, 'fs-xxe')).toThrow(/ENTITY/i);

@@ -30,7 +30,7 @@ export function pruneFeedItemsForSource(
     const ts = getItemTimestampMs(item);
     if (ts < cutoffMs) continue;
     const prev = byKey.get(item.entryKey);
-    if (!prev || getItemTimestampMs(item) >= getItemTimestampMs(prev)) {
+    if (!prev || getItemTimestampMs(item) > getItemTimestampMs(prev)) {
       byKey.set(item.entryKey, item);
     }
   }
