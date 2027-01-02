@@ -17,7 +17,7 @@ import { DuplicatesModal } from './components/DuplicatesModal.js';
 import { MyMosaicsPanel } from './components/MyMosaicsPanel.js';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
 import { ConfirmDialogHost, confirmAction } from './components/ConfirmDialog.js';
-import { MOSAICS_ENABLED } from './config/features.js';
+import { ARCHIVE_ENABLED, MOSAICS_ENABLED } from './config/features.js';
 
 // Lazy-loaded modals for fast initial page load and true on-demand code splitting
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal.js').then((m) => ({ default: m.AddBookmarkModal })));
@@ -678,7 +678,7 @@ export const App: React.FC = () => {
           {MOSAICS_ENABLED && activeModal === 'create-mosaic' && <CreateMosaicModal />}
           {MOSAICS_ENABLED && activeModal === 'add-to-mosaic' && <AddToMosaicModal />}
           {activeModal === 'viewer' && <ItemViewerModal />}
-          {activeModal === 'snapshot-viewer' && <SnapshotViewerModal />}
+          {ARCHIVE_ENABLED && activeModal === 'snapshot-viewer' && <SnapshotViewerModal />}
         </Suspense>
       </ErrorBoundary>
 

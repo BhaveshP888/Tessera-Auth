@@ -52,7 +52,7 @@ export interface BuildServerOptions {
   ) => Promise<{ finalUrl: string; contentType: string; html: string; statusCode: number }>;
   /** Enables /api/mosaics endpoints (defaults to ENABLE_MOSAICS === 'true'). */
   enableMosaics?: boolean;
-  /** Enables R2 blob storage endpoints (defaults to ENABLE_R2_BLOBS !== 'false'). */
+  /** Enables R2 blob storage endpoints (defaults to ENABLE_R2_BLOBS === 'true'; honors injected blobStorage). */
   enableR2Blobs?: boolean;
   /** Enables /api/sync/events SSE stream (defaults to ENABLE_SSE_SYNC !== 'false'). */
   enableSseSync?: boolean;
@@ -63,7 +63,9 @@ export interface BuildServerOptions {
 export const buildServer = async (options: BuildServerOptions = {}) => {
   const db = options.db || createDatabase();
   const cache = options.cache || createCacheStore();
-  const r2BlobsEnabled = options.enableR2Blobs ?? process.env['ENABLE_R2_BLOBS'] !== 'false';
+  const r2BlobsEnabled =
+    options.enableR2Blobs ??
+    (options.blobStorage !== undefined || process.env['ENABLE_R2_BLOBS'] === 'true');
   const sseSyncEnabled = options.enableSseSync ?? process.env['ENABLE_SSE_SYNC'] !== 'false';
   const unfurlProxyEnabled = options.enableUnfurlProxy ?? process.env['ENABLE_UNFURL_PROXY'] !== 'false';
   const blobStorage = !r2BlobsEnabled
