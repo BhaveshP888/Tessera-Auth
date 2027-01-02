@@ -821,11 +821,11 @@ export const SettingsModal: React.FC = () => {
                     {RSS_ENABLED && (
                       <div
                         style={{
+                          padding: '14px 16px',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
                           gap: '16px',
-                          paddingTop: '12px',
                           borderTop: '1px solid var(--border)',
                         }}
                       >
