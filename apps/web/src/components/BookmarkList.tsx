@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookmarkCard } from './BookmarkCard.js';
 import { confirmAction } from './ConfirmDialog.js';
+import { MOSAICS_ENABLED } from '../config/features.js';
 import { BookmarkGalleryCard, BookmarkTableView } from './BookmarkViews.js';
 import type { Bookmark, Collection } from '@tessera/schemas';
 import {
@@ -858,7 +859,7 @@ export const BookmarkList: React.FC<BookmarkListProps> = (props) => {
                 <Archive size={12} />
                 <span>Archive</span>
               </button>
-              {activeSection !== 'vault' && (
+              {MOSAICS_ENABLED && activeSection !== 'vault' && (
                 <button
                   type="button"
                   onClick={() => useUIStore.getState().openAddToMosaicModal(selectedArray)}

@@ -50,6 +50,8 @@ export interface BuildServerOptions {
   unfurlFetchOverride?: (
     url: string,
   ) => Promise<{ finalUrl: string; contentType: string; html: string; statusCode: number }>;
+  /** Enables /api/mosaics endpoints (defaults to ENABLE_MOSAICS === 'true'). */
+  enableMosaics?: boolean;
 }
 
 export const buildServer = async (options: BuildServerOptions = {}) => {
@@ -726,14 +728,17 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
     return { extensions: extensionRegistry.listExtensions() };
   });
 
-  // Unlisted E2EE Mosaics (create/list/revoke authenticated; public GET returns ciphertext only)
-  registerMosaicRoutes(app, {
-    db,
-    cache,
-    blobStorage,
-    getAuthenticatedUser: getAuthenticatedUserFromHeader,
-    enforceUserRateLimit,
-  });
+  // Unlisted E2EE Mosaics (disabled by default unless ENABLE_MOSAICS=true)
+  const mosaicsEnabled = options.enableMosaics ?? process.env['ENABLE_MOSAICS'] === 'true';
+  if (mosaicsEnabled) {
+    registerMosaicRoutes(app, {
+      db,
+      cache,
+      blobStorage,
+      getAuthenticatedUser: getAuthenticatedUserFromHeader,
+      enforceUserRateLimit,
+    });
+  }
 
   // Opt-in stateless, zero-retention metadata preview proxy (SSRF-hardened, no persistence/logs)
   registerUnfurlRoutes(app, {

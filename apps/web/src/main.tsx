@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { parseMosaicUrlPath } from '@tessera/core';
 import { ErrorBoundary, attemptChunkReloadOnce } from './components/ErrorBoundary.js';
+import { MOSAICS_ENABLED } from './config/features.js';
 import './index.css';
 
 // Recover automatically once when a lazy-loaded chunk hash disappears after a deploy.
@@ -17,7 +18,7 @@ const bootstrap = async () => {
   if (!rootElement) return;
 
   // Standalone unlisted Mosaic viewer: skip IndexedDB, auth, sync engine, and SW.
-  const mosaicId = parseMosaicUrlPath(window.location.pathname);
+  const mosaicId = MOSAICS_ENABLED ? parseMosaicUrlPath(window.location.pathname) : null;
   if (mosaicId) {
     const { MosaicViewer } = await import('./components/MosaicViewer.js');
     ReactDOM.createRoot(rootElement).render(

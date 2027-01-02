@@ -25,7 +25,7 @@ describe('Mosaics server API', () => {
     process.env['JWT_SECRET'] = 'test-jwt-secret-mosaics-1234567890abcdef';
     db = new TesseraDatabase(':memory:');
     const cache = new MemoryCacheStore();
-    app = await buildServer({ db, cache, blobStorage: null });
+    app = await buildServer({ db, cache, blobStorage: null, enableMosaics: true });
 
     const userA = await db.createUser({
       id: 'user-mosaic-a',

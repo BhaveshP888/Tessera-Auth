@@ -17,6 +17,7 @@ import { DuplicatesModal } from './components/DuplicatesModal.js';
 import { MyMosaicsPanel } from './components/MyMosaicsPanel.js';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
 import { ConfirmDialogHost, confirmAction } from './components/ConfirmDialog.js';
+import { MOSAICS_ENABLED } from './config/features.js';
 
 // Lazy-loaded modals for fast initial page load and true on-demand code splitting
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal.js').then((m) => ({ default: m.AddBookmarkModal })));
@@ -232,7 +233,7 @@ export const App: React.FC = () => {
             </div>
           )}
           {/* Mosaics Tab View */}
-          {activeSection === 'mosaics' ? (
+          {MOSAICS_ENABLED && activeSection === 'mosaics' ? (
             <div
               className="animate-fade"
               style={{
@@ -673,8 +674,8 @@ export const App: React.FC = () => {
           {activeModal === 'vault-settings' && <VaultSettingsModal />}
           {activeModal === 'auth' && <AuthModal />}
           {activeModal === '2fa-settings' && <TwoFactorSettingsModal />}
-          {activeModal === 'create-mosaic' && <CreateMosaicModal />}
-          {activeModal === 'add-to-mosaic' && <AddToMosaicModal />}
+          {MOSAICS_ENABLED && activeModal === 'create-mosaic' && <CreateMosaicModal />}
+          {MOSAICS_ENABLED && activeModal === 'add-to-mosaic' && <AddToMosaicModal />}
           {activeModal === 'viewer' && <ItemViewerModal />}
         </Suspense>
       </ErrorBoundary>

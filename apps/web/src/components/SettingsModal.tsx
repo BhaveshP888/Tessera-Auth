@@ -30,6 +30,7 @@ import { DEMO_BOOKMARK_PREFIX } from '../store/demo-data.js';
 import { useIsMobile } from '../hooks/useIsMobile.js';
 import { ExtensionManagerModal } from './ExtensionManagerModal.js';
 import { MyMosaicsPanel } from './MyMosaicsPanel.js';
+import { MOSAICS_ENABLED } from '../config/features.js';
 
 type SettingsTab = 'appearance' | 'sync' | 'data' | 'mosaics' | 'shortcuts' | 'about';
 
@@ -184,9 +185,12 @@ export const SettingsModal: React.FC = () => {
   }, [isOpen, closeModal]);
 
   const filteredTabs = useMemo(() => {
+    const enabledTabs = MOSAICS_ENABLED
+      ? TAB_META
+      : TAB_META.filter((t) => t.id !== 'mosaics');
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return TAB_META;
-    return TAB_META.filter(
+    if (!q) return enabledTabs;
+    return enabledTabs.filter(
       (t) =>
         t.label.toLowerCase().includes(q) ||
         t.subtitle.toLowerCase().includes(q) ||
@@ -1097,7 +1101,7 @@ export const SettingsModal: React.FC = () => {
               </>
             )}
 
-            {tab === 'mosaics' && (
+            {MOSAICS_ENABLED && tab === 'mosaics' && (
               <section>
                 <div style={sectionLabelStyle}>Shared Mosaics</div>
                 <MyMosaicsPanel />
